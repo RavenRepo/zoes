@@ -35,7 +35,7 @@ pub use linklog::LinkLog;
 pub use offered::{Command, McpAction, McpServer, McpStatus};
 pub use outbox::{CreateReply, Decision, Outbox};
 pub use resend::PromptState;
-pub use summary::{Goal, GoalStatus, Level, ListedModel, ModelSetting, Recap, Summary, level, model_label, model_name, percent};
+pub use summary::{Goal, GoalStatus, ListedModel, ModelSetting, Recap, Summary, model_label, model_name};
 
 use automations::Automations;
 use caps::{

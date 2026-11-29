@@ -105,27 +105,6 @@ impl Summary {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Level {
-    Low,
-    Warn,
-    Danger,
-}
-
-/// The whole percent of `window` that `used` fills, capped at 100; an empty window reads as 0.
-pub fn percent(used: u64, window: u64) -> u64 {
-    used.saturating_mul(100).checked_div(window).unwrap_or(0).min(100)
-}
-
-/// Judged on the whole percent against `warn` and `critical`, so 74.99% is still Low at 75.
-pub fn level(used: u64, window: u64, warn: u32, critical: u32) -> Level {
-    match percent(used, window) {
-        p if p >= u64::from(critical) => Level::Danger,
-        p if p >= u64::from(warn) => Level::Warn,
-        _ => Level::Low,
-    }
-}
-
 /// "claude-opus-5-5" reads as "Opus 5.5"; a missing model falls back to the provider.
 pub fn model_label(a: &Summary) -> String {
     let Some(model) = a.model.as_deref().filter(|m| !m.is_empty()) else {
@@ -311,26 +290,6 @@ mod tests {
         assert_eq!(a.provider_session_id.as_deref(), Some("s-1"));
         let fresh: Summary = serde_json::from_str(r#"{"id":"a"}"#).unwrap();
         assert_eq!(fresh.provider_session_id, None);
-    }
-
-    #[test]
-    fn level_is_low_at_74_warn_at_75_and_89_danger_at_90() {
-        let at = |used| level(used, 200_000, 75, 90);
-        assert_eq!(
-            [at(148_000), at(149_998), at(150_000), at(179_998), at(180_000), at(400_000)],
-            [Level::Low, Level::Low, Level::Warn, Level::Warn, Level::Danger, Level::Danger]
-        );
-    }
-
-    #[test]
-    fn level_follows_the_thresholds_it_is_given() {
-        let at = |used| level(used, 100, 50, 60);
-        assert_eq!([at(49), at(50), at(59), at(60)], [Level::Low, Level::Warn, Level::Warn, Level::Danger]);
-    }
-
-    #[test]
-    fn an_empty_window_is_zero_percent_full() {
-        assert_eq!((percent(184_000, 0), level(184_000, 0, 75, 90)), (0, Level::Low));
     }
 
     #[test]

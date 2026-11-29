@@ -29,7 +29,7 @@ fn cli_status(available: bool, installed: bool) -> &'static str {
 const STAR_HINT: &str = "It\u{2019}s free and open source. A star helps others find it.";
 
 const CHECK_HOURS: [u32; 4] = [1, 6, 24, 168];
-const LAUNCH_LAYOUTS: [Option<Layout>; 4] = [None, Some(Layout::Sidebars), Some(Layout::Compact), Some(Layout::Focus)];
+const LAUNCH_LAYOUTS: [Option<Layout>; 3] = [None, Some(Layout::Sidebars), Some(Layout::Focus)];
 const CONFIRM: [ConfirmQuit; 3] = [ConfirmQuit::Never, ConfirmQuit::Always, ConfirmQuit::Working];
 const PR_SECS: [u32; 4] = [15, 30, 60, 300];
 const LINGER: [u32; 4] = [0, 2, 10, 30];
@@ -92,12 +92,12 @@ pub(super) const ROWS: &[Setting] = &[
         "launch-layout",
         "Launch layout",
         "Layout at launch",
-        &["Last used", "Sidebars", "Compact", "Focus"],
+        &["Last used", "Sidebars", "Focus"],
         Look::Segmented,
         |s| index(&LAUNCH_LAYOUTS, s.general.launch_layout, 0),
         |s, i| s.general.launch_layout = LAUNCH_LAYOUTS[i],
     )
-    .hint("Focus hides both sidebars so the terminal fills the window"),
+    .hint("Focus tucks the sidebar away; rest the pointer on the window's left edge to bring it out"),
     Setting::choice(
         "panel-at-launch",
         "Launch layout",

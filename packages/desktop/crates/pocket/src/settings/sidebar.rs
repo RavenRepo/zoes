@@ -33,22 +33,6 @@ pub(super) const ROWS: &[Setting] = &[
     .hint("Status puts Needs you and Failed first"),
     Setting::custom("session-details", "Session list", "Details on each row", |d, s, cx| d.details_row(s, cx))
         .resets(details, |s, d| s.sidebar.details = d.sidebar.details),
-    Setting::switch("usage-card", "Context bars", "Show context bars on the rail", |s| s.sidebar.usage_card, |s, on| s.sidebar.usage_card = on)
-        .hint("Context left in each agent's newest session"),
-    Setting::stepper("usage-warn", "Context bars", "Warn at", (50, 95, 5), "%", |s| s.sidebar.warn_at as i32, |s, n| s.sidebar.set_warn(n as u32))
-        .hint("The bars turn amber")
-        .under(|s| s.sidebar.usage_card),
-    Setting::stepper(
-        "usage-critical",
-        "Context bars",
-        "Critical at",
-        (60, 99, 1),
-        "%",
-        |s| s.sidebar.critical_at as i32,
-        |s, n| s.sidebar.set_critical(n as u32),
-    )
-    .hint("The bars turn red")
-    .under(|s| s.sidebar.usage_card),
     Setting::switch(
         "jump-hints",
         "Jump hints",

@@ -1,11 +1,11 @@
 pub(crate) mod aside;
 pub(crate) mod column;
+pub(crate) mod drawer;
 mod filter;
 pub(crate) mod fold;
 pub(crate) mod header;
 pub(crate) mod host;
 pub(crate) mod panel;
-pub(crate) mod project_picker;
 pub(crate) mod rail;
 pub(crate) mod rename;
 mod reorder;
@@ -14,11 +14,9 @@ mod scratch;
 pub(crate) mod sections;
 pub(crate) mod sessions;
 mod tree_card;
-mod usage;
 
 use crate::desktop::Desktop;
 use crate::desktop::chrome::{Column, Layout, Overlay, RAIL, RowMenu, Screen, Side, id, state};
-use crate::desktop::pages;
 use crate::desktop::project::Placement;
 use crate::git_ui::pull_requests;
 use crate::glide::Glide;
@@ -30,7 +28,6 @@ use crate::sidebar::column::ColumnView;
 use crate::sidebar::fold::{Closing, Fold};
 use crate::sidebar::header::{HeaderEvent, ProjectsHeader};
 use crate::sidebar::panel::{Panel, PanelRail};
-use crate::sidebar::project_picker::ProjectPicker;
 use crate::sidebar::rail::Rail;
 use crate::sidebar::rename::Rename;
 use crate::sidebar::reorder::Reorder;
@@ -44,7 +41,7 @@ use crate::spaces::theme_card::ThemeCard;
 use crate::status::{self, Card};
 use crate::util::{ago_long, basename, now_ms};
 use agents::Agents;
-use aside::{AsideFrame, CardFrame, RowMark, SidebarEvent, TreeFrame};
+use aside::{AsideFrame, CardFrame, RowMark, SidebarEvent, Tools, TreeFrame};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -77,23 +74,21 @@ pub(crate) fn column_shown(layout: Layout, screen: Screen) -> bool {
     layout != Layout::Focus && screen == Screen::Automations
 }
 
-/// Where the lead column rests in `layout`, on a line from nothing through the rail to the sidebar.
+/// Seconds the page takes to slide off the sidebar or back over it: slower than the app's usual spring, as it moves
+/// the whole page.
+const LEAD_RESPONSE: f32 = 0.38;
+
+/// How far out the lead column rests in `layout`.
 fn lead_stop(layout: Layout) -> f32 {
     match layout {
         Layout::Focus => 0.,
-        Layout::Compact => 1.,
-        Layout::Sidebars => 2.,
+        Layout::Sidebars => 1.,
     }
 }
 
-/// How wide the lead column is `at` a point on that line, with the sidebar `wide`.
-fn lead_width(at: f32, wide: f32) -> f32 {
-    RAIL * at.clamp(0., 1.) + (wide - RAIL) * aside_shown(at)
-}
-
-/// How far the sidebar has faded in over the rail `at` a point on that line.
-fn aside_shown(at: f32) -> f32 {
-    (at - 1.).clamp(0., 1.)
+/// How wide the lead column is `at` a point between shut and out, `full` wide when out.
+fn lead_width(at: f32, full: f32) -> f32 {
+    full * at.clamp(0., 1.)
 }
 
 /// How a project's row folds its checkout and worktrees.
@@ -180,12 +175,9 @@ pub struct Sidebar {
     pub(crate) sessions: Entity<SessionList>,
     pub(crate) space_header: Entity<SpaceHeader>,
     pub(crate) theme_card: Entity<ThemeCard>,
-    /// The space buttons in the aside's foot and in the compact rail, which can be on screen together while the layout animates.
-    pub(crate) aside_spaces: Entity<Switcher>,
     pub(crate) rail_spaces: Entity<Switcher>,
     /// Where a right-click opened the row menu; `None` drops it under its `···` button.
     pub(crate) menu_at: Option<Point<Pixels>>,
-    pub(crate) picker: Entity<ProjectPicker>,
     pub(crate) inbox: Entity<Inbox>,
     pub(crate) rail: Entity<Rail>,
     pub(crate) panel_rail: Entity<PanelRail>,
@@ -208,32 +200,29 @@ pub struct Sidebar {
     /// How far the right-hand panel is open.
     pub(crate) panel: Glide,
     reorder: Reorder,
+    pub(crate) drawer: drawer::Drawer,
 }
 
 impl Sidebar {
     pub fn new(panel_open: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions…"));
         let sessions = cx.new(|_| SessionList::new(search.clone()));
-        let picker = cx.new(|cx| ProjectPicker::new(window, cx));
         let inbox = cx.new(|cx| Inbox::new(window, cx));
-        let rail = cx.new(|_| Rail::new(picker.clone()));
+        let rail = cx.new(|_| Rail::default());
         let panel_rail = cx.new(|_| PanelRail::default());
         let panel_view = cx.new(|_| Panel::default());
         let column = cx.new(|_| ColumnView::default());
         let header = cx.new(|cx| ProjectsHeader::new(window, cx));
         let theme_card = cx.new(|_| ThemeCard::new());
         let space_header = cx.new(|cx| SpaceHeader::new(theme_card.clone(), cx));
-        let aside_spaces = cx.new(|_| Switcher::new("aside", false));
-        let rail_spaces = cx.new(|_| Switcher::new("nav", true));
+        let rail_spaces = cx.new(|_| Switcher::default());
         Self {
             search,
             sessions,
             space_header,
             theme_card,
-            aside_spaces,
             rail_spaces,
             menu_at: None,
-            picker,
             inbox,
             rail,
             panel_rail,
@@ -247,10 +236,15 @@ impl Sidebar {
             closing: Closing::default(),
             placement: RefCell::default(),
             frame: None,
-            lead: Glide::default(),
+            lead: Glide::default().response(LEAD_RESPONSE),
             panel: Glide::default(),
             reorder: Reorder::default(),
+            drawer: Default::default(),
         }
+    }
+
+    pub(crate) fn list_scrolls(&self) -> [ScrollHandle; 2] {
+        [self.reorder.threads.clone(), self.reorder.projects.clone()]
     }
 
     pub(crate) fn panel_open(&self) -> bool {
@@ -271,11 +265,6 @@ impl Sidebar {
         lead || panel
     }
 
-    /// How much of the columns Focus hides is showing.
-    pub(crate) fn unfocused(&self) -> f32 {
-        self.lead.at().clamp(0., 1.)
-    }
-
     pub(crate) fn query(&self, cx: &App) -> String {
         self.header.read(cx).filter.query(cx)
     }
@@ -284,8 +273,16 @@ impl Sidebar {
         self.header.read(cx).filter.lit(project, tree)
     }
 
+    /// Shuts the drawer; one still out stays where it is as the sidebar, rather than the page sliding off it again.
+    pub(crate) fn pin_drawer(&mut self) {
+        if self.drawer.open {
+            self.lead = Glide::from(1.).response(LEAD_RESPONSE);
+        }
+        self.drawer.shut();
+    }
+
     pub(crate) fn menu_open(&self, cx: &App) -> bool {
-        self.picker.read(cx).open || self.inbox.read(cx).open || self.header.read(cx).menu_open() || self.space_header.read(cx).menu_open(cx)
+        self.inbox.read(cx).open || self.header.read(cx).menu_open() || self.space_header.read(cx).menu_open(cx)
     }
 
     pub(crate) fn close(&mut self, fold: Fold, cx: &mut Context<Self>) {
@@ -301,7 +298,6 @@ impl Sidebar {
     pub(crate) fn shut_menus(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         self.menu_at = None;
-        self.picker.update(cx, |p, cx| p.shut(cx));
         self.inbox.update(cx, |i, cx| i.shut(cx));
         self.header.update(cx, |h, cx| h.shut(cx));
         self.space_header.update(cx, |h, cx| h.shut(cx));
@@ -310,16 +306,14 @@ impl Sidebar {
 
 impl Desktop {
     pub(crate) fn sidebar_subs(sidebar: &Entity<Sidebar>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Subscription> {
-        let (search, sessions, space_header, theme_card, aside, rail_spaces, picker, inbox, rail, panel_rail, panel_view, column, header) = {
+        let (search, sessions, space_header, theme_card, rail_spaces, inbox, rail, panel_rail, panel_view, column, header) = {
             let s = sidebar.read(cx);
             (
                 s.search.clone(),
                 s.sessions.clone(),
                 s.space_header.clone(),
                 s.theme_card.clone(),
-                s.aside_spaces.clone(),
                 s.rail_spaces.clone(),
-                s.picker.clone(),
                 s.inbox.clone(),
                 s.rail.clone(),
                 s.panel_rail.clone(),
@@ -335,13 +329,10 @@ impl Desktop {
             cx.subscribe_in(&sessions, window, Self::on_sessions_event),
             cx.subscribe_in(&header, window, Self::on_header_event),
             cx.observe(&header, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&picker, window, Self::on_picker_event),
-            cx.observe(&picker, |_, _, cx| cx.notify()),
             cx.subscribe_in(&inbox, window, Self::on_inbox_event),
             cx.observe(&inbox, |_, _, cx| cx.notify()),
             cx.subscribe_in(&space_header, window, Self::on_space_header_event),
             cx.subscribe_in(&theme_card, window, Self::on_theme_card_event),
-            cx.subscribe_in(&aside, window, Self::on_switcher_event),
             cx.subscribe_in(&rail_spaces, window, Self::on_switcher_event),
             cx.subscribe_in(&rail, window, Self::on_rail_event),
             cx.subscribe_in(&panel_rail, window, Self::on_panel_rail_event),
@@ -383,10 +374,6 @@ impl Desktop {
 
     fn on_sidebar_event(&mut self, _: &Entity<Sidebar>, ev: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
-            SidebarEvent::Bell => self.toggle_inbox(cx),
-            SidebarEvent::Collapse => self.toggle_sidebar(&crate::actions::ToggleSidebar, window, cx),
-            SidebarEvent::Palette => self.open(Overlay::Palette, window, cx),
-            SidebarEvent::Page(screen) => self.go_to_screen(*screen, window, cx),
             SidebarEvent::SelectTree { project, tree, progress } => {
                 if let Some(tree) = tree.as_ref().filter(|_| *progress) {
                     self.creates.update(cx, |c, _| c.show_progress(tree));
@@ -394,6 +381,9 @@ impl Desktop {
                 self.select_tree(project.clone(), tree.clone(), cx);
             }
             SidebarEvent::NewPlace(project) => self.new_place(project.clone(), window, cx),
+            SidebarEvent::Palette => self.open(Overlay::Palette, window, cx),
+            SidebarEvent::Bell => self.toggle_inbox(cx),
+            SidebarEvent::Collapse => self.toggle_sidebar(&crate::actions::ToggleSidebar, window, cx),
             SidebarEvent::ToggleProject(p) => {
                 self.store.toggle(p);
                 if self.store.collapsed.contains(p) {
@@ -467,8 +457,6 @@ impl Desktop {
             SidebarEvent::DismissWhatsNew => self.dismiss_whats_new(cx),
             SidebarEvent::OpenFolder => self.open_folder(Opener::Sidebar, window, cx),
             SidebarEvent::CloneProject => self.clone_project(window, cx),
-            SidebarEvent::AddHost => self.add_host_from_sidebar(window, cx),
-            SidebarEvent::Settings => self.open_settings(&crate::actions::OpenSettings, window, cx),
             SidebarEvent::Drag(col, width) => self.drag_edge(*col, *width, cx),
             SidebarEvent::ResetWidth(col) => self.reset_width(*col, cx),
         }
@@ -487,31 +475,33 @@ impl Desktop {
 
     /// How wide the lead column is now, as it moves between layouts.
     pub(crate) fn lead_width(&self, cx: &App) -> f32 {
-        lead_width(self.sidebar.read(cx).lead.at(), self.aside_width())
+        lead_width(self.sidebar.read(cx).lead.at(), RAIL + self.aside_width())
     }
 
-    /// The lead column: the sidebar or the rail, one fading into the other as it widens, and nothing in Focus.
-    pub(crate) fn lead(&self, cx: &mut Context<Self>) -> Div {
+    /// The lead column: the rail and the sidebar beside it (unless `aside` is false, as on Settings, whose own list
+    /// stands in its place), and nothing in Focus. They keep their width as it narrows, so the page slides over them.
+    pub(crate) fn lead(&self, aside: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         self.sync_inbox(cx);
         let (at, wide) = (self.sidebar.read(cx).lead.at(), self.aside_width());
-        let shown = aside_shown(at);
-        if at > 0. && shown < 1. {
+        let out = at > 0.;
+        if out {
             self.sync_rail(cx);
+            if aside {
+                self.sync_aside(cx);
+            }
         }
-        let rail = div().absolute().top_0().left_0().h_full().opacity(1. - shown).child(region::cached(&self.sidebar.read(cx).rail, region::column(RAIL)));
-        if shown > 0. {
-            self.sync_aside(cx);
-        }
-        let aside = div().flex_none().h_full().opacity(shown).child(region::cached(&self.sidebar, region::column(wide)));
+        let rail = div().flex_none().h_full().child(region::cached(&self.sidebar.read(cx).rail, region::column(RAIL)));
+        let side = div().flex_none().h_full().child(region::cached(&self.sidebar, region::column(wide)));
         div()
             .relative()
             .flex()
             .flex_none()
             .h_full()
-            .w(px(lead_width(at, wide)))
+            .w(px(lead_width(at, RAIL + if aside { wide } else { 0. })))
             .overflow_hidden()
-            .when(at > 0. && shown < 1., |d| d.child(rail))
-            .when(shown > 0., |d| d.child(aside))
+            .when(out, |d| d.child(rail))
+            .when(out && aside, |d| d.child(side))
+            .when(out && aside && at < 1., |d| d.child(drawer::drawn_lights(self.store.appearance.zoom_factor(), window.is_window_active())))
     }
 
     /// `state` of a tree in `p`, as a row shows it: a host that can't be reached has nothing working, so its spinners stop.
@@ -528,8 +518,6 @@ impl Desktop {
     pub(crate) fn sync_aside(&self, cx: &mut Context<Self>) {
         let (order, space) = (self.space_order(), self.space());
         self.space_header_set(&space, &order, cx);
-        let aside_spaces = self.sidebar.read(cx).aside_spaces.clone();
-        self.hand_spaces(&aside_spaces, &order, &space, cx);
         self.projects_header(cx);
         let frame = self.placed(cx, |cx| self.aside_frame(&space, cx));
         self.sidebar.update(cx, |s, cx| s.set_frame(frame, cx));
@@ -545,14 +533,18 @@ impl Desktop {
             seam: self.overlay.is_none(),
             washed: self.wash().is_some(),
             reduce_motion,
-            unseen: crate::inbox::count(&self.agents),
-            inbox: Inbox::hung_from(&self.sidebar.read(cx).inbox, self.layout, Layout::Sidebars, cx),
-            screen: self.screen,
-            pages: pages::offered(&self.agents).map(|p| (p.name, p.icon, p.screen)).collect(),
             scratch: self.scratch_frame(&query, space, cx),
             locked,
             body: self.body_frame(&query, space, cx),
             slide: self.spaces.sliding(Instant::now()).filter(|_| !reduce_motion && !self.capturing),
+            unwashing: self.unwashing(cx),
+            collapse: self.layout == Layout::Sidebars || self.sidebar.read(cx).lead.at() > 0.,
+            lights: crate::desktop::chrome::lights(self.store.appearance.zoom_factor()),
+            tools: self.tools_in_aside(cx).then(|| Tools {
+                search_keys: crate::settings::hint(&crate::actions::OpenPalette, cx).unwrap_or_default(),
+                unseen: crate::inbox::count(&self.agents),
+                inbox: Inbox::hung_from(&self.sidebar.read(cx).inbox, true, cx),
+            }),
             update: self.updates.update.clone(),
             star: self.star.read(cx).visible().then(|| self.star.clone()),
             menu: self.row_menu.as_ref().filter(|m| !matches!(m, RowMenu::Session(_))).and(self.menu_frame(cx)),
@@ -643,7 +635,7 @@ fn with_sub(label: AnyElement, sub: Option<String>, editing: bool) -> AnyElement
 
 #[cfg(test)]
 mod tests {
-    use super::{ProjectRow, aside_shown, column_shown, in_tree, lead_stop, lead_width, row_of, setting_up, sweep_base, tree_label};
+    use super::{ProjectRow, column_shown, in_tree, lead_stop, lead_width, row_of, setting_up, sweep_base, tree_label};
     use crate::desktop::chrome::{Layout, Screen};
     use crate::status::{self, Card};
     use agents::{Agents, Summary};
@@ -666,14 +658,9 @@ mod tests {
     }
 
     #[test]
-    fn the_lead_column_widens_from_nothing_through_the_rail_to_the_sidebar() {
-        assert_eq!([Layout::Focus, Layout::Compact, Layout::Sidebars].map(|l| lead_width(lead_stop(l), 272.)), [0., 56., 272.]);
-        assert_eq!([lead_width(0.5, 272.), lead_width(1.5, 272.)], [28., 164.]);
-    }
-
-    #[test]
-    fn the_sidebar_fades_in_only_past_the_rail() {
-        assert_eq!([0., 0.5, 1., 1.25, 2.].map(aside_shown), [0., 0., 0., 0.25, 1.]);
+    fn the_lead_column_widens_evenly_from_nothing_to_the_rail_and_sidebar() {
+        assert_eq!([Layout::Focus, Layout::Sidebars].map(|l| lead_width(lead_stop(l), 320.)), [0., 320.]);
+        assert_eq!([lead_width(0.25, 320.), lead_width(0.5, 320.), lead_width(1.2, 320.)], [80., 160., 320.]);
     }
 
     #[test]
@@ -766,10 +753,9 @@ mod tests {
     fn the_left_column_lists_automations_outside_focus() {
         let got = [
             column_shown(Layout::Sidebars, Screen::Sessions),
-            column_shown(Layout::Compact, Screen::Automations),
             column_shown(Layout::Sidebars, Screen::Automations),
             column_shown(Layout::Focus, Screen::Automations),
         ];
-        assert_eq!(got, [false, true, true, false]);
+        assert_eq!(got, [false, true, false]);
     }
 }

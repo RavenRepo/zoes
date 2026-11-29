@@ -762,7 +762,6 @@ impl Desktop {
             ("pr.ship_menu", self.pr.read(cx).ship_menu),
             ("pr.merge_menu", self.pr.read(cx).merge_menu),
             ("pr.create_menu", self.pr.read(cx).create_menu),
-            ("sidebar.picker", self.sidebar.read(cx).picker.read(cx).open),
             ("sidebar.header_menu", self.sidebar.read(cx).header.read(cx).menu_open()),
             ("automations.menu", self.automations.read(cx).menu_open()),
             ("explorer.menu", self.explorer.read(cx).menu_open()),

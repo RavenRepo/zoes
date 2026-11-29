@@ -783,7 +783,6 @@ macro_rules! embed {
 }
 
 const ICONS: &[(&str, &[u8])] = embed!(
-    "activity",
     "agent-arc",
     "agent-done",
     "agent-failed",
@@ -882,6 +881,7 @@ const ICONS: &[(&str, &[u8])] = embed!(
     "pull-request",
     "pull-request-closed",
     "pull-request-draft",
+    "radar",
     "redo",
     "reload",
     "reply",

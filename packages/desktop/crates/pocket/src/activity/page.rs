@@ -59,9 +59,9 @@ impl Desktop {
             .gap(px(7.))
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
-            .child(icon("activity", 14., TEXT_3))
+            .child(icon("radar", 14., TEXT_3))
             .child("Activity");
         let bar = self.detail_bar(title, filters, cx).h(px(44.));
-        div().relative().flex_1().min_w_0().min_h_0().flex().flex_col().bg(CANVAS).child(bar).child(self.activity.clone())
+        self.page_corners(div().relative().flex_1().min_w_0().min_h_0().flex().flex_col().bg(CANVAS), cx).child(bar).child(self.activity.clone())
     }
 }

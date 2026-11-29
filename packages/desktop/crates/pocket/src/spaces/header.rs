@@ -42,7 +42,7 @@ pub(crate) enum HeaderEvent {
     Remove { id: String, name: String },
 }
 
-/// Above Projects: the space on screen, its link and address, opening the space menu.
+/// On the title bar above the sidebar: the space on screen and its link, its address on hover, opening the space menu.
 pub(crate) struct SpaceHeader {
     head: Head,
     menu: bool,
@@ -227,9 +227,14 @@ impl Render for SpaceHeader {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(TEXT)
                 .child(Input::new(&r.input).appearance(false).p_0().text_size(px(14.))),
-            None => {
-                div().min_w_0().max_w(px(120.)).truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(TEXT).child(self.head.name.clone())
-            }
+            None => div()
+                .flex_shrink_0()
+                .max_w(px(120.))
+                .truncate()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(TEXT)
+                .child(self.head.name.clone()),
         };
         let row = div()
             .id("aside-space")
@@ -248,10 +253,14 @@ impl Render for SpaceHeader {
         let row = match renaming {
             Some(_) => row,
             None => ui::popover_trigger(
+                // On the title bar there's no room for the address beside the name, so it shows on hover.
                 row.cursor_pointer()
                     .hover(|s| s.bg(FILL_2))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(TEXT_3).child(self.head.address.clone()))
-                    .child(icon("chevron-down", 12., TEXT_4)),
+                    .when(!self.head.address.is_empty(), |d| {
+                        let address = SharedString::from(self.head.address.clone());
+                        d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(address.clone()).build(window, cx))
+                    })
+                    .child(div().flex_1()),
                 open,
                 cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(HeaderEvent::OpenMenu)),
             ),

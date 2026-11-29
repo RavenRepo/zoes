@@ -1672,6 +1672,17 @@ impl PlatformWindow for MacWindow {
         state.move_traffic_light();
     }
 
+    fn set_traffic_lights_hidden(&self, hidden: bool) {
+        let mut state = self.0.lock();
+        if let Some(buttons) = state.traffic_light_buttons() {
+            for button in [&buttons.close, &buttons.minimize, &buttons.zoom] {
+                button.setHidden(hidden);
+            }
+        }
+        // Showing them again lets AppKit lay the title bar out afresh, back at its own spot.
+        state.move_traffic_light();
+    }
+
     fn scale_factor(&self) -> f32 {
         self.0.as_ref().lock().scale_factor()
     }

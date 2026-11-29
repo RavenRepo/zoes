@@ -218,8 +218,8 @@ impl Inbox {
         }
     }
 
-    pub(crate) fn hung_from(this: &Entity<Self>, layout: Layout, bell: Layout, cx: &App) -> Option<Entity<Self>> {
-        (this.read(cx).open && layout == bell).then(|| this.clone())
+    pub(crate) fn hung_from(this: &Entity<Self>, bell: bool, cx: &App) -> Option<Entity<Self>> {
+        (this.read(cx).open && bell).then(|| this.clone())
     }
 
     fn lists(&self, replying: &Replying) -> bool {
@@ -369,7 +369,7 @@ impl Desktop {
     /// Focus shows no bell to hang the inbox from, so it shuts there.
     pub(crate) fn sync_inbox(&self, cx: &mut App) {
         let inbox = self.inbox(cx);
-        if self.layout == Layout::Focus {
+        if self.layout == Layout::Focus && !self.sidebar.read(cx).drawer.open {
             inbox.update(cx, |i, cx| i.shut(cx));
         } else if inbox.read(cx).open {
             let (cards, observe_only) = (self.inbox_cards(cx), self.agents.observe_only());

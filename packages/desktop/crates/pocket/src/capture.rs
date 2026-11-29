@@ -433,7 +433,11 @@ const STEPS: [(&str, Step); 355] = [
     ("rail", |d, window, cx| d.toggle_rail(&ToggleRail, window, cx)),
     ("focus", |d, window, cx| d.toggle_focus(&ToggleFocus, window, cx)),
     ("sidebar", |d, window, cx| d.toggle_sidebar(&ToggleSidebar, window, cx)),
-    ("projects", |d, window, cx| d.toggle_project_picker(window, cx)),
+    // The collapsed sidebar's drawer out, as resting on the window's left edge brings it; run after `sidebar`.
+    ("drawer", |d, _, cx| {
+        d.sidebar.update(cx, |s, _| s.drawer.open = true);
+        cx.notify();
+    }),
     ("add-menu", |d, _, cx| d.sidebar.read(cx).header.clone().update(cx, |h, cx| h.show(HeaderMenu::Add, cx))),
     ("organize-menu", |d, _, cx| d.sidebar.read(cx).header.clone().update(cx, |h, cx| h.show(HeaderMenu::Organize, cx))),
     ("sections", |d, _, cx| {

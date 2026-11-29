@@ -1,9 +1,9 @@
 use crate::desktop::Desktop;
-use crate::desktop::chrome::{Confirm, Screen, Side, state};
+use crate::desktop::chrome::{Confirm, Screen, Side};
 use crate::explorer::preview;
 use crate::fs::fs_for;
 use crate::git_ui::diff;
-use crate::status::{self, Card, Status};
+use crate::status::{self, Card};
 use crate::terminals::sessions::Session;
 use crate::util;
 use agents::Summary;
@@ -17,7 +17,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use store::prefs::sidebar::SessionSort;
 use theme::*;
-use ui::State;
 use workspace::Workspace;
 
 /// A terminal, the tree it is placed in if any, and whether it is hidden: a delegated session's or a sign-in's.
@@ -434,14 +433,6 @@ impl Desktop {
     /// The project's tile mark, with `letters` where it has no icon of its own.
     pub fn project_mark(&self, path: &str, letters: String) -> ui::Mark {
         util::mark(self.store.repos.get(path).and_then(|r| r.icon.as_ref()), letters)
-    }
-
-    pub fn roll_up(&self, p: &str, cx: &App) -> Option<(Status, usize)> {
-        status::roll_up(self.cards(p, cx).iter().map(|c| c.status))
-    }
-
-    pub fn project_state(&self, p: &str, cx: &App) -> Option<State> {
-        self.roll_up(p, cx).map(|(s, _)| state(s, 0, 0))
     }
 
     pub(crate) fn keep_project(&mut self, p: &str, cx: &mut Context<Self>) {

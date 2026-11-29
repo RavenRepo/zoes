@@ -39,7 +39,7 @@ pub(crate) const LIGHTS: f32 = 91.;
 /// The traffic lights' offset from the window's corner, at 100%.
 pub(crate) const LIGHTS_AT: f32 = 14.;
 
-pub(crate) const RAIL: f32 = 56.;
+pub(crate) const RAIL: f32 = 48.;
 
 /// A sidebar column's title bar.
 pub(crate) const HEADER: f32 = 42.;
@@ -243,10 +243,16 @@ pub(crate) fn past_lights(zoom: f32, lead: f32, pad: f32) -> f32 {
     (lights(zoom) - lead).max(pad)
 }
 
+/// Whether the traffic lights are put away with the collapsed sidebar: Settings keeps them, having no drawer to bring them back.
+pub(crate) fn lights_hidden(layout: Layout, screen: Screen) -> bool {
+    layout == Layout::Focus && screen != Screen::Settings
+}
+
 /// A top bar's left padding: past the traffic lights where they overhang the lead column, `lead` wide.
 fn bar_pad(layout: Layout, screen: Screen, lead: f32, pad: f32, zoom: f32) -> f32 {
     // Only the lead column is left of the Sessions page; outside Focus, other screens put a column between.
-    if layout == Layout::Focus || screen == Screen::Sessions { past_lights(zoom, lead, pad) } else { pad }
+    let overhung = layout == Layout::Focus || screen == Screen::Sessions;
+    if overhung && !lights_hidden(layout, screen) { past_lights(zoom, lead, pad) } else { pad }
 }
 
 /// Zooms the window, moving the traffic lights so they stay in the zoomed title bar.
@@ -283,8 +289,8 @@ fn dragged(col: Column, layout: Layout, width: f32) -> Edge {
 
 pub fn sidebar_toggled(layout: Layout) -> Layout {
     match layout {
-        Layout::Sidebars => Layout::Compact,
-        Layout::Compact | Layout::Focus => Layout::Sidebars,
+        Layout::Sidebars => Layout::Focus,
+        Layout::Focus => Layout::Sidebars,
     }
 }
 
@@ -315,13 +321,36 @@ pub(crate) fn seam_handle_in<T: 'static>(
     cx: &mut Context<T>,
 ) -> Stateful<Div> {
     let line = div().absolute().group_hover("seam", |s| s.bg(SEPARATOR_STRONG));
+    let line = match axis {
+        Axis::Row => line.top_0().bottom_0().left(px(SEAM / 2.)).w(px(1.)),
+        Axis::Column => line.left_0().right_0().top(px(SEAM / 2.)).h(px(1.)),
+    };
+    grip(id, axis, reset, cx).child(line)
+}
+
+/// A seam handle that shows no line on hover, for an edge the panes either side already draw.
+pub(crate) fn seam_grip<T: 'static>(
+    id: impl Into<ElementId>,
+    axis: Axis,
+    reset: impl Fn(&mut T, &mut Context<T>) + 'static,
+    cx: &mut Context<T>,
+) -> Stateful<Div> {
+    grip(id, axis, move |this, _, cx| reset(this, cx), cx)
+}
+
+fn grip<T: 'static>(
+    id: impl Into<ElementId>,
+    axis: Axis,
+    reset: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+    cx: &mut Context<T>,
+) -> Stateful<Div> {
     // Occludes so the press starts a resize, not the drag area's window move.
     let handle = div().id(id).group("seam").absolute().occlude();
-    let (line, handle) = match axis {
-        Axis::Row => (line.top_0().bottom_0().left(px(SEAM / 2.)).w(px(1.)), handle.top_0().bottom_0().w(px(SEAM)).cursor_col_resize()),
-        Axis::Column => (line.left_0().right_0().top(px(SEAM / 2.)).h(px(1.)), handle.left_0().right_0().h(px(SEAM)).cursor_row_resize()),
+    let handle = match axis {
+        Axis::Row => handle.top_0().bottom_0().w(px(SEAM)).cursor_col_resize(),
+        Axis::Column => handle.left_0().right_0().h(px(SEAM)).cursor_row_resize(),
     };
-    handle.child(line).on_mouse_down(
+    handle.on_mouse_down(
         MouseButton::Left,
         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
             if e.click_count == 2 {
@@ -352,7 +381,7 @@ impl Desktop {
 
     pub(crate) fn toggle_rail(&mut self, _: &ToggleRail, _: &mut Window, cx: &mut Context<Self>) {
         // The panel shows only on the Sessions screen; flipping it elsewhere would surprise on the way back.
-        if self.layout != Layout::Focus && self.screen == Screen::Sessions {
+        if self.screen == Screen::Sessions {
             self.sidebar.update(cx, |s, cx| s.set_panel_open(!s.panel_open(), cx));
             cx.notify();
         }
@@ -360,6 +389,7 @@ impl Desktop {
 
     pub(crate) fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.close_menus(cx);
+        self.sidebar.update(cx, |s, _| s.pin_drawer());
         self.layout = sidebar_toggled(self.layout);
         self.save_soon(cx);
         cx.notify();
@@ -384,15 +414,8 @@ impl Desktop {
         cx.notify();
     }
 
-    pub(crate) fn toggle_focus(&mut self, _: &ToggleFocus, _: &mut Window, cx: &mut Context<Self>) {
-        self.close_menus(cx);
-        self.layout = match self.layout {
-            Layout::Sidebars => Layout::Compact,
-            Layout::Compact => Layout::Focus,
-            Layout::Focus => Layout::Sidebars,
-        };
-        self.save_soon(cx);
-        cx.notify();
+    pub(crate) fn toggle_focus(&mut self, _: &ToggleFocus, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_sidebar(&ToggleSidebar, window, cx);
     }
 
     /// The user's width for `col`, the design's `fallback` until they drag its edge.
@@ -404,7 +427,7 @@ impl Desktop {
     pub(crate) fn drag_edge(&mut self, col: Column, width: f32, cx: &mut Context<Self>) {
         match dragged(col, self.layout, width) {
             Edge::Width(width) => self.widths[col as usize] = Some(width),
-            Edge::Collapse => self.layout = Layout::Compact,
+            Edge::Collapse => self.layout = Layout::Focus,
             Edge::Ignore => return,
         }
         self.save_soon(cx);
@@ -460,32 +483,32 @@ mod tests {
 
     #[test]
     fn a_collapsing_sidebar_ignores_the_rest_of_the_drag() {
-        assert_eq!([100., 300.].map(|w| dragged(Column::Projects, Layout::Compact, w)), [Edge::Ignore, Edge::Ignore]);
-        assert_eq!(dragged(Column::Sessions, Layout::Compact, 300.), Edge::Width(300.));
+        assert_eq!([100., 300.].map(|w| dragged(Column::Projects, Layout::Focus, w)), [Edge::Ignore, Edge::Ignore]);
+        assert_eq!(dragged(Column::Sessions, Layout::Focus, 300.), Edge::Width(300.));
     }
 
     #[test]
     fn cmd_b_swaps_the_projects_sidebar_for_the_rail_and_brings_it_back() {
-        assert_eq!([Layout::Sidebars, Layout::Compact, Layout::Focus].map(sidebar_toggled), [Layout::Compact, Layout::Sidebars, Layout::Sidebars]);
+        assert_eq!([Layout::Sidebars, Layout::Focus].map(sidebar_toggled), [Layout::Focus, Layout::Sidebars]);
     }
 
     #[test]
-    fn compact_bars_clear_the_traffic_lights_only_where_nothing_sits_between_them_and_the_rail() {
-        let got = [(Layout::Compact, Screen::Sessions, RAIL), (Layout::Compact, Screen::Automations, RAIL), (Layout::Sidebars, Screen::Sessions, 272.)]
+    fn bars_clear_the_traffic_lights_only_where_they_show_over_the_bar() {
+        let got = [(Layout::Focus, Screen::Sessions, 0.), (Layout::Focus, Screen::Settings, 0.), (Layout::Sidebars, Screen::Sessions, 272.)]
             .map(|(l, s, lead)| bar_pad(l, s, lead, 10., 1.));
-        assert_eq!(got, [35., 10., 10.]);
+        assert_eq!(got, [10., 91., 10.]);
     }
 
     #[test]
     fn a_bar_keeps_clear_of_the_traffic_lights_as_the_lead_column_moves_under_them() {
         let got = [(Layout::Focus, 0.), (Layout::Focus, 28.), (Layout::Sidebars, 28.), (Layout::Sidebars, 164.)]
             .map(|(l, lead)| bar_pad(l, Screen::Sessions, lead, 10., 1.));
-        assert_eq!(got, [91., 63., 63., 10.]);
+        assert_eq!(got, [10., 10., 63., 10.]);
     }
 
     #[test]
     fn the_traffic_lights_take_less_of_a_zoomed_in_window_and_more_of_a_zoomed_out_one() {
         assert_eq!([lights(1.), lights(2.), lights(0.5)], [91., 52.5, 168.]);
-        assert_eq!([past_lights(1., RAIL, 10.), past_lights(2., RAIL, 10.), past_lights(0.5, RAIL, 10.)], [35., 10., 112.]);
+        assert_eq!([past_lights(1., RAIL, 10.), past_lights(2., RAIL, 10.), past_lights(0.5, RAIL, 10.)], [43., 10., 120.]);
     }
 }

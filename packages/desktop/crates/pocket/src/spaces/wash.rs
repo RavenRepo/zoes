@@ -1,13 +1,14 @@
 //! A space's theme washed over the window: its colours as gradients under everything, grain on them, the sidebar clear
 //! over them and the page lifted onto them as a card.
 
-use super::Space;
 use super::theme_card::{CardEvent, ThemeCard};
+use super::{SLIDE_MS, Space};
 use crate::desktop::Desktop;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use store::prefs::sidebar::{LookColour, LookMode, SpaceLook};
 use theme::wash::{self, Dot};
 use theme::*;
@@ -21,7 +22,7 @@ const DOT_GAP: f32 = 4.5;
 const DOT_RADIUS: f32 = 0.5;
 /// How far the page card sits in from the window's edges, and how round it is.
 const INSET: f32 = 8.;
-const CARD_RADIUS: f32 = 12.;
+pub(crate) const CARD_RADIUS: f32 = 12.;
 
 /// The key a space's look is saved under: its host's id, or "" for This Mac.
 pub(crate) fn look_key(space: &Space) -> &str {
@@ -111,22 +112,29 @@ fn grain(amount: f32, dark: bool, size: Size<Pixels>) -> Div {
     div().absolute().inset_0().opacity(amount.clamp(0., 1.) * GRAIN_MAX).children(tiles)
 }
 
+pub(crate) fn wash_fade() -> Animation {
+    Animation::new(Duration::from_millis(SLIDE_MS)).with_easing(ease_out_quint())
+}
+
 /// The page's own colour under the card, and under fields on the wash: dark pages are glass, so the solid window colour stands in.
 pub(crate) fn card_fill() -> Hsla {
     if is_dark() { WINDOW_SOLID.into() } else { PAGE.into() }
 }
 
-/// The page, and the workspace panel beside it, lifted onto the wash as one card.
-pub(crate) fn lifted(page: Option<AnyElement>, workspace: Option<Div>) -> Div {
+/// The page, and the column and workspace panel either side of it, lifted onto the wash as one card. It sits in from
+/// the left too once the lead column, `lead` wide, is put away, easing in as the column narrows past the rail.
+pub(crate) fn lifted(column: Option<AnyElement>, page: Option<AnyElement>, workspace: Option<Div>, lead: f32) -> Div {
     let card = div()
         .size_full()
         .flex()
         .rounded(px(CARD_RADIUS))
         .bg(card_fill())
         .shadow(vec![ui::ring(SEPARATOR_STRONG, 0.5), ui::shadow(rgba(0x0000000d), 1., 2.), ui::shadow(rgba(0x00000014), 6., 20.)])
+        .children(column)
         .children(page)
         .children(workspace);
-    div().flex_1().min_w_0().h_full().p(px(INSET)).pl_0().flex().child(card)
+    let left = INSET * (1. - (lead / crate::desktop::chrome::RAIL).clamp(0., 1.));
+    div().flex_1().min_w_0().h_full().p(px(INSET)).pl(px(left)).flex().child(card)
 }
 
 impl Desktop {
@@ -151,15 +159,43 @@ impl Desktop {
 
     /// Rounds a page fill's outer corners as the card's, so it doesn't square them off: all four, or the left two beside the workspace panel.
     pub(crate) fn page_corners<E: Styled>(&self, e: E, cx: &App) -> E {
-        match (self.wash(), self.workspace_shown(cx)) {
-            (None, _) => e,
-            (Some(_), true) => e.rounded_l(px(CARD_RADIUS)),
-            (Some(_), false) => e.rounded(px(CARD_RADIUS)),
+        let (column, workspace) = (crate::sidebar::column_shown(self.layout, self.screen), self.workspace_shown(cx));
+        match (self.wash(), column, workspace) {
+            (None, ..) | (Some(_), true, true) => e,
+            (Some(_), false, true) => e.rounded_l(px(CARD_RADIUS)),
+            (Some(_), true, false) => e.rounded_r(px(CARD_RADIUS)),
+            (Some(_), false, false) => e.rounded(px(CARD_RADIUS)),
         }
     }
 
     pub(crate) fn wash_layer(&self, window: &Window) -> Option<Div> {
         Some(layer(self.wash()?, is_dark(), window.viewport_size()))
+    }
+
+    /// The look of the space just left, fading out over the new one while the sidebar slides: its wash, or the plain
+    /// window for a space without one.
+    pub(crate) fn fading_wash(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+        let (n, was, shown) = self.wash_left(cx)?;
+        let layer = match was {
+            Some(look) => layer(look, is_dark(), window.viewport_size()),
+            None => div().absolute().inset_0().bg(window_fill()),
+        };
+        Some(layer.with_animation(("wash-fade", n as usize), wash_fade(), move |d, t| d.opacity(shown * (1. - t))).into_any_element())
+    }
+
+    /// The slide's number while the sidebar leaves a washed space for one without a wash, so its fill fades in.
+    pub(crate) fn unwashing(&self, cx: &App) -> Option<u64> {
+        self.wash_left(cx).filter(|(_, was, _)| was.is_some() && self.wash().is_none()).map(|(n, ..)| n)
+    }
+
+    /// The switch in flight, the wash of the space it left when that differs from the one on screen, and how much of it showed.
+    fn wash_left(&self, cx: &App) -> Option<(u64, Option<&SpaceLook>, f32)> {
+        if cx.reduce_motion() || self.capturing {
+            return None;
+        }
+        let (n, from, shown) = self.spaces.leaving(Instant::now())?;
+        let was = self.space_look(from).filter(|l| !l.colours.is_empty());
+        (was != self.wash()).then_some((n, was, shown))
     }
 
     pub(crate) fn open_theme_card(&mut self, cx: &mut Context<Self>) {

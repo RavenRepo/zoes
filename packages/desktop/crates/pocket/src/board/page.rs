@@ -55,6 +55,6 @@ impl Desktop {
             b.bar(cx)
         });
         let bar = self.detail_bar(crumb, right, cx).h(px(44.));
-        div().relative().flex_1().min_w_0().min_h_0().flex().flex_col().bg(CANVAS).child(bar).child(self.board.clone())
+        self.page_corners(div().relative().flex_1().min_w_0().min_h_0().flex().flex_col().bg(CANVAS), cx).child(bar).child(self.board.clone())
     }
 }

@@ -86,10 +86,6 @@ pub struct Sidebar {
     #[serde(deserialize_with = "crate::lenient")]
     pub sort: SessionSort,
     pub details: Details,
-    pub usage_card: bool,
-    /// Percent of the context window used at which it turns amber, then red.
-    pub warn_at: u32,
-    pub critical_at: u32,
     pub jump_hints: bool,
     pub hint_delay_ms: u32,
     #[serde(deserialize_with = "crate::lenient")]
@@ -116,9 +112,6 @@ impl Default for Sidebar {
         Self {
             sort: SessionSort::default(),
             details: Details::default(),
-            usage_card: true,
-            warn_at: 75,
-            critical_at: 90,
             jump_hints: true,
             hint_delay_ms: 280,
             inbox_sort: InboxSort::default(),
@@ -128,20 +121,6 @@ impl Default for Sidebar {
             space_icons: HashMap::new(),
             space_looks: HashMap::new(),
         }
-    }
-}
-
-impl Sidebar {
-    /// Sets the amber threshold, pushing red above it.
-    pub fn set_warn(&mut self, pct: u32) {
-        self.warn_at = pct;
-        self.critical_at = self.critical_at.max(pct.saturating_add(1));
-    }
-
-    /// Sets the red threshold, pulling amber below it.
-    pub fn set_critical(&mut self, pct: u32) {
-        self.critical_at = pct;
-        self.warn_at = self.warn_at.min(pct.saturating_sub(1));
     }
 }
 
@@ -161,40 +140,31 @@ mod tests {
     }
 
     #[test]
-    fn red_always_stays_above_amber() {
-        let mut s = Sidebar::default();
-        s.set_warn(95);
-        assert_eq!((s.warn_at, s.critical_at), (95, 96));
-        s.set_critical(60);
-        assert_eq!((s.warn_at, s.critical_at), (59, 60));
-    }
-
-    #[test]
     fn an_unknown_sort_falls_back_alone() {
-        let s: Sidebar = serde_json::from_str(r#"{"sort":"random","usage_card":false,"inbox_filter":"needsYou"}"#).unwrap();
-        assert_eq!((s.sort, s.usage_card), (SessionSort::Newest, false));
+        let s: Sidebar = serde_json::from_str(r#"{"sort":"random","jump_hints":false,"inbox_filter":"needsYou"}"#).unwrap();
+        assert_eq!((s.sort, s.jump_hints), (SessionSort::Newest, false));
     }
 
     #[test]
     fn a_sidebar_from_before_these_settings_keeps_todays_list() {
         let s: Sidebar = serde_json::from_str("{}").unwrap();
         assert_eq!(s, Sidebar::default());
-        assert_eq!((s.sort, s.details, s.warn_at, s.critical_at, s.hint_delay_ms), (SessionSort::Newest, Details::default(), 75, 90, 280));
+        assert_eq!((s.sort, s.details, s.hint_delay_ms), (SessionSort::Newest, Details::default(), 280));
     }
 
     #[test]
     fn the_space_and_its_colours_are_kept_and_a_bad_value_falls_back_alone() {
         let s: Sidebar = serde_json::from_str(r#"{"space":"devbox","space_colours":{"devbox":4294967}}"#).unwrap();
         assert_eq!((s.space.as_deref(), s.space_colours.get("devbox")), (Some("devbox"), Some(&4294967)));
-        let bad: Sidebar = serde_json::from_str(r#"{"space":7,"space_colours":{"devbox":"red"},"usage_card":false}"#).unwrap();
-        assert_eq!((bad.space, bad.space_colours, bad.usage_card), (None, HashMap::new(), false));
+        let bad: Sidebar = serde_json::from_str(r#"{"space":7,"space_colours":{"devbox":"red"},"jump_hints":false}"#).unwrap();
+        assert_eq!((bad.space, bad.space_colours, bad.jump_hints), (None, HashMap::new(), false));
     }
 
     #[test]
     fn a_hosts_name_and_icon_are_kept_and_a_bad_value_falls_back_alone() {
         let s: Sidebar = serde_json::from_str(r#"{"space_names":{"devbox":"GPU box"},"space_icons":{"devbox":"cloud"}}"#).unwrap();
         assert_eq!((s.space_names.get("devbox").map(String::as_str), s.space_icons.get("devbox").map(String::as_str)), (Some("GPU box"), Some("cloud")));
-        let bad: Sidebar = serde_json::from_str(r#"{"space_names":["GPU box"],"space_icons":{"devbox":7},"usage_card":false}"#).unwrap();
-        assert_eq!((bad.space_names, bad.space_icons, bad.usage_card), (HashMap::new(), HashMap::new(), false));
+        let bad: Sidebar = serde_json::from_str(r#"{"space_names":["GPU box"],"space_icons":{"devbox":7},"jump_hints":false}"#).unwrap();
+        assert_eq!((bad.space_names, bad.space_icons, bad.jump_hints), (HashMap::new(), HashMap::new(), false));
     }
 }

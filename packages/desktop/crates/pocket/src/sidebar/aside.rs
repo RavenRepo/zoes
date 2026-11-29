@@ -4,8 +4,11 @@ use super::row_menu::{MenuEvent, MenuFrame, menu_button, open_on_right_click};
 use super::sections::{Section, emoji_mark, section_head};
 use super::tree_card::{self, WAIT};
 use super::{Kind, Sidebar, done_name, row_name, with_sub};
-use crate::desktop::chrome::{Column, RowMenu, Screen, drag_area, id, seam_handle};
+use crate::desktop::chrome::{Column, RowMenu, drag_area, id, seam_grip};
+use crate::desktop::chrome::{HEADER, RAIL};
 use crate::inbox::{Inbox, hung};
+use crate::sidebar::rail::inbox_button;
+use crate::sidebar::rail::{slot, tipped};
 use crate::spaces::{Heading, SLIDE_MS};
 use crate::star::Star;
 use crate::updates::{Update, release_url};
@@ -145,31 +148,40 @@ pub(crate) struct ScratchFrame {
 }
 
 #[derive(PartialEq)]
+pub(crate) struct Tools {
+    pub(crate) search_keys: String,
+    pub(crate) unseen: usize,
+    pub(crate) inbox: Option<Entity<Inbox>>,
+}
+
+#[derive(PartialEq)]
 pub(crate) struct AsideFrame {
     pub(crate) width: f32,
     pub(crate) seam: bool,
     /// The space's theme washes the window; the aside is clear over it.
     pub(crate) washed: bool,
+    /// The title bar's sidebar toggle and its rule, both gone from the drawer.
+    pub(crate) collapse: bool,
+    /// Where content clears the traffic lights, at the window's zoom.
+    pub(crate) lights: f32,
+    /// Search, over the lists, and the inbox, in the top row beside the space's name.
+    pub(crate) tools: Option<Tools>,
     pub(crate) reduce_motion: bool,
-    pub(crate) unseen: usize,
-    pub(crate) inbox: Option<Entity<Inbox>>,
-    pub(crate) screen: Screen,
-    pub(crate) pages: Vec<(&'static str, &'static str, Screen)>,
     pub(crate) scratch: Option<ScratchFrame>,
     /// The space's machine can't be reached: its rows show but don't act.
     pub(crate) locked: bool,
     pub(crate) body: Body,
     pub(crate) slide: Option<(u64, Heading)>,
+    pub(crate) unwashing: Option<u64>,
     pub(crate) update: Update,
     pub(crate) star: Option<Entity<Star>>,
     pub(crate) menu: Option<MenuFrame>,
 }
 
 pub(crate) enum SidebarEvent {
+    Palette,
     Bell,
     Collapse,
-    Palette,
-    Page(Screen),
     SelectTree { project: String, tree: Option<String>, progress: bool },
     NewPlace(String),
     ToggleProject(String),
@@ -191,8 +203,6 @@ pub(crate) enum SidebarEvent {
     DismissWhatsNew,
     OpenFolder,
     CloneProject,
-    AddHost,
-    Settings,
     Drag(Column, f32),
     ResetWidth(Column),
 }
@@ -751,40 +761,12 @@ impl Sidebar {
         }
     }
 
-    /// The aside's foot: the space buttons, add a host, and Settings at the right.
-    fn space_switcher(&self, cx: &mut Context<Self>) -> Div {
-        let add = crate::sidebar::rail::rail_button("aside-add-host", "plus", false)
-            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Add a host").build(window, cx))
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::AddHost)));
-        let settings = crate::sidebar::rail::rail_button("aside-settings", "settings", false)
-            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Settings").build(window, cx))
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::Settings)));
-        div()
-            .mt(px(6.))
-            .mx(px(-8.))
-            .px(px(8.))
-            .pt(px(6.))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(2.))
-            .border_t(px(0.5))
-            .border_color(SEPARATOR)
-            .child(
-                // With many hosts the buttons scroll, so Add and Settings stay in reach.
-                div().id("aside-spaces").flex().items_center().gap(px(2.)).min_w_0().p(px(1.)).overflow_x_scroll().child(self.aside_spaces.clone()),
-            )
-            .child(add)
-            .child(div().flex_1())
-            .child(settings)
-    }
-
     fn resizable(&self, d: Div, seam: bool, cx: &mut Context<Self>) -> Div {
         if !seam {
             return d;
         }
         let col = Column::Projects;
-        let handle = seam_handle(("resize-column", col as usize), Axis::Row, move |_: &mut Self, cx| cx.emit(SidebarEvent::ResetWidth(col)), cx)
+        let handle = seam_grip(("resize-column", col as usize), Axis::Row, move |_: &mut Self, cx| cx.emit(SidebarEvent::ResetWidth(col)), cx)
             .right(px(-crate::desktop::chrome::SEAM / 2.))
             .on_drag(col, |_, _, _, cx| {
                 cx.stop_propagation();
@@ -804,45 +786,46 @@ impl Render for Sidebar {
         self.slide_rows(window, cx);
         let root = div().size_full().flex().flex_col();
         let Some(f) = self.frame.as_ref() else { return root };
-        let top = drag_area(div())
-            .h(px(42.))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_end()
-            .child(
-                div()
-                    .relative()
-                    .child(ui::popover_trigger(
-                        icon_button_sized("aside-bell", "bell", 28., if f.inbox.is_some() { TEXT } else { TEXT_3 })
-                            .when(f.inbox.is_some(), |d| d.bg(FILL_3))
-                            .when(f.unseen > 0, |d| d.child(ui::count_badge(f.unseen).top(px(-3.)).right(px(-3.)))),
-                        f.inbox.is_some(),
-                        cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(SidebarEvent::Bell)),
-                    ))
-                    .children(f.inbox.clone().map(|inbox| hung(34., -6., inbox))),
-            )
-            .child(
-                icon_button_sized("aside-collapse", "sidebar-collapse", 28., TEXT_3)
-                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::Collapse))),
-            );
-        let search =
-            ui::trigger_field("aside-search", "search", "Search all machines", &crate::settings::hint(&crate::actions::OpenPalette, cx).unwrap_or_default())
+        // The sidebar's stretch of the title bar: past the traffic lights, which overhang it from the rail, the sidebar
+        // toggle, the space's name, and the inbox.
+        let collapse = f.collapse.then(|| {
+            tipped(slot("aside-collapse", false, 28.).child(icon("sidebar-collapse", 17., TEXT_2)), "Hide sidebar")
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::Collapse)))
+        });
+        let search = f.tools.as_ref().map(|t| {
+            ui::trigger_field("aside-search", "search", "Search all machines", &t.search_keys)
+                .mt(px(8.))
                 .mx(px(4.))
-                .mb(px(6.))
+                .mb(px(2.))
                 .h(px(32.))
                 .rounded(px(10.))
                 .when(f.washed, |d| d.bg(crate::spaces::wash::card_fill()))
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::Palette)));
-        let pages: Vec<_> = f
-            .pages
-            .iter()
-            .map(|&(name, icon, screen)| {
-                ui::nav_row(SharedString::from(format!("aside-{}", name.to_lowercase())), icon, name, f.screen == screen)
-                    .mb(px(2.))
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::Page(screen))))
-            })
-            .collect();
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::Palette)))
+        });
+        let tools = f.tools.as_ref().map(|t| {
+            let bell = inbox_button("aside-inbox", 28., t.unseen, t.inbox.is_some(), cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(SidebarEvent::Bell)));
+            div()
+                .flex_none()
+                .mt(px(6.))
+                .h(px(34.))
+                .flex()
+                .items_center()
+                .child(div().relative().child(bell).children(t.inbox.clone().map(|inbox| hung(32., -8., inbox))))
+        });
+        // The name and the tools each sit 6pt down a 40pt row of their own; lifting them centres them on the title bar.
+        let head = div().flex_1().min_w_0().mt(px(-6.)).flex().gap(px(4.)).child(div().flex_1().min_w_0().child(self.space_header.clone())).children(tools);
+        let top = drag_area(div())
+            .h(px(HEADER))
+            .flex_none()
+            .mx(px(-8.))
+            .pl(px(f.lights - RAIL - 15.))
+            .pr(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .when(f.collapse, |d| d.border_b(px(0.5)).border_color(SEPARATOR))
+            .children(collapse)
+            .child(head);
         let sections = match &f.body {
             Body::Empty(name) => name.iter().map(|n| self.empty_space(n, cx)).collect(),
             Body::Sections(s) => self.sections(s, f, cx),
@@ -866,7 +849,11 @@ impl Render for Sidebar {
         let body = div().id("aside-repos").track_scroll(&self.reorder.projects).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().child(list);
         let scratch = f.scratch.as_ref().map(|s| self.scratch_section(s, f, cx));
         let aside = ui::side(div())
-            .map(|d| if f.washed { d.bg(transparent_black()).border_r_0() } else { d.bg(nav_fill()) })
+            .map(|d| if f.washed || f.unwashing.is_some() { d.bg(transparent_black()).border_r_0() } else { d.bg(nav_fill()) })
+            .relative()
+            .children(f.unwashing.map(|n| {
+                div().absolute().inset_0().bg(nav_fill()).with_animation(("aside-unwash", n as usize), crate::spaces::wash::wash_fade(), |d, t| d.opacity(t))
+            }))
             .w(px(f.width))
             .flex_none()
             .h_full()
@@ -875,14 +862,11 @@ impl Render for Sidebar {
             .flex()
             .flex_col()
             .child(top)
-            .child(search)
-            .children(pages)
-            .child(self.space_header.clone())
+            .children(search)
             .children(scratch)
             .child(self.header.clone())
             .child(body)
             .children(self.update_card(&f.update, cx).or_else(|| f.star.clone().map(|s| s.into_any_element())))
-            .child(self.space_switcher(cx))
             .on_scroll(cx.listener(|_, e: &ScrollEvent, _, cx| cx.emit(SidebarEvent::Swipe(e.clone()))))
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<DragRow>, _, cx| this.move_row(e, cx)))
             .capture_any_mouse_up(cx.listener(|this, e: &MouseUpEvent, _, cx| {

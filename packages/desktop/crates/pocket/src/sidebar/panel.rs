@@ -66,7 +66,7 @@ impl Desktop {
         self.sidebar.read(cx).panel.at() * self.width(Column::Sessions, OPEN)
     }
 
-    /// The right-hand panel and its rail, sliding off the window's edge in Focus.
+    /// The right-hand panel and its rail.
     pub(crate) fn workspace_side(&mut self, cx: &mut Context<Self>) -> Div {
         self.sync_panel_rail(cx);
         let panel = self.workspace_panel_width(cx);
@@ -76,7 +76,7 @@ impl Desktop {
             .flex()
             .flex_none()
             .h_full()
-            .w(px((panel + RAIL_WIDTH) * self.sidebar.read(cx).unfocused()))
+            .w(px(panel + RAIL_WIDTH))
             .overflow_hidden()
             .child(body)
             .child(region::cached(&self.sidebar.read(cx).panel_rail, region::column(RAIL_WIDTH)))

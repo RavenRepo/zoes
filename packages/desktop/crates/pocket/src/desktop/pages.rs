@@ -38,7 +38,7 @@ macro_rules! page_list {
 }
 
 page_list! {
-    OpenActivity => Activity, "Activity", "activity", |_| true;
+    OpenActivity => Activity, "Activity", "radar", |_| true;
     OpenBoard => Board, "Board", "blocks", Agents::board_offered;
     OpenAutomations => Automations, "Automations", "bolt", Agents::automations_offered;
 }

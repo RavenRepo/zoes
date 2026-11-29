@@ -1,5 +1,4 @@
 use crate::fs::fs_at;
-use agents::locals::is_local;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -7,11 +6,6 @@ use store::ProjectIcon;
 
 pub const LOCAL_ICON: &str = "laptop";
 pub const WORKTREE_ICON: &str = "worktree";
-
-/// The icon a tree's row shows, by its key: a Local's id, else a worktree's path.
-pub fn tree_icon(key: &str) -> &'static str {
-    if is_local(key) { LOCAL_ICON } else { WORKTREE_ICON }
-}
 
 pub fn basename(path: &str) -> String {
     folder(path).to_string()
@@ -180,7 +174,7 @@ pub fn drawn_cards(top: usize, viewport: f32, overdraw: f32, min_card: f32, len:
 
 #[cfg(test)]
 mod tests {
-    use super::{ago, ago_long, drawn_cards, first_line, folder, initials, list_dir, mark, tilde, tilde_in, tree_icon, untilde_in};
+    use super::{ago, ago_long, drawn_cards, first_line, folder, initials, list_dir, mark, tilde, tilde_in, untilde_in};
     use store::ProjectIcon;
     use store::prefs::files::Files;
 
@@ -270,11 +264,6 @@ mod tests {
         assert_eq!(tilde_in(r"C:\Users\me\code\app", r"C:\Users\me"), r"~\code\app");
         assert_eq!(tilde_in(r"C:\Users\mex\app", r"C:\Users\me"), r"C:\Users\mex\app");
         assert_eq!(untilde_in(r"~\code\app", r"C:\Users\me"), r"C:\Users\me\code\app");
-    }
-
-    #[test]
-    fn a_local_shows_a_laptop_and_a_worktree_its_own_icon() {
-        assert_eq!((tree_icon("local-1"), tree_icon("/w/app-login")), ("laptop", "worktree"));
     }
 
     #[test]

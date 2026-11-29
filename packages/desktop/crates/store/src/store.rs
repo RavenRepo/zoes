@@ -353,7 +353,8 @@ pub struct BoardView {
 pub enum Layout {
     #[default]
     Sidebars,
-    Compact,
+    /// Saved as `compact` by builds that had a rail-only layout between the two.
+    #[serde(alias = "compact")]
     Focus,
 }
 
@@ -912,7 +913,7 @@ mod tests {
         let launch = LaunchPick { provider: "claude".into(), model: "opus".into(), effort: "high".into(), access: "ask".into(), ..LaunchPick::default() };
         s.repos.insert("/w".into(), RepoConfig { name: "w".into(), color: 0xd97757ff, setup: "make".into(), launch, ..Default::default() });
         s.window = Some(WindowGeometry { display: Some("D1".into()), x: 40., y: 60., width: 1200., height: 800. });
-        s.layout = Layout::Compact;
+        s.layout = Layout::Focus;
         s.widths = ColumnWidths { projects: Some(260.), sessions: None };
         s.graph_share = Some(0.3);
         s.track("/t/fix");
@@ -1294,11 +1295,16 @@ mod tests {
     }
 
     #[test]
+    fn a_layout_saved_as_compact_opens_collapsed() {
+        assert_eq!(serde_json::from_str::<Layout>(r#""compact""#).unwrap(), Layout::Focus);
+    }
+
+    #[test]
     fn a_desktop_json_holding_the_dropped_worktree_settings_and_subagent_folders_still_loads() {
         let raw = r#"{"projects":["/w"],"sidebar":{"external_worktrees":true,"usage_card":false},
             "subtrees":{"/wt/child":{"parent":"/w","started":5}},"host_leftovers":{"//devbox/wt/x":{"started":7,"delete_branch":true}}}"#;
         let s: Store = serde_json::from_str(raw).unwrap();
-        assert_eq!((s.projects.as_slice(), s.sidebar.usage_card), (["/w".to_string()].as_slice(), false));
+        assert_eq!(s.projects, ["/w"]);
     }
 
     #[test]

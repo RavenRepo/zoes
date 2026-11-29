@@ -1,8 +1,9 @@
 use super::{Reach, Space, flash_key, waiting};
 use crate::desktop::Desktop;
+use crate::desktop::chrome::RAIL;
 use crate::region;
 use crate::settings::ssh_hosts::link_color;
-use crate::sidebar::rail::rail_slot;
+use crate::sidebar::rail::{NAV_SLOT, slot};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -25,20 +26,14 @@ pub(crate) enum SwitcherEvent {
     Switch(Space),
 }
 
+#[derive(Default)]
 pub(crate) struct Switcher {
-    /// Keeps the aside's ids and the rail's apart.
-    prefix: &'static str,
-    column: bool,
     buttons: Vec<Button>,
 }
 
 impl EventEmitter<SwitcherEvent> for Switcher {}
 
 impl Switcher {
-    pub(crate) fn new(prefix: &'static str, column: bool) -> Self {
-        Self { prefix, column, buttons: Vec::new() }
-    }
-
     pub(crate) fn set(&mut self, buttons: Vec<Button>, cx: &mut Context<Self>) {
         if self.buttons != buttons {
             self.buttons = buttons;
@@ -49,24 +44,28 @@ impl Switcher {
 
 impl Render for Switcher {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let prefix = self.prefix;
         let buttons = self.buttons.iter().enumerate().map(|(i, b)| {
             let (on, to, tip) = (b.on, b.space.clone(), b.tip.clone());
-            rail_slot(SharedString::from(format!("{prefix}-space-{i}")), on)
-                .child(icon(b.glyph, 16., if on { TEXT } else { TEXT_2 }))
+            slot(("nav-space", i), on, NAV_SLOT)
+                .child(icon(b.glyph, 18., if on { TEXT } else { TEXT_2 }))
                 .when_some(b.dot, |d, dot| {
-                    d.child(div().absolute().right(px(3.)).bottom(px(4.)).p(px(1.5)).rounded_full().bg(nav_fill()).child(ui::dot(6., dot)))
+                    d.child(div().absolute().right(px(5.)).bottom(px(5.)).p(px(1.5)).rounded_full().bg(nav_fill()).child(ui::dot(6., dot)))
                 })
-                .when_some(b.tint.filter(|_| on), |d, c| {
-                    d.child(div().absolute().left(px(10.)).bottom(px(1.)).w(px(12.)).h(px(2.5)).rounded(px(2.)).bg(rgb(c)))
-                })
+                .when(on, |d| d.child(selected_pill(b.tint)))
+                .when_some(b.tint.filter(|_| on), |d, c| d.bg(Hsla::from(rgb(c)).opacity(0.16)))
                 .when(b.count > 0 && !on, |d| d.child(ui::count_badge(b.count).top(px(-1.)).right(px(-1.))))
                 .when(b.flashed, |d| d.bg(ACCENT_BG))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(SwitcherEvent::Switch(to.clone()))))
         });
-        div().flex().items_center().gap(px(if self.column { 6. } else { 2. })).when(self.column, |d| d.flex_col()).children(buttons)
+        div().flex().flex_col().items_center().gap(px(6.)).children(buttons)
     }
+}
+
+/// The on space's mark at the rail's left edge, in its colour, so it reads apart from the page selected above it.
+fn selected_pill(tint: Option<u32>) -> Div {
+    let fill: Hsla = tint.map_or_else(|| TEXT_2.into(), |c| rgb(c).into());
+    div().absolute().left(px(-(RAIL - NAV_SLOT) / 2.)).top(px(10.)).w(px(3.)).h(px(20.)).rounded_r(px(2.)).bg(fill)
 }
 
 impl Desktop {

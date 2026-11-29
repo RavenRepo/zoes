@@ -111,11 +111,13 @@ zstd = "0.13"
 # It also adds `KeyBinding::load_for_os`, so a keymap built from strings needn't have an `App`; upstream has no equivalent.
 # It also adds `backdrop_blur`, kept in `Scene::backdrops` apart from the primitives so other renderers ignore it; upstream has no equivalent.
 # It also has `ListState::measure_all` measure for a few milliseconds a frame until done, where the first frame measured every item; upstream has no equivalent.
+# It also adds `Window::set_traffic_lights_hidden`, so a collapsed sidebar can take the traffic lights with it; upstream has no equivalent.
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }
 # gpui-pre-macos 0.3.11 giving prompts the app icon explicitly, since macOS 26 sheet alerts drop the default one; drop once upstream does.
 # It also asks for the Badge permission, without which macOS hides the Dock badge; upstream has no equivalent.
 # It also keeps an attached CAMetalDisplayLink on window activation (no synchronous draw, no restart when the window turns visible), since invalidating it crashes QuartzCore; drop once upstream fixes zed-industries/zed#66980.
+# It also hides the traffic lights for `set_traffic_lights_hidden`; upstream has no equivalent.
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 # gpui-pre-apple 0.3.11 blurring what lies behind a `backdrop_blur` element, for frosted popovers; upstream has no equivalent.
 # Reading the drawable back makes every layer `framebufferOnly = false`, where only debug test builds were.

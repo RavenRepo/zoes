@@ -1,7 +1,9 @@
 use crate::automations::Automations;
 use crate::desktop::Desktop;
 use crate::desktop::chrome::{Column, SEAM, seam_handle};
+use crate::spaces::wash::CARD_RADIUS;
 use git::Repo;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use theme::*;
 use workspace::tree::Axis;
@@ -25,6 +27,8 @@ pub(crate) fn changes_badge(n: usize) -> Div {
 pub(crate) struct ColumnFrame {
     pub(crate) width: f32,
     pub(crate) seam: bool,
+    /// On the space's wash, as the card's left end.
+    pub(crate) washed: bool,
     pub(crate) automations: Entity<Automations>,
 }
 
@@ -52,7 +56,7 @@ impl ColumnView {
 impl Render for ColumnView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(f) = self.frame.as_ref() else { return div() };
-        let list = f.automations.update(cx, |a, cx| a.column(cx)).w(px(f.width));
+        let list = f.automations.update(cx, |a, cx| a.column(cx)).w(px(f.width)).when(f.washed, |d| d.rounded_l(px(CARD_RADIUS)));
         if !f.seam {
             return list;
         }
@@ -79,7 +83,7 @@ impl Desktop {
         let width = self.width(Column::Sessions, 348.);
         let side = self.automations_side(cx);
         self.automations.update(cx, |a, _| a.set(side));
-        let frame = ColumnFrame { width, seam: self.overlay.is_none(), automations: self.automations.clone() };
+        let frame = ColumnFrame { width, seam: self.overlay.is_none(), washed: self.wash().is_some(), automations: self.automations.clone() };
         let view = self.sidebar.read(cx).column.clone();
         view.update(cx, |v, cx| v.set(frame, cx));
         view
