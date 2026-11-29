@@ -97,6 +97,13 @@ func (s *Settings) ResumeAgents() bool {
 
 func (s *Settings) SetResumeAgents(on bool) error { return s.set("restore", "resumeAgents", on) }
 
+// CrashReports is set only by this Mac's desktop, so a host's pocketd keeps it off.
+func (s *Settings) CrashReports() bool {
+	on := false
+	s.get("telemetry", "crashes", &on)
+	return on
+}
+
 // KeepAwake is true unless awake.enabled is false.
 func (s *Settings) KeepAwake() bool {
 	on := true
@@ -162,6 +169,7 @@ func (s *Settings) Values() map[string]any {
 		"push.relay":              s.PushRelay(),
 		"restore.resumeAgents":    s.ResumeAgents(),
 		"awake.enabled":           s.KeepAwake(),
+		"telemetry.crashes":       s.CrashReports(),
 		"awake.lingerMinutes":     s.number("awake", "lingerMinutes", 2, 0, 60),
 		"automations.graceHours":  s.number("automations", "graceHours", 12, 0, 24),
 		"automations.history":     s.AutomationHistory(),
@@ -238,7 +246,7 @@ func (s *Settings) Set(key, value string) error {
 
 func (s *Settings) parseAndSet(key, value string) error {
 	switch key {
-	case "restore.resumeAgents", "awake.enabled":
+	case "restore.resumeAgents", "awake.enabled", "telemetry.crashes":
 		on, err := strconv.ParseBool(value)
 		if err != nil {
 			return err

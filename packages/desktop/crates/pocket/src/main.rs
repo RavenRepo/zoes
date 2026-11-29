@@ -31,6 +31,7 @@ mod open_in;
 mod palette;
 mod panels;
 mod pick_menu;
+mod privacy;
 mod region;
 mod registry;
 mod removal;
@@ -72,7 +73,8 @@ fn main() {
     let links = agents::LinkLog::open(&home.join("logs/desktop.log"));
     let (outbox, mut agent_rx) = agents::connect_with(path, own.token.clone(), agents::Peer::ThisMac, links.clone());
     let moves = std::env::home_dir().map(|user| daemon::home::moved(&user)).unwrap_or_default();
-    let store = Store::load(&home, |path| daemon::home::rehome(&moves, path));
+    let mut store = Store::load(&home, |path| daemon::home::rehome(&moves, path));
+    let reports = privacy::start(&mut store, &home);
     let custom = themes::load(&home);
     if channel::is_release() && store.general.open_at_login {
         std::thread::spawn(|| daemon::service::open_at_login(true));
@@ -81,6 +83,7 @@ fn main() {
     let _ = crate::chat::composer::FOCUS_LOG.set(home.join("logs/focus.log")); // [DEBUG-focus]
     gpui_kit::application().with_assets(theme::Assets).run(move |cx| {
         gpui_kit::init(cx);
+        cx.set_global(privacy::Reports(reports));
         gpui_kit::gpui::hitch::enable(hitch_log, format!("version={} arch={}", channel::version(), std::env::consts::ARCH));
         let capturing = capture.is_some();
         // Captures stay light and Graphite (capture.rs forces it per screen).
@@ -189,6 +192,7 @@ fn main() {
                     desktop.list_worktrees(cx);
                     if !capturing {
                         desktop.load_models(cx);
+                        desktop.apply_privacy(cx);
                     }
                     desktop
                 });

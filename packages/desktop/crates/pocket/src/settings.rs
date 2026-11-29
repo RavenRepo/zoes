@@ -17,6 +17,7 @@ pub(crate) mod models;
 mod nav;
 mod notifications;
 mod phone;
+mod privacy;
 mod projects;
 pub(crate) mod provider;
 mod related;
@@ -59,6 +60,7 @@ pub enum Section {
     Appearance,
     Notifications,
     Keyboard,
+    Privacy,
     Agents,
     Accounts,
     Automations,
@@ -76,11 +78,12 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 16] = [
+    pub const ALL: [Section; 17] = [
         Section::General,
         Section::Appearance,
         Section::Notifications,
         Section::Keyboard,
+        Section::Privacy,
         Section::Agents,
         Section::Accounts,
         Section::Automations,
@@ -101,6 +104,7 @@ impl Section {
             Section::Appearance => "Appearance",
             Section::Notifications => "Notifications & Sounds",
             Section::Keyboard => "Keyboard",
+            Section::Privacy => "Privacy",
             Section::Agents => "Agents",
             Section::Accounts => "Accounts",
             Section::Automations => "Automations",
@@ -124,6 +128,7 @@ impl Section {
             Section::Appearance => "appearance",
             Section::Notifications => "notifications",
             Section::Keyboard => "keyboard",
+            Section::Privacy => "privacy",
             Section::Agents => "agents",
             Section::Accounts => "accounts",
             Section::Automations => "automations",
@@ -142,7 +147,7 @@ impl Section {
 
     fn group(self) -> &'static str {
         match self {
-            Section::General | Section::Appearance | Section::Notifications | Section::Keyboard => "App",
+            Section::General | Section::Appearance | Section::Notifications | Section::Keyboard | Section::Privacy => "App",
             Section::Agents | Section::Accounts | Section::Automations | Section::Provider(_) => "Agents",
             Section::Hosts | Section::Phone => "Machines",
             Section::Projects | Section::Terminal | Section::Files | Section::Browser | Section::Sidebar => "Projects",
@@ -156,6 +161,9 @@ impl Section {
             Section::Appearance => "Theme, color and type for the app. The terminal has its own font and colors.",
             Section::Notifications => "How agents reach you, by urgency: Needs you, Failed, Done.",
             Section::Keyboard => "Every shortcut, grouped by what it does. Click one to change it.",
+            Section::Privacy => {
+                "Crash reports and usage statistics. Both are off unless you turn them on, and Zoes never sends what you type, your code, or anything from your terminals."
+            }
             Section::Agents => "The agent providers you use, and what a new session starts with.",
             Section::Accounts => "Agent sign-ins on each machine, and the one new agents start on.",
             Section::Automations => "Defaults for new automations, and what happens to runs the Mac missed.",
@@ -178,6 +186,7 @@ impl Section {
             Section::Appearance => "appearance",
             Section::Notifications => "bell",
             Section::Keyboard => "keyboard",
+            Section::Privacy => "shield-keyhole",
             Section::Agents | Section::Provider(_) => "bot",
             Section::Accounts => "shield",
             Section::Automations => "clock",
@@ -199,6 +208,7 @@ impl Section {
             Section::Appearance => appearance::ROWS,
             Section::Notifications => notifications::ROWS,
             Section::Keyboard => keybindings::ROWS,
+            Section::Privacy => privacy::ROWS,
             Section::Agents => agents::ROWS,
             Section::Accounts => accounts::ROWS,
             Section::Automations => automations::ROWS,
@@ -372,6 +382,8 @@ pub struct Settings {
     /// When Start service was clicked.
     pub(crate) starting: Option<std::time::Instant>,
     pub(crate) glass: Entity<SliderState>,
+    /// What `logs/telemetry.jsonl` last held, newest first, read when the Privacy page opens.
+    pub(crate) sent: Vec<telemetry::Record>,
     pub(crate) store: Arc<Store>,
     pub(crate) live: Arc<::agents::Agents>,
     pub(crate) side: Side,
@@ -454,6 +466,7 @@ impl Settings {
             agents_view: Default::default(),
             starting: None,
             glass,
+            sent: Vec::new(),
             store: Arc::new(store.settings_view()),
             live: Arc::default(),
             side: Side::default(),
@@ -1402,6 +1415,24 @@ impl Desktop {
         if section == Section::Accounts {
             self.refresh_accounts(cx);
         }
+        if section == Section::Privacy {
+            self.load_sent(cx);
+        }
+    }
+
+    fn load_sent(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = cx.try_global::<crate::privacy::Reports>().map(|r| r.0.log_path().to_path_buf()) else { return };
+        cx.spawn(async move |this, cx| {
+            let sent = cx.background_executor().spawn(async move { telemetry::log::recent(&path, 20) }).await;
+            this.update(cx, |d, cx| {
+                d.settings.update(cx, |s, cx| {
+                    s.sent = sent;
+                    cx.notify();
+                })
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
@@ -1610,14 +1641,14 @@ mod tests {
 
     #[test]
     fn sections_follow_the_spec_order() {
-        assert_eq!(Section::ALL.map(Section::label)[..5], ["General", "Appearance", "Notifications & Sounds", "Keyboard", "Agents"]);
-        assert_eq!(Section::ALL.len(), 16);
+        assert_eq!(Section::ALL.map(Section::label)[..6], ["General", "Appearance", "Notifications & Sounds", "Keyboard", "Privacy", "Agents"]);
+        assert_eq!(Section::ALL.len(), 17);
     }
 
     #[test]
     fn the_nav_groups_sections_by_what_they_set() {
         let groups: Vec<_> = nav_groups().into_iter().map(|(g, s)| (g, s.len())).collect();
-        assert_eq!(groups, [("App", 4), ("Agents", 3), ("Machines", 2), ("Projects", 5), ("Git", 2)]);
+        assert_eq!(groups, [("App", 5), ("Agents", 3), ("Machines", 2), ("Projects", 5), ("Git", 2)]);
         let workspace = nav_groups().into_iter().find(|(g, _)| *g == "Projects").map(|(_, s)| s.into_iter().map(Section::label).collect::<Vec<_>>());
         assert_eq!(workspace.unwrap(), ["Projects", "Terminal", "Files & Editor", "Browser", "Sidebar & Inbox"]);
     }

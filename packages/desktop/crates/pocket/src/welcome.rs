@@ -63,6 +63,12 @@ fn progress(since: Duration, of: Duration) -> f32 {
     since.as_secs_f32() / of.as_secs_f32()
 }
 
+#[derive(Default)]
+pub(crate) struct FirstRun {
+    pub(crate) welcome: Option<gpui_kit::Entity<Welcome>>,
+    pub(crate) consent: Option<gpui_kit::Entity<crate::privacy::Consent>>,
+}
+
 /// Whether this launch is the install's first: nothing saved a launch yet. An install older than the star's `first_launch` still has the version it last saw.
 pub(crate) fn greets(store: &store::Store) -> bool {
     store.first_launch.is_none() && store.seen_version.is_none()

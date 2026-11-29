@@ -114,6 +114,23 @@ func TestSettingsReadBackWhatConfigSetWrote(t *testing.T) {
 	}
 }
 
+func TestCrashReportsStayOffUntilTurnedOn(t *testing.T) {
+	db := newDB(t, nil)
+	s, _ := NewSettings(db)
+	if s.CrashReports() || s.Values()["telemetry.crashes"] != false {
+		t.Fatal("crash reports are on before anyone said so")
+	}
+	if err := s.Set("telemetry.crashes", "maybe"); err == nil {
+		t.Fatal("telemetry.crashes=maybe accepted")
+	}
+	if err := s.Set("telemetry.crashes", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := NewSettings(db); !again.CrashReports() {
+		t.Fatal("crash reports didn't stay on after a reopen")
+	}
+}
+
 func TestSettingsRefuseValuesOutsideTheirRange(t *testing.T) {
 	s := newSettings(t, nil)
 	for key, value := range map[string]string{"automations.history": "5", "automations.graceHours": "48", "awake.lingerMinutes": "x", "awake.enabled": "maybe", "port": "1"} {

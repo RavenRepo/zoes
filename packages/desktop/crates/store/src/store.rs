@@ -395,6 +395,7 @@ macro_rules! settings_fields {
             agents,
             automations,
             phone,
+            privacy,
             sidebar,
             terminal,
             files,
@@ -461,6 +462,8 @@ pub struct Store {
     pub automations: prefs::Automations,
     #[serde(deserialize_with = "lenient")]
     pub phone: prefs::Phone,
+    #[serde(deserialize_with = "lenient")]
+    pub privacy: prefs::Privacy,
     #[serde(deserialize_with = "lenient")]
     pub sidebar: prefs::Sidebar,
     #[serde(deserialize_with = "lenient")]

@@ -95,13 +95,13 @@ impl Desktop {
 
     /// Steps the welcome and draws it over the app; drops it once it has faded onto the app.
     pub(crate) fn welcome_view(&mut self, now: Instant, still: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let welcome = self.welcome.clone()?;
+        let welcome = self.first_run.welcome.clone()?;
         let (frame, done, covers) = welcome.update(cx, |w, cx| (w.step(now, still, cx), w.done(), w.covers()));
         if frame {
             window.request_animation_frame();
         }
         if done {
-            self.welcome = None;
+            self.first_run.welcome = None;
             if self.new_form.read(cx).shown() {
                 self.focus_prompt(window, cx);
             }

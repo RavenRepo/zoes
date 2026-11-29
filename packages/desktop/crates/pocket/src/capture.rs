@@ -42,7 +42,7 @@ const RICH: &str = "Plan for the **parser** fix, see https://docs.rs/nom and [th
 const RICH_SENT: &str = "Fix the **parser**, see [the notes](https://example.com/notes)\n- [x] read `lexer.rs`\n```rust\nfn quiet() {}\n```";
 const RICH_FILE: &str = "/repo/docs/Parser notes.pdf";
 
-const STEPS: [(&str, Step); 354] = [
+const STEPS: [(&str, Step); 355] = [
     ("session", session),
     ("chat", chat_session),
     ("delegate", |d, window, cx| {
@@ -1189,7 +1189,14 @@ const STEPS: [(&str, Step); 354] = [
     ("welcome", |d, window, cx| {
         let (welcome, sub) = Desktop::greet(window, cx);
         d._subs.push(sub);
-        d.welcome = Some(welcome);
+        d.first_run.welcome = Some(welcome);
+    }),
+    ("consent", |d, window, cx| {
+        d.store.privacy.asked = false;
+        if let Some((consent, sub)) = Desktop::ask_privacy(&d.store, window, cx) {
+            d._subs.push(sub);
+            d.first_run.consent = Some(consent);
+        }
     }),
     ("prs", |d, _, cx| {
         let Some(trees) = d.project.as_ref().and_then(|p| d.listed_trees(p)) else { return };
@@ -2082,7 +2089,7 @@ fn holding() -> bool {
 fn reset(d: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>) {
     cx.set_reduce_motion(false);
     d.delegated.clock = None;
-    d.welcome = None;
+    d.first_run = crate::welcome::FirstRun::default();
     d.cancel_chat(window, cx);
     d.store.chats.clear();
     d.set_chat_text("", window, cx);

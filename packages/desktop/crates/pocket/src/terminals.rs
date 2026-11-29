@@ -375,6 +375,8 @@ impl Desktop {
                 self.terminals.update(cx, |t, _| t.reconnected());
                 self.terminal.forget_selections(cx);
                 self.daemon.send(json!({"op": "list"}));
+                // A restarted pocketd sends no crashes until it hears the choice again.
+                self.apply_privacy(cx);
             }
             ("down", None) => {
                 self.terminals.update(cx, |t, _| t.disconnected(Instant::now()));
@@ -417,8 +419,12 @@ impl Desktop {
     /// Sends a create to the pocketd holding `spec`'s project; `None`, with the error shown, when that's a host that isn't connected.
     pub(crate) fn send_create(&mut self, mut spec: serde_json::Value, cx: &mut Context<Self>) -> Option<String> {
         self.accounts.offer(&mut spec);
+        let started = crate::privacy::agent_of(&spec);
         match self.outbox.create(spec) {
-            Ok(request) => Some(request),
+            Ok(request) => {
+                self.track_session(started, cx);
+                Some(request)
+            }
             Err(host) => {
                 self.fail(format!("{} isn't connected", self.host_name(&host)), cx);
                 None

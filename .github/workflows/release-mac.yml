@@ -86,6 +86,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ANYWHERE_SIGN_ID: ${{ vars.ANYWHERE_SIGN_ID }}
+          ZOES_SENTRY_DSN: ${{ vars.ZOES_SENTRY_DSN }}
+          ZOES_POSTHOG_KEY: ${{ vars.ZOES_POSTHOG_KEY }}
           ANYWHERE_NOTARY_KEY_ID: ${{ secrets.ANYWHERE_NOTARY_KEY_ID }}
           ANYWHERE_NOTARY_ISSUER: ${{ secrets.ANYWHERE_NOTARY_ISSUER }}
           ANYWHERE_SPARKLE_KEY: ${{ secrets.ANYWHERE_SPARKLE_KEY }}

@@ -37,7 +37,7 @@ build() {
   cp "$(swift build "$@" --show-bin-path)/anywhere-notch" "$OUT/anywhere-notch"
   for arch in arm64 amd64; do
     (cd "$ROOT/packages/pocketd" && CGO_ENABLED=1 GOARCH="$arch" go build -trimpath \
-      -ldflags "-s -w -X main.version=$VERSION -X pocketd/internal/config.channel=release" -o "$OUT/pocketd-$arch" ./cmd/pocketd)
+      -ldflags "-s -w -X main.version=$VERSION -X pocketd/internal/config.channel=release -X pocketd/internal/crashreport.dsn=${ZOES_SENTRY_DSN:-}" -o "$OUT/pocketd-$arch" ./cmd/pocketd)
   done
   lipo -create -output "$OUT/pocketd" "$OUT/pocketd-arm64" "$OUT/pocketd-amd64"
   rm "$OUT/pocketd-arm64" "$OUT/pocketd-amd64"

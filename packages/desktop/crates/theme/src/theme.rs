@@ -894,6 +894,7 @@ const ICONS: &[(&str, &[u8])] = embed!(
     "sessions",
     "settings",
     "shield",
+    "shield-keyhole",
     "sidebar",
     "sidebar-collapse",
     "sidebar-expand",

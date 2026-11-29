@@ -28,6 +28,7 @@ hosts = { path = "crates/hosts" }
 keys = { path = "crates/keys" }
 project = { path = "crates/project" }
 store = { path = "crates/store" }
+telemetry = { path = "crates/telemetry" }
 term = { path = "crates/term" }
 theme = { path = "crates/theme" }
 ui = { path = "crates/ui" }

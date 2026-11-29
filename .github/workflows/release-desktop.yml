@@ -53,6 +53,8 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          ZOES_SENTRY_DSN: ${{ vars.ZOES_SENTRY_DSN }}
+          ZOES_POSTHOG_KEY: ${{ vars.ZOES_POSTHOG_KEY }}
         run: scripts/release-desktop.sh "${GITHUB_REF_NAME#v}" linux-amd64 --publish
 
       - name: Build
@@ -99,6 +101,8 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          ZOES_SENTRY_DSN: ${{ vars.ZOES_SENTRY_DSN }}
+          ZOES_POSTHOG_KEY: ${{ vars.ZOES_POSTHOG_KEY }}
         run: scripts/release-desktop.sh "${GITHUB_REF_NAME#v}" windows-amd64 --publish
 
       - name: Build

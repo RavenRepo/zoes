@@ -55,7 +55,6 @@ use crate::terminals::Terminals;
 use crate::terminals::link::Update;
 use crate::themes::Themes;
 use crate::updates::Updates;
-use crate::welcome::Welcome;
 use agents::Agents;
 use git::Repo;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -127,7 +126,7 @@ pub struct Desktop {
     pub(crate) accounts: Accounts,
     pub(crate) updates: Updates,
     pub(crate) star: Entity<Star>,
-    pub(crate) welcome: Option<Entity<Welcome>>,
+    pub(crate) first_run: crate::welcome::FirstRun,
     pub(crate) chips: Chips,
     pub(crate) delegated: crate::delegated::DelegatedState,
     pub(crate) overlay: Option<Overlay>,
@@ -220,6 +219,10 @@ impl Desktop {
             Some((welcome, subs)) => (Some(welcome), Some(subs)),
             None => (None, None),
         };
+        let (consent, consent_subs) = match Self::ask_privacy(&store, window, cx) {
+            Some((consent, subs)) => (Some(consent), Some(subs)),
+            None => (None, None),
+        };
         let updates = Updates::new(&mut store, cx);
         let star = cx.new(|_| Star::new(&mut store, &updates.update, crate::star::unix_now()));
         let star_subs = cx.subscribe_in(&star, window, Self::on_star_event);
@@ -258,6 +261,7 @@ impl Desktop {
         ];
         _subs.push(Self::confirm_on_enter(cx));
         _subs.extend(welcome_subs);
+        _subs.extend(consent_subs);
         _subs.push(palette_subs);
         _subs.push(graph_subs);
         _subs.push(star_subs);
@@ -346,7 +350,7 @@ impl Desktop {
             accounts: Accounts::default(),
             updates,
             star,
-            welcome,
+            first_run: crate::welcome::FirstRun { welcome, consent },
             chips,
             delegated: crate::delegated::DelegatedState::new(),
             overlay: None,
@@ -784,7 +788,7 @@ impl Render for Desktop {
         self.sync_browser(window, cx);
         let welcome = self.welcome_view(now, reduce_motion, window, cx);
         // The welcome hides the app until it fades, so the app isn't built, and what animates in it asks for no frames.
-        let shown = !self.welcome.as_ref().is_some_and(|w| w.read(cx).covers());
+        let shown = !self.first_run.welcome.as_ref().is_some_and(|w| w.read(cx).covers());
         let settings = self.screen == Screen::Settings;
         if settings {
             self.sync_settings(cx);
@@ -814,6 +818,7 @@ impl Render for Desktop {
         };
         // The finder opened from the new-session page has no overlay under it.
         let overlay = if shown { self.overlay_view(cx).or_else(|| self.host_finder_view(cx)) } else { None };
+        let consent = shown.then(|| self.consent_view()).flatten();
         div()
             .relative()
             .size_full()
@@ -837,7 +842,8 @@ impl Render for Desktop {
                 if ev.keystroke.key != "escape" {
                     return;
                 }
-                if this.close_host_finder(cx)
+                if this.dismiss_consent(cx)
+                    || this.close_host_finder(cx)
                     || this.panels.update(cx, |p, cx| p.cancel_drag(cx))
                     || this.explorer.update(cx, |e, cx| {
                         let was = e.cancel_edit();
@@ -928,6 +934,7 @@ impl Render for Desktop {
             .children(workspace)
             .children(lifted)
             .children(overlay)
+            .children(consent)
             .children(shown.then(|| self.chat_offers(cx)))
             .children(shown.then(|| self.chat_select_offer(cx)).flatten())
             .children(welcome)

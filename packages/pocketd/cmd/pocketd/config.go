@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"pocketd/internal/config"
+	"pocketd/internal/crashreport"
 	"pocketd/internal/daemon"
 	"pocketd/internal/launch"
 	"pocketd/internal/lock"
@@ -149,6 +150,22 @@ func networkSetter(phones *atomic.Pointer[reach.Listener], settings *config.Sett
 			return rest(key, value)
 		}
 		moved()
+		return nil
+	}
+}
+
+// tellCrashes hands each saved telemetry.crashes to consent, which is nil outside a release pocketd under launchd.
+func tellCrashes(consent *crashreport.Consent, set func(key, value string) error) func(key, value string) error {
+	if consent == nil {
+		return set
+	}
+	return func(key, value string) error {
+		if err := set(key, value); err != nil {
+			return err
+		}
+		if on, err := strconv.ParseBool(value); err == nil && key == "telemetry.crashes" {
+			consent.Told(on)
+		}
 		return nil
 	}
 }

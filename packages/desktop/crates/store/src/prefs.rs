@@ -8,6 +8,7 @@ pub mod files;
 pub mod general;
 pub mod git;
 pub mod phone;
+pub mod privacy;
 pub mod sidebar;
 pub mod terminal;
 
@@ -19,5 +20,6 @@ pub use files::Files;
 pub use general::General;
 pub use git::Git;
 pub use phone::Phone;
+pub use privacy::Privacy;
 pub use sidebar::Sidebar;
 pub use terminal::Terminal;
