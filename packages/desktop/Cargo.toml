@@ -121,6 +121,7 @@ gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 # gpui-pre-apple 0.3.11 blurring what lies behind a `backdrop_blur` element, for frosted popovers; upstream has no equivalent.
 # Reading the drawable back makes every layer `framebufferOnly = false`, where only debug test builds were.
+# It also shapes each font at each size with one CTFont, as a fresh one per line made CoreText rebuild its advances every time; drop once upstream does.
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 # gpui-base 0.9.0 clipping editor text to the right of the gutter instead of hiding it under an opaque gutter, so the editor can be glass, and painting range highlights rounded with a halo; drop once upstream does.
 # It also renders markdown like pluk-inc/markdown-preview: its block spacing, code blocks, lists, tables, GitHub alerts and footnotes; upstream has no equivalent.

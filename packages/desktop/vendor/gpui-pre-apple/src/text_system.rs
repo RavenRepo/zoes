@@ -77,6 +77,8 @@ struct AppleTextSystemState {
     font_ids_by_postscript_name: HashMap<String, FontId>,
     font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
     postscript_names_by_font_id: HashMap<FontId, String>,
+    /// A fresh CTFont per line has CoreText measure every ASCII glyph again.
+    sized_fonts: HashMap<(FontId, u32), CTFont>,
 }
 
 impl AppleTextSystem {
@@ -90,6 +92,7 @@ impl AppleTextSystem {
             font_ids_by_postscript_name: HashMap::default(),
             font_ids_by_font_key: HashMap::default(),
             postscript_names_by_font_id: HashMap::default(),
+            sized_fonts: HashMap::default(),
         }))
     }
 }
@@ -537,6 +540,18 @@ impl AppleTextSystemState {
         }
     }
 
+    fn sized_font(&mut self, font_id: FontId, size: Pixels) -> CTFont {
+        let fonts = &self.fonts;
+        self.sized_fonts
+            .entry((font_id, f32::from(size).to_bits()))
+            .or_insert_with(|| {
+                fonts[font_id.0]
+                    .native_font()
+                    .clone_with_font_size(size.into())
+            })
+            .clone()
+    }
+
     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
         // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
         let mut string = CFMutableAttributedString::new();
@@ -578,7 +593,7 @@ impl AppleTextSystemState {
                     string.set_attribute(
                         cf_range,
                         kCTFontAttributeName,
-                        &font.native_font().clone_with_font_size(font_size.into()),
+                        &self.sized_font(run.font_id, font_size),
                     );
                 }
                 if length > 0 {
