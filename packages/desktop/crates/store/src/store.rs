@@ -723,7 +723,8 @@ pub(crate) fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::Deserializ
     Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
-/// Replaces `path` in one rename, owner-only, so pocketd never reads half a file.
+/// Replaces `path` in one rename, owner-only, so pocketd never reads half a file. The temp name carries the pid, since
+/// desktops sharing a home would otherwise rename each other's.
 pub fn write(path: &Path, raw: &[u8]) -> std::io::Result<()> {
     static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _held = WRITING.lock();
@@ -732,7 +733,7 @@ pub fn write(path: &Path, raw: &[u8]) -> std::io::Result<()> {
 
 fn write_private(path: &Path, raw: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -754,6 +755,19 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert!(write(&dir.join("desktop.json"), b"{}").is_ok());
         assert!(write(&dir.join("missing").join("desktop.json"), b"{}").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_write_leaves_another_desktops_half_written_file_alone() {
+        let dir = std::env::temp_dir().join(format!("store-write-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let theirs = dir.join("desktop.json.tmp");
+        std::fs::write(&theirs, "{\"half").unwrap();
+        write(&dir.join("desktop.json"), b"{}").unwrap();
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "{\"half");
+        assert_eq!(std::fs::read_to_string(dir.join("desktop.json")).unwrap(), "{}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1065,7 +1079,7 @@ mod tests {
         s.projects.push("/w".into());
         s.save();
         assert_eq!(mode(&dir.join("desktop.json")), 0o600);
-        assert!(!dir.join("desktop.json.tmp").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         assert_eq!(Store::load(&dir, |_| None).projects, ["/w"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1077,13 +1091,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pocket-store-shared-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        for name in ["desktop.json", "desktop.json.tmp"] {
+        let stale = format!("desktop.json.{}.tmp", std::process::id());
+        for name in ["desktop.json", stale.as_str()] {
             std::fs::write(dir.join(name), "{}").unwrap();
             std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o644)).unwrap();
         }
         Store::load(&dir, |_| None).save();
         assert_eq!(mode(&dir.join("desktop.json")), 0o600);
-        assert!(!dir.join("desktop.json.tmp").exists());
+        assert!(!dir.join(&stale).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
