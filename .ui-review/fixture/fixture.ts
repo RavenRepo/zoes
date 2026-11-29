@@ -56,6 +56,7 @@
 // "/compact" works for 4s, then compacts. FIXTURE_REFUSE=1 refuses every other prompt with pocketd's error frame;
 // FIXTURE_SEND_NOW=1 says Claude's chat takes Send now, which ends the step underway so a steer runs at once;
 // FIXTURE_ECHO_MS delays a new session's prompt reaching its transcript, as Claude takes seconds to start;
+// FIXTURE_LOST_ECHO=1 never lets it reach the transcript, as when Claude couldn't write its transcript on a full disk;
 // FIXTURE_CREATE_MS holds pocketd's answer to a create that long, as starting a terminal takes a moment;
 // FIXTURE_LIST_MS leaves a created terminal out of pocketd's terminal list that long after it answers;
 // FIXTURE_THINK_MS holds a new session's reply that long after its prompt echoes, as Claude thinks before it answers;
@@ -1408,7 +1409,7 @@ Bun.serve({
           ws.send(JSON.stringify({ type: "agent.created", id: f.id, requestId: f.requestId, agentId: id }));
           if (prompt) {
             setTimeout(() => {
-              item(ws, id, { id: `u-${Date.now()}`, kind: "user", text: prompt });
+              if (!process.env.FIXTURE_LOST_ECHO) item(ws, id, { id: `u-${Date.now()}`, kind: "user", text: prompt });
               setTimeout(() => reply(ws, id), Number(process.env.FIXTURE_THINK_MS) || 0);
             }, Number(process.env.FIXTURE_ECHO_MS) || 0);
           }

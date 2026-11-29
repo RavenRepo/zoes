@@ -218,8 +218,10 @@ impl Outgoing {
             self.refused = false;
         }
         // The agent drops a steer it hadn't taken when stopped; it waits in the queue for the user rather than going on its own.
+        // So does a send whose turn ran without echoing it, as when Claude couldn't write its transcript: none ever will.
         if self.stopping.is_some() && idle {
-            for send in self.sends.iter_mut().filter(|s| s.delivery == Delivery::Steered && !command(&s.text)) {
+            let unechoed = |s: &Pending| s.delivery == Delivery::Steered || (s.delivery == Delivery::Sending && s.worked && s.state != PromptState::Resending);
+            for send in self.sends.iter_mut().filter(|s| unechoed(s) && !command(&s.text)) {
                 (send.delivery, send.stopped) = (Delivery::Queued, true);
                 self.after_stop = false;
             }
@@ -286,7 +288,7 @@ impl Outgoing {
         if command(&send.text) {
             self.command = Some(Ran::new(now_ms));
         }
-        (send.delivery, send.sent_at) = (delivery, now_ms);
+        (send.delivery, send.sent_at, send.worked) = (delivery, now_ms, false);
         Some(send.text.clone())
     }
 
@@ -1065,6 +1067,25 @@ mod tests {
         let done = Transcript { turns: vec![stopped("u1", 0, "long job"), turn("u2", 3_500, "refactor the parser", true)] };
         o.settle(&done, false, 5_000);
         assert!(released(&mut o).is_empty());
+    }
+
+    #[test]
+    fn a_stop_frees_a_send_whose_turn_ran_without_echoing_it() {
+        let mut o = Outgoing::default();
+        let done = turn("u1", 0, "long job", true);
+        o.push("free some disk".into(), false, 1_000);
+        let reply = Block::Text(Message { id: "a1".into(), at: 1_500, text: "on it".into() });
+        let lost_echo = Turn { id: "a1".into(), prompt: None, blocks: vec![reply], end: None };
+        o.settle(&Transcript { turns: vec![done.clone(), lost_echo.clone()] }, true, 2_000);
+        o.stop(3_000);
+        let ended = Transcript { turns: vec![done.clone(), Turn { end: stopped("x", 0, "").end, ..lost_echo }] };
+        o.settle(&ended, false, 3_500);
+        assert!(!busy(&ended, &o, false) && !o.stopping(), "the stop landed");
+        assert_eq!(deliveries(&o), [Delivery::Queued]);
+        assert!(o.paused(&ended) && released(&mut o).is_empty(), "never sent again on its own");
+        let echoed = Transcript { turns: vec![done, turn("u2", 1_200, "free some disk", true)] };
+        o.settle(&echoed, false, 4_000);
+        assert!(o.list().is_empty(), "a late echo still settles it");
     }
 
     #[test]
