@@ -103,7 +103,14 @@ func TestAForkedChatShowsTheConversationItForkedBeforeItsFirstPrompt(t *testing.
 		return slices.Contains(got, "user hello") && slices.Contains(got, "assistant echo: hello")
 	})
 	phone.Prompt(fork, "again")
-	phone.WaitAll("the fork's own turn", streamOf(fork, "assistant", "echo: again"), statusOf(fork, "done"))
+	turn := []func(Message) bool{streamOf(fork, "assistant", "echo: again"), statusOf(fork, "done")}
+	phone.WaitFor("the fork's own turn", func(m Message) bool {
+		if m.Type == "agent.update" && m.Agent.ID == fork && m.Agent.Resets != 0 {
+			t.Fatalf("the fork's first prompt cleared the conversation it showed: %s", m.Raw)
+		}
+		turn = slices.DeleteFunc(turn, func(ok func(Message) bool) bool { return ok(m) })
+		return len(turn) == 0
+	})
 	h.eventually("both conversations", func() bool {
 		got := timelineOf(phone, fork)
 		return slices.Contains(got, "user hello") && slices.Contains(got, "user again") && slices.Contains(got, "assistant echo: again")

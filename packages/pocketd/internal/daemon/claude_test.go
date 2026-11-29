@@ -1819,6 +1819,8 @@ func TestAForkShowsTheHistoryItInheritsUntilClaudeWritesItsOwnTranscript(t *test
 	if got := texts(); !slices.Equal(got, []string{"fix the login bug"}) {
 		t.Fatalf("the fork shows what its parent said after it: %q", got)
 	}
+	shown, _ := pr.a.Timeline.Page(0, 10)
+	resets := pr.a.Timeline.Resets()
 	// Claude writes the fork's transcript on its first prompt, the history copied into it, maybe over several writes.
 	os.WriteFile(own, []byte(asked+"\n"), 0o600)
 	time.Sleep(3 * forkPoll)
@@ -1827,6 +1829,10 @@ func TestAForkShowsTheHistoryItInheritsUntilClaudeWritesItsOwnTranscript(t *test
 	eventually(t, "the fork's own transcript", func() bool { return slices.Equal(texts(), []string{"fix the login bug", "hi"}) })
 	if s := callOf(pr, "t1").Status; s == "running" {
 		t.Fatalf("the call the history left running is %s", s)
+	}
+	items, _ := pr.a.Timeline.Page(0, 10)
+	if pr.a.Timeline.Resets() != resets || items[0].ID != shown[0].ID || items[0].Seq != shown[0].Seq {
+		t.Fatalf("the history was shown again: resets %d → %d, %+v → %+v", resets, pr.a.Timeline.Resets(), shown[0], items[0])
 	}
 }
 

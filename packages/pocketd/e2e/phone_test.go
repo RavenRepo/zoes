@@ -48,6 +48,7 @@ type Message struct {
 		Restore           string `json:"restore"`
 		Parent            string `json:"parent"`
 		Relationship      string `json:"relationship"`
+		Resets            int64  `json:"resets"`
 	} `json:"agent"`
 	Delegation struct {
 		TaskID        string `json:"taskId"`

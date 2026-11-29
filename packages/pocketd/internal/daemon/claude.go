@@ -342,8 +342,8 @@ const forkPoll = 100 * time.Millisecond
 
 // inherit feeds pr's timeline from parent, as far as it was written when
 // the fork started, until the fork's own transcript appears at path. That one
-// opens with the same history, through parent's last line, so the timeline
-// starts over from it.
+// opens with the same history, through parent's last line, so only what
+// follows that line goes in: clients keep the history they already show.
 func (d *Daemon) inherit(pr *presence, parent, path, hookModel string) (stop func()) {
 	ctx, cancel := context.WithCancel(pr.ctx)
 	end := written(parent)
@@ -362,7 +362,9 @@ func (d *Daemon) inherit(pr *presence, parent, path, hookModel string) (stop fun
 			}
 		}
 		stopParent()
-		pr.a.ClearTimeline()
+		if last == "" {
+			pr.a.ClearTimeline()
+		}
 		stopOwn = d.tailWithin(pr, path, hookModel, true, 0, span{through: last})
 	}()
 	return func() {
@@ -551,8 +553,9 @@ type span struct {
 	// upTo, when set, is where the lines followed end: a forked transcript
 	// goes on with its own conversation past where the fork copied it.
 	upTo int64
-	// through, when set, is the uuid of the last line replayed: Claude may
-	// still be copying a fork's history when its transcript appears.
+	// through, when set, is the uuid of the last line the timeline already
+	// shows: Claude may still be copying a fork's history when its transcript
+	// appears.
 	through string
 }
 
@@ -627,7 +630,7 @@ func (d *Daemon) tailWithin(pr *presence, path, hookModel string, resumed bool, 
 				pr.a.SetTokens(used, window)
 				used = -1
 			}
-			if read <= shown {
+			if read <= shown || s.through != "" && read <= replay {
 				events = nil
 			}
 			for _, e := range events {
