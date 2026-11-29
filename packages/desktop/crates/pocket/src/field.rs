@@ -60,27 +60,37 @@ impl Field {
                 let mono = font(code_font());
                 // The grid rounds up, so its last row and column would spill past the page.
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    for row in 0..rows {
-                        for col in 0..cols {
-                            let x = f32::from(bounds.origin.x) + col as f32 * CELL_W + CELL_W / 2.;
-                            let y = f32::from(bounds.origin.y) + row as f32 * CELL_H + CELL_H / 2.;
-                            match mark(map[row * cols + col], lens.glow(x, y), mask(outside(rect, x, y))) {
-                                Mark::Hidden => {}
-                                Mark::Dot { alpha } => {
-                                    let dot = Bounds::new(point(px(x - 1.), px(y - 1.)), size(px(2.), px(2.)));
-                                    window.paint_quad(fill(dot, faint.opacity(alpha)).corner_radii(px(1.)));
-                                }
-                                Mark::Glyph { glyph, shade, alpha } => {
-                                    let color = mix(soft, strong, shade).opacity(alpha);
-                                    let run =
-                                        TextRun { len: glyph.len(), font: mono.clone(), color, background_color: None, underline: None, strikethrough: None };
-                                    let shaped = window.text_system().shape_line(glyph.into(), px(12.), &[run], None);
-                                    let origin = point(px(x) - shaped.width / 2., px(y - CELL_H / 2.));
-                                    shaped.paint(origin, px(CELL_H), TextAlign::Left, None, window, cx).ok();
+                    // The marks never overlap, so they share one layer's order: painted alone, each searched the scene's
+                    // bounds tree for its own, half of a frame's draw.
+                    window.paint_layer(bounds, |window| {
+                        for row in 0..rows {
+                            for col in 0..cols {
+                                let x = f32::from(bounds.origin.x) + col as f32 * CELL_W + CELL_W / 2.;
+                                let y = f32::from(bounds.origin.y) + row as f32 * CELL_H + CELL_H / 2.;
+                                match mark(map[row * cols + col], lens.glow(x, y), mask(outside(rect, x, y))) {
+                                    Mark::Hidden => {}
+                                    Mark::Dot { alpha } => {
+                                        let dot = Bounds::new(point(px(x - 1.), px(y - 1.)), size(px(2.), px(2.)));
+                                        window.paint_quad(fill(dot, faint.opacity(alpha)).corner_radii(px(1.)));
+                                    }
+                                    Mark::Glyph { glyph, shade, alpha } => {
+                                        let color = mix(soft, strong, shade).opacity(alpha);
+                                        let run = TextRun {
+                                            len: glyph.len(),
+                                            font: mono.clone(),
+                                            color,
+                                            background_color: None,
+                                            underline: None,
+                                            strikethrough: None,
+                                        };
+                                        let shaped = window.text_system().shape_line(glyph.into(), px(12.), &[run], None);
+                                        let origin = point(px(x) - shaped.width / 2., px(y - CELL_H / 2.));
+                                        shaped.paint(origin, px(CELL_H), TextAlign::Left, None, window, cx).ok();
+                                    }
                                 }
                             }
                         }
-                    }
+                    })
                 });
                 if moving {
                     window.request_animation_frame();
