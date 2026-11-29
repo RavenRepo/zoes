@@ -1,6 +1,6 @@
 use super::catalog::{Control, Setting};
 use super::{DECOR, Decor, Section, Settings, SettingsEvent, action, card, keybindings, row};
-use crate::palette::runs;
+use crate::palette::{merged, runs};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::ops::Range;
@@ -46,15 +46,7 @@ pub(super) fn marks(text: &str, words: &[String]) -> Vec<Range<usize>> {
             }
         }
     }
-    found.sort_by_key(|r| r.start);
-    let mut merged: Vec<Range<usize>> = Vec::new();
-    for r in found {
-        match merged.last_mut() {
-            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
-            _ => merged.push(r),
-        }
-    }
-    merged
+    merged(found)
 }
 
 /// What a row can be found by: its label, group, hint and the options its menu lists.

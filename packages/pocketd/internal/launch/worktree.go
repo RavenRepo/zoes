@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"pocketd/internal/daemon"
 	"pocketd/internal/proto"
 	"pocketd/internal/shellenv"
 	"pocketd/internal/terminal"
@@ -101,9 +102,9 @@ func SetupArgs(shell, setup string) []string {
 		return []string{"-NoLogo", "-NoExit", "-Command", setup}
 	}
 	if filepath.Base(shell) == "fish" {
-		return []string{"-l", "-c", "begin\n" + setup + "\nend\nexec " + quote(shell) + " -l"}
+		return []string{"-l", "-c", "begin\n" + setup + "\nend\nexec " + daemon.ShellQuote(shell) + " -l"}
 	}
-	return []string{"-l", "-c", "(\n" + setup + "\n)\nexec " + quote(shell) + " -l"}
+	return []string{"-l", "-c", "(\n" + setup + "\n)\nexec " + daemon.ShellQuote(shell) + " -l"}
 }
 
 func currentBranch(path string) string {

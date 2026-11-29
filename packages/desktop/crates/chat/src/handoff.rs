@@ -37,7 +37,7 @@ fn bounded(text: &str, max: usize) -> String {
 }
 
 /// A fence no line of `text` can close.
-fn fence_for(text: &str) -> String {
+pub fn fence_for(text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     "`".repeat(longest.max(2) + 1)
 }

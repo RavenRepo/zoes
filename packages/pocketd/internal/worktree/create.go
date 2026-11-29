@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"pocketd/internal/config"
+	"pocketd/internal/proto"
 	"pocketd/internal/registry"
 )
 
@@ -27,7 +28,7 @@ var (
 	ErrUnknownWorktree = coded("unknown_worktree", "Not a worktree of this project")
 	ErrExists          = coded("worktree_exists", "A worktree or branch with this name already exists")
 	ErrInvalidName     = coded("invalid_name", "Use letters, digits, - _ or .")
-	ErrMain            = coded("main_worktree", "The main worktree can't be removed")
+	ErrMain            = coded(proto.CodeMainWorktree, "The main worktree can't be removed")
 	ErrInUse           = coded("worktree_in_use", "Someone else works in this worktree")
 )
 

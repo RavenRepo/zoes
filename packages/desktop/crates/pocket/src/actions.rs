@@ -20,7 +20,6 @@ actions!(
         ToggleSidebar,
         ToggleFocus,
         NewWorktree,
-        ProjectSettings,
         OpenSettings,
         FocusSearch,
         CheckForUpdates,

@@ -5730,7 +5730,6 @@ dependencies = [
  "store",
  "term",
  "theme",
- "tree-sitter",
  "tree-sitter-dockerfile-updated",
  "tree-sitter-javascript",
  "tree-sitter-scss",

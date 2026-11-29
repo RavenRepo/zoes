@@ -29,7 +29,7 @@ mod timelines;
 pub use ask::{Choice, Permission, Question};
 pub use event::{Event, Host, OUTDATED, coalesce};
 pub use ids::request_id;
-pub use items::{Call, Detail, DiffLine, FileDiff, Item, TaskItem, Usage};
+pub use items::{Call, Detail, DiffLine, FileDiff, Item};
 pub use link::{Peer, connect, connect_with};
 pub use linklog::LinkLog;
 pub use offered::{Command, McpAction, McpServer, McpStatus};

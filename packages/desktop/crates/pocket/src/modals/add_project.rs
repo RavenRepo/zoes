@@ -639,7 +639,7 @@ impl Desktop {
         .detach();
     }
 
-    pub fn project_settings(&mut self, _: &crate::actions::ProjectSettings, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn project_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_project(self.project.clone(), window, cx);
     }
 

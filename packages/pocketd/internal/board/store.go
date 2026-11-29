@@ -17,10 +17,10 @@ import (
 	"sync"
 	"time"
 
+	"pocketd/internal/automation"
 	"pocketd/internal/proto"
 	"pocketd/internal/registry"
 	"pocketd/internal/terminal"
-	"pocketd/internal/worktree"
 )
 
 const Version = 1
@@ -248,16 +248,8 @@ func (s *Store) write(next File) (int64, error) {
 	return pos, tx.Commit()
 }
 
-func place(files registry.File, folder string) (string, *string, error) {
-	id, tree, ok := worktree.Belong(files, folder)
-	if !ok {
-		return "", nil, registry.ErrUnknownProject
-	}
-	return id, tree, nil
-}
-
 func insert(tx *sql.Tx, files registry.File, t proto.Ticket, pos int64) error {
-	id, tree, err := place(files, t.Folder)
+	id, tree, err := automation.Place(files, t.Folder)
 	if err != nil {
 		return err
 	}
@@ -271,7 +263,7 @@ func insert(tx *sql.Tx, files registry.File, t proto.Ticket, pos int64) error {
 // update writes t's columns, and its project and tree when its folder moved from was.
 func update(tx *sql.Tx, files registry.File, t proto.Ticket, was string) error {
 	if t.Folder != was {
-		id, tree, err := place(files, t.Folder)
+		id, tree, err := automation.Place(files, t.Folder)
 		if err != nil {
 			return err
 		}

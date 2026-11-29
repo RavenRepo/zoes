@@ -36,7 +36,6 @@ serde_json.workspace = true
 store.workspace = true
 term.workspace = true
 theme.workspace = true
-tree-sitter.workspace = true
 tree-sitter-dockerfile-updated.workspace = true
 tree-sitter-javascript.workspace = true
 tree-sitter-scss.workspace = true

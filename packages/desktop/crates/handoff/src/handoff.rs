@@ -130,7 +130,7 @@ pub fn why_not(provider: &str, agent: &str, conversation: Option<&str>) -> Optio
 }
 
 /// `s` as one shell word.
-pub(crate) fn quoted(s: &str) -> String {
+pub fn quoted(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 

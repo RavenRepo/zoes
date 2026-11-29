@@ -1001,7 +1001,7 @@ const STEPS: [(&str, Step); 354] = [
     }),
     ("clone-host-progress", |d, window, cx| d.start_clone(window, cx)),
     ("finder-open-host", |d, window, cx| d.open_folder(crate::modals::host_finder::Opener::Sidebar, window, cx)),
-    ("project-settings", |d, window, cx| d.project_settings(&crate::actions::ProjectSettings, window, cx)),
+    ("project-settings", |d, window, cx| d.project_settings(window, cx)),
     ("project-icons", |d, _, cx| {
         let app_icon = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/AppIcon.png"));
         let icons = [store::ProjectIcon::Emoji("🚀".into()), store::ProjectIcon::Image(app_icon)];

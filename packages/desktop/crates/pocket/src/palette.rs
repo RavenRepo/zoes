@@ -110,7 +110,11 @@ pub(crate) fn runs(text: &str, words: &[String]) -> Vec<Range<usize>> {
         return Vec::new();
     }
     let lower = text.to_lowercase();
-    let mut found: Vec<Range<usize>> = words.iter().flat_map(|w| lower.match_indices(w.as_str()).map(|(i, m)| i..i + m.len())).collect();
+    let found: Vec<Range<usize>> = words.iter().flat_map(|w| lower.match_indices(w.as_str()).map(|(i, m)| i..i + m.len())).collect();
+    merged(found)
+}
+
+pub(crate) fn merged(mut found: Vec<Range<usize>>) -> Vec<Range<usize>> {
     found.sort_by_key(|r| r.start);
     let mut merged: Vec<Range<usize>> = Vec::new();
     for r in found {

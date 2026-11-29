@@ -368,8 +368,7 @@ pub(super) fn code_block(doc: &Entity<TextViewState>, colours: Option<Colours>) 
 
 /// `code` refenced at column 0 with a fence longer than any backtick run inside it, so it parses back whole.
 pub(crate) fn fenced(lang: &str, code: &str) -> String {
-    let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let ticks = "`".repeat(longest.max(2) + 1);
+    let ticks = chat::handoff::fence_for(code);
     format!("{ticks}{lang}\n{code}\n{ticks}")
 }
 

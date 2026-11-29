@@ -19,7 +19,7 @@ pub mod contrast;
 mod themes;
 pub mod wash;
 
-pub use themes::{GRAPHITE_DARK, GRAPHITE_LIGHT, Preset, Theme, presets};
+pub use themes::{GRAPHITE_DARK, GRAPHITE_LIGHT, Theme, presets};
 
 static DARK: AtomicBool = AtomicBool::new(false);
 static BLUE_ORANGE: AtomicBool = AtomicBool::new(false);

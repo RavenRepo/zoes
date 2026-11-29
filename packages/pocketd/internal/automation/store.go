@@ -320,7 +320,7 @@ func (s *Store) write(next File) (nextAuto, nextRun int64, err error) {
 	return nextAuto, nextRun, tx.Commit()
 }
 
-func place(files registry.File, folder string) (string, *string, error) {
+func Place(files registry.File, folder string) (string, *string, error) {
 	id, tree, ok := worktree.Belong(files, folder)
 	if !ok {
 		return "", nil, registry.ErrUnknownProject
@@ -329,7 +329,7 @@ func place(files registry.File, folder string) (string, *string, error) {
 }
 
 func insert(tx *sql.Tx, files registry.File, a proto.Automation, pos int64) error {
-	id, tree, err := place(files, a.Folder)
+	id, tree, err := Place(files, a.Folder)
 	if err != nil {
 		return err
 	}
@@ -343,7 +343,7 @@ func insert(tx *sql.Tx, files registry.File, a proto.Automation, pos int64) erro
 // update writes a's columns, and its project and tree when its folder moved from was.
 func update(tx *sql.Tx, files registry.File, a proto.Automation, was string) error {
 	if a.Folder != was {
-		id, tree, err := place(files, a.Folder)
+		id, tree, err := Place(files, a.Folder)
 		if err != nil {
 			return err
 		}

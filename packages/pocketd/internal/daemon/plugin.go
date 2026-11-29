@@ -32,7 +32,7 @@ func (d *Daemon) WritePlugin() error {
 		if event == "PermissionRequest" {
 			timeout = 610
 		}
-		group := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": shellQuote(d.Exe) + " hook", "timeout": timeout}}}
+		group := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": ShellQuote(d.Exe) + " hook", "timeout": timeout}}}
 		if matcher != "" {
 			group["matcher"] = matcher
 		}
@@ -56,8 +56,7 @@ func (d *Daemon) WritePlugin() error {
 	return nil
 }
 
-// shellQuote quotes s for the sh -c that Claude runs a hook command with.
-func shellQuote(s string) string {
+func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 

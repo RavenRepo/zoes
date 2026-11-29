@@ -6,7 +6,7 @@ const TITLE_CHARS: usize = 60;
 /// Picked elements as the agent reads them, each headed by its chip: number, host and title.
 pub(crate) fn block(elements: &[web::Element]) -> String {
     let sections = elements.iter().enumerate().map(|(i, e)| {
-        let fence = fence_for(&e.html);
+        let fence = chat::handoff::fence_for(&e.html);
         let text = if e.text.is_empty() { String::new() } else { format!("Text: {}\n", e.text) };
         format!(
             "## {} {} › {}\nURL: {}\nSelector: `{}`\nSize: {} × {}\n{text}{fence}html\n{}\n{fence}",
@@ -33,12 +33,6 @@ pub(crate) fn title(e: &web::Element) -> String {
     let cut: String = title.chars().take(TITLE_CHARS).collect();
     let kept = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
     format!("{}…", kept.trim_end())
-}
-
-/// A fence longer than any run of backticks in `body`, which so can't close it.
-fn fence_for(body: &str) -> String {
-    let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    "`".repeat(longest.max(2) + 1)
 }
 
 /// `prompt` without the picked elements that end it, and their headings; a `## ` inside a fence is HTML, not one.

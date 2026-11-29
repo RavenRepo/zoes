@@ -27,16 +27,12 @@ enum SessionItem {
     Close,
 }
 
-fn quoted(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
 /// The shell line that reopens `session_id` with its provider's command and resume args, or `None` for a provider that can't.
 /// The args are shell words as typed, the way pocketd splits them.
 fn resume_command(prefs: &Agents, provider: &str, session_id: &str, cwd: &str) -> Option<String> {
     let args = prefs.args(provider, Args::Resume);
     (LaunchPick::PROVIDERS.contains(&provider) && !args.is_empty())
-        .then(|| format!("cd {} && {} {args} {}", quoted(cwd), quoted(&prefs.command(provider)), quoted(session_id)))
+        .then(|| format!("cd {} && {} {args} {}", handoff::quoted(cwd), handoff::quoted(&prefs.command(provider)), handoff::quoted(session_id)))
 }
 
 /// Whether `s` can be forked: pocketd takes a fork (`offered`), and its agent has a session and fork args to copy it with.
@@ -286,7 +282,7 @@ impl Desktop {
         match action {
             MenuAction::ProjectSettings(p) => {
                 self.select_project(p, cx);
-                self.project_settings(&crate::actions::ProjectSettings, window, cx);
+                self.project_settings(window, cx);
                 return;
             }
             MenuAction::Keep(p) => return self.keep_project(&p, cx),

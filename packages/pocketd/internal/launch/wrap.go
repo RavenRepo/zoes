@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"pocketd/internal/accounts"
+	"pocketd/internal/daemon"
 	"pocketd/internal/shellenv"
 )
 
@@ -21,20 +22,20 @@ func Wrap(shell, exe, setup string, argv, account []string) []string {
 	if shellenv.PowerShell(shell) {
 		return wrapPowerShell(shell, exe, setup, argv, preamble(shell, account))
 	}
-	hook := quote(exe) + " hook exit"
+	hook := daemon.ShellQuote(exe) + " hook exit"
 	if filepath.Base(shell) == "fish" {
 		script := ""
 		if setup != "" {
 			script = "function pocket_setup_exit --on-event fish_exit; " + hook + " setup $status; end\nbegin\n" + setup + "\nend; or exit\nfunctions -e pocket_setup_exit\n" + hook + " setup 0\n"
 		}
-		script += preamble(shell, account) + "$argv; set s $status; " + hook + " agent $s; exec " + quote(shell) + " -l"
+		script += preamble(shell, account) + "$argv; set s $status; " + hook + " agent $s; exec " + daemon.ShellQuote(shell) + " -l"
 		return append([]string{"-l", "-c", script}, argv...)
 	}
 	script := ""
 	if setup != "" {
 		script = "pocket_setup_exit() { " + hook + " setup $1; }\ntrap 'pocket_setup_exit $?' EXIT\n{\n" + setup + "\n} || exit\ntrap - EXIT\n" + hook + " setup 0\n"
 	}
-	script += preamble(shell, account) + `"$@"; s=$?; ` + hook + " agent $s; exec " + quote(shell) + " -l"
+	script += preamble(shell, account) + `"$@"; s=$?; ` + hook + " agent $s; exec " + daemon.ShellQuote(shell) + " -l"
 	return append([]string{"-l", "-c", script, shell}, argv...)
 }
 
@@ -58,13 +59,13 @@ func preamble(shell string, account []string) string {
 	if account == nil {
 		return ""
 	}
-	set := func(k, v string) string { return "export " + k + "=" + quote(v) + "\n" }
+	set := func(k, v string) string { return "export " + k + "=" + daemon.ShellQuote(v) + "\n" }
 	script := "unset " + strings.Join(accounts.Unset, " ") + "\n"
 	if shellenv.PowerShell(shell) {
 		set = func(k, v string) string { return "$env:" + k + " = " + shellenv.PSQuote(v) + "\n" }
 		script = "Remove-Item Env:" + strings.Join(accounts.Unset, ", Env:") + " -ErrorAction SilentlyContinue\n"
 	} else if filepath.Base(shell) == "fish" {
-		set = func(k, v string) string { return "set -gx " + k + " " + quote(v) + "\n" }
+		set = func(k, v string) string { return "set -gx " + k + " " + daemon.ShellQuote(v) + "\n" }
 		script = "set -e " + strings.Join(accounts.Unset, " ") + "\n"
 	}
 	for _, kv := range account {
@@ -84,5 +85,3 @@ func InShell(shell string, argv []string) []string {
 	}
 	return append([]string{shell, "-c", `"$@"`, shell}, argv...)
 }
-
-func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

@@ -880,7 +880,6 @@ impl Render for Desktop {
                 .on_action(cx.listener(|this, _: &crate::actions::FindInChat, window, cx| this.chat_find(window, cx)))
                 .on_action(cx.listener(Self::go_to_file))
                 .on_action(cx.listener(Self::new_worktree))
-                .on_action(cx.listener(Self::project_settings))
                 .on_action(cx.listener(Self::open_settings))
                 .on_action(cx.listener(Self::focus_settings_search))
                 .on_action(cx.listener(Self::settings_up))
