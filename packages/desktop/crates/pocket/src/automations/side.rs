@@ -12,9 +12,11 @@ pub(crate) struct Side {
     pub(crate) labels: HashMap<String, String>,
     pub(crate) projects: HashMap<String, Project>,
     pub(crate) folders: Vec<String>,
+    /// Session titles by id, for the sessions automations post into.
     pub(crate) titles: HashMap<String, String>,
     pub(crate) asks: HashMap<String, Permission>,
     pub(crate) defaults: Defaults,
     pub(crate) folder: String,
-    pub(crate) lead: f32,
+    /// How wide the rail and sidebar left of the page are.
+    pub(crate) beside: f32,
 }

@@ -174,12 +174,10 @@ impl Desktop {
 
     /// Rounds a page fill's outer corners as the card's, so it doesn't square them off: all four, or the left two beside the workspace panel.
     pub(crate) fn page_corners<E: Styled>(&self, e: E, cx: &App) -> E {
-        let (column, workspace) = (crate::sidebar::column_shown(self.layout, self.screen), self.workspace_shown(cx));
-        match (self.wash(), column, workspace) {
-            (None, ..) | (Some(_), true, true) => e,
-            (Some(_), false, true) => e.rounded_l(px(CARD_RADIUS)),
-            (Some(_), true, false) => e.rounded_r(px(CARD_RADIUS)),
-            (Some(_), false, false) => e.rounded(px(CARD_RADIUS)),
+        match (self.wash(), self.workspace_shown(cx)) {
+            (None, _) => e,
+            (Some(_), true) => e.rounded_l(px(CARD_RADIUS)),
+            (Some(_), false) => e.rounded(px(CARD_RADIUS)),
         }
     }
 

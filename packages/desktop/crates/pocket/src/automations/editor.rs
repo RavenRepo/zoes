@@ -1,6 +1,7 @@
-use super::form::{TEMPLATES, Values};
-use super::logic::{DEFAULT_EVERY, DEFAULT_TIME, Tab};
+use super::form::Values;
+use super::logic::{DEFAULT_EVERY, DEFAULT_TIME};
 use super::parts::{crumbs, section};
+use super::starters::STARTERS;
 use super::{Automations, AutomationsEvent, Menu};
 use crate::chat::composer::{INPUT_LINE_HEIGHT, INPUT_TEXT_SIZE, frame};
 use crate::composer::launch::access_row;
@@ -100,7 +101,7 @@ impl Form {
         Some(self.v.base.clone()).filter(|b| !b.is_empty()).or_else(|| self.branches().first().map(|(b, _)| b.clone()))
     }
 
-    fn load(&mut self, window: &mut Window, cx: &mut Context<Automations>) {
+    pub(super) fn load(&mut self, window: &mut Window, cx: &mut Context<Automations>) {
         let v = self.v.clone();
         self.title.update(cx, |s, cx| s.set_value(v.title.clone(), window, cx));
         self.time.update(cx, |s, cx| s.set_value(v.time.clone(), window, cx));
@@ -124,7 +125,6 @@ impl Automations {
         f.load(window, cx);
         f.title.update(cx, |s, cx| s.focus(window, cx));
         let folder = f.v.folder.clone();
-        self.tab = Tab::Automations;
         cx.emit(AutomationsEvent::LoadBranches(folder));
         cx.notify();
     }
@@ -209,7 +209,7 @@ impl Automations {
             }));
         let meta = div().flex().items_center().child(status);
         let templates = (!editing && v.prompt.trim().is_empty()).then(|| {
-            div().flex().flex_wrap().gap(px(8.)).children(TEMPLATES.iter().enumerate().map(|(i, t)| {
+            div().flex().flex_wrap().gap(px(8.)).children(STARTERS.iter().enumerate().map(|(i, t)| {
                 div()
                     .id(("editor-template", i))
                     .h(px(30.))
@@ -229,7 +229,7 @@ impl Automations {
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         let f = &mut this.form;
                         f.v = f.values(cx);
-                        f.v.fill(&TEMPLATES[i]);
+                        f.v.fill(&STARTERS[i]);
                         f.load(window, cx);
                         cx.notify();
                     }))

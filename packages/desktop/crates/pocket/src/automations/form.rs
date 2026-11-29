@@ -1,4 +1,5 @@
-use super::logic::{fallback_name, when_label};
+use super::logic::fallback_name;
+use super::starters::{Starter, When};
 use agents::automations::{Automation, AutomationDraft, Schedule, valid_every, valid_time};
 use store::LaunchPick;
 use store::prefs::Automations as Defaults;
@@ -126,11 +127,6 @@ impl Values {
         })
     }
 
-    /// "Weekdays at 09:00", while the schedule is right.
-    pub fn label(&self) -> Option<String> {
-        self.valid_schedule().as_ref().map(when_label)
-    }
-
     /// What to save, or the first thing in the way.
     pub fn draft(&self) -> Result<AutomationDraft, &'static str> {
         let prompt = self.prompt.trim();
@@ -201,7 +197,7 @@ impl Values {
         (0..7u8).all(|d| self.days[d as usize] == days.contains(&d))
     }
 
-    pub fn fill(&mut self, t: &Template) {
+    pub fn fill(&mut self, t: &Starter) {
         self.title = t.title.into();
         self.prompt = t.prompt.into();
         self.scheduled = true;
@@ -215,50 +211,10 @@ impl Values {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum When {
-    Days(&'static [u8], &'static str),
-    Every(u32),
-}
-
-/// A starting point for an empty editor.
-pub struct Template {
-    pub icon: &'static str,
-    pub title: &'static str,
-    pub prompt: &'static str,
-    pub when: When,
-}
-
-pub const TEMPLATES: [Template; 4] = [
-    Template {
-        icon: "merge",
-        title: "Review draft PRs",
-        prompt: "List the open draft pull requests, read each diff, and leave review comments on anything risky. Do not push commits.",
-        when: When::Days(&WEEKDAYS, "10:00"),
-    },
-    Template {
-        icon: "shield",
-        title: "Watch failing checks",
-        prompt: "Check the latest CI runs on the default branch. For each failure, find the cause and summarise it. Fix flaky tests only if the change is small.",
-        when: When::Every(60),
-    },
-    Template {
-        icon: "settings",
-        title: "Environment doctor",
-        prompt: "Verify the toolchain builds from a clean checkout: install dependencies, build, run the test suite. Report what broke and why.",
-        when: When::Days(&[1], "08:00"),
-    },
-    Template {
-        icon: "flow",
-        title: "Repo health check",
-        prompt: "Look for stale branches, unused dependencies, and TODOs older than 90 days. Summarise what to clean up first.",
-        when: When::Days(&[5], "16:00"),
-    },
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::automations::starters::STARTERS;
 
     fn ready() -> Values {
         Values { prompt: "Review PRs\nthen stop".into(), scheduled: true, ..Values::new("/code/app".into()) }
@@ -368,16 +324,9 @@ mod tests {
             ..automation(Schedule::Webhook)
         };
         let v = Values::of(&made);
-        assert_eq!((v.webhook_only, v.label().as_deref()), (true, Some("Webhook")));
+        assert!(v.webhook_only);
         assert_eq!(v.draft().unwrap().schedule, Schedule::Webhook);
         assert!(!Values::of(&automation(Schedule::Interval { every_min: 60 })).webhook_only);
-    }
-
-    #[test]
-    fn the_trigger_names_itself_only_while_it_is_right() {
-        assert_eq!(ready().label().as_deref(), Some("Weekdays at 09:00"));
-        assert_eq!(Values { time: "x".into(), ..ready() }.label(), None);
-        assert_eq!(Values::new(String::new()).label(), None);
     }
 
     #[test]
@@ -430,13 +379,13 @@ mod tests {
     }
 
     #[test]
-    fn a_template_fills_the_title_prompt_and_schedule_and_keeps_the_rest() {
+    fn a_starter_fills_the_title_prompt_and_schedule_and_keeps_the_rest() {
         let mut v = Values { provider: "codex", ..Values::new("/code/app".into()) };
-        v.fill(&TEMPLATES[1]);
+        v.fill(&STARTERS[2]);
         assert_eq!((v.title.as_str(), v.scheduled, v.repeat, v.every.as_str(), v.provider), ("Watch failing checks", true, true, "60", "codex"));
-        v.fill(&TEMPLATES[2]);
+        v.fill(&STARTERS[6]);
         assert_eq!((v.repeat, v.time.as_str(), v.has_days(&[1])), (false, "08:00", true));
-        for t in &TEMPLATES {
+        for t in &STARTERS {
             let mut v = Values::new("/f".into());
             v.fill(t);
             assert!(v.draft().is_ok(), "{}", t.title);

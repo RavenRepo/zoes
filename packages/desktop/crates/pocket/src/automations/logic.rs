@@ -1,5 +1,4 @@
 use crate::desktop::chrome::Screen;
-use crate::util::{ago, ago_long};
 use agents::automations::{Automation, Run, RunStatus, Schedule};
 use chrono::{DateTime, Datelike, TimeZone, Timelike};
 use std::fmt::Display;
@@ -12,56 +11,11 @@ const DAYS_PLURAL: [&str; 7] = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", 
 pub const WEEK: [u8; 7] = [1, 2, 3, 4, 5, 6, 0];
 const NAME_CHARS: usize = 40;
 const STRIP: usize = 12;
-
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
-pub enum Tab {
-    #[default]
-    Automations,
-    Runs,
-}
-
-/// A row of the Automations list: the Active or Paused group's heading, or automation `i`.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Entry {
-    Head { active: bool, count: usize, open: bool },
-    Item(usize),
-}
-
-/// The groups folded shut. Paused starts folded: it's rarely what the list is opened for.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Folds {
-    pub active: bool,
-    pub paused: bool,
-}
-
-impl Default for Folds {
-    fn default() -> Self {
-        Self { active: false, paused: true }
-    }
-}
-
-impl Folds {
-    pub fn toggle(&mut self, active: bool) {
-        let folded = if active { &mut self.active } else { &mut self.paused };
-        *folded = !*folded;
-    }
-}
-
-/// Active then Paused, each under a heading with its count; a group with none has no heading, a folded one only that.
-pub fn entries(autos: &[Automation], folds: Folds) -> Vec<Entry> {
-    let mut out = Vec::new();
-    for (active, folded) in [(true, folds.active), (false, folds.paused)] {
-        let group: Vec<usize> = (0..autos.len()).filter(|&i| autos[i].enabled == active).collect();
-        if group.is_empty() {
-            continue;
-        }
-        out.push(Entry::Head { active, count: group.len(), open: !folded });
-        if !folded {
-            out.extend(group.into_iter().map(Entry::Item));
-        }
-    }
-    out
-}
+const WEEK_MS: i64 = 7 * 24 * 60 * 60_000;
+/// The most runs the Recent runs feed lists.
+const FEED: usize = 25;
+/// The space between cards, across and down.
+pub const GAP: f32 = 12.;
 
 /// The enabled automations due soonest, at most `n`, as indices into `autos`.
 pub fn up_next(autos: &[Automation], n: usize) -> Vec<usize> {
@@ -69,40 +23,6 @@ pub fn up_next(autos: &[Automation], n: usize) -> Vec<usize> {
     due.sort_by_key(|&i| autos[i].next_run_at);
     due.truncate(n);
     due
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Section {
-    NeedsYou,
-    Working,
-    Today,
-    Yesterday,
-    EarlierThisWeek,
-    Older,
-}
-
-impl Section {
-    const ALL: [Section; 6] = [Section::NeedsYou, Section::Working, Section::Today, Section::Yesterday, Section::EarlierThisWeek, Section::Older];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Section::NeedsYou => "Needs you",
-            Section::Working => "Working",
-            Section::Today => "Today",
-            Section::Yesterday => "Yesterday",
-            Section::EarlierThisWeek => "Earlier this week",
-            Section::Older => "Older",
-        }
-    }
-}
-
-/// A row of the Runs tab: the heading of the soonest automations and each of them, or a section's heading with its size and the run at that index.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Row {
-    SoonHead,
-    Soon(usize),
-    Head(Section, usize),
-    Run(usize),
 }
 
 fn local<Tz: TimeZone>(ms: i64, tz: &Tz) -> DateTime<Tz> {
@@ -113,41 +33,6 @@ fn days_ago<Tz: TimeZone>(ms: i64, now: i64, tz: &Tz) -> i64 {
     local(now, tz).date_naive().signed_duration_since(local(ms, tz).date_naive()).num_days()
 }
 
-fn section_of<Tz: TimeZone>(run: &Run, now: i64, tz: &Tz) -> Section {
-    match run.status {
-        RunStatus::Waiting => Section::NeedsYou,
-        RunStatus::Running | RunStatus::Pending => Section::Working,
-        _ => match days_ago(run.started_at, now, tz) {
-            ..=0 => Section::Today,
-            1 => Section::Yesterday,
-            2..=6 => Section::EarlierThisWeek,
-            _ => Section::Older,
-        },
-    }
-}
-
-/// The runs of `only` (all when `None`) under their sections, each kept in the order given.
-pub fn sections<Tz: TimeZone>(runs: &[Run], only: Option<&str>, now: i64, tz: &Tz) -> Vec<Row> {
-    let shown: Vec<(usize, Section)> =
-        runs.iter().enumerate().filter(|(_, r)| only.is_none_or(|id| r.automation_id == id)).map(|(i, r)| (i, section_of(r, now, tz))).collect();
-    let mut rows = Vec::new();
-    for section in Section::ALL {
-        let of: Vec<usize> = shown.iter().filter(|(_, s)| *s == section).map(|(i, _)| *i).collect();
-        if !of.is_empty() {
-            rows.push(Row::Head(section, of.len()));
-            rows.extend(of.into_iter().map(Row::Run));
-        }
-    }
-    rows
-}
-
-/// The Runs tab: the three automations due next, unless one automation's runs are shown, then the runs.
-pub fn run_rows<Tz: TimeZone>(autos: &[Automation], runs: &[Run], only: Option<&str>, now: i64, tz: &Tz) -> Vec<Row> {
-    let soon = if only.is_some() { Vec::new() } else { up_next(autos, 3) };
-    let head = (!soon.is_empty()).then_some(Row::SoonHead);
-    head.into_iter().chain(soon.into_iter().map(Row::Soon)).chain(sections(runs, only, now, tz)).collect()
-}
-
 /// "09:41".
 pub fn clock<Tz: TimeZone>(ms: i64, tz: &Tz) -> String {
     let at = local(ms, tz);
@@ -156,19 +41,6 @@ pub fn clock<Tz: TimeZone>(ms: i64, tz: &Tz) -> String {
 
 fn weekday<Tz: TimeZone>(ms: i64, tz: &Tz) -> &'static str {
     DAYS[local(ms, tz).weekday().num_days_from_sunday() as usize]
-}
-
-/// "09:41" today, "Yest.", a weekday within the week, otherwise "5 Oct".
-pub fn short_time<Tz: TimeZone>(ms: i64, now: i64, tz: &Tz) -> String
-where
-    Tz::Offset: Display,
-{
-    match days_ago(ms, now, tz) {
-        ..=0 => clock(ms, tz),
-        1 => "Yest.".into(),
-        2..=6 => weekday(ms, tz).into(),
-        _ => local(ms, tz).format("%-d %b").to_string(),
-    }
 }
 
 /// "Today 09:00", "Tomorrow 09:00", "Mon 09:00" within the week either way, otherwise "Mon 5 Oct 09:00".
@@ -251,21 +123,7 @@ pub fn next_fire<Tz: TimeZone>(s: &Schedule, now: i64, tz: &Tz) -> Option<i64> {
     }
 }
 
-/// A session by its title, as the page names one: a session that is gone has no title to give.
-pub fn session_text(title: Option<&str>) -> &str {
-    match title {
-        Some("") => "an untitled session",
-        Some(title) => title,
-        None => "a closed session",
-    }
-}
-
-/// "Created by Fix flaky tests"; nothing for an automation the user made.
-pub fn created_by_line(created_by: &str, title: Option<&str>) -> Option<String> {
-    (!created_by.is_empty()).then(|| format!("Created by {}", session_text(title)))
-}
-
-/// The detail page's "Next run": its time, "Paused" while off, or what a webhook one waits for.
+/// A card's "Next": its time, "Paused" while off, or what a webhook one waits for.
 pub fn next_run_text<Tz: TimeZone>(a: &Automation, now: i64, tz: &Tz) -> String
 where
     Tz::Offset: Display,
@@ -277,63 +135,9 @@ where
     }
 }
 
-/// "Weekdays at 09:00 · next Today 09:00"; just the label while paused.
-pub fn trigger_line<Tz: TimeZone>(a: &Automation, now: i64, tz: &Tz) -> String
-where
-    Tz::Offset: Display,
-{
-    let label = when_label(&a.schedule);
-    if a.enabled && a.next_run_at > 0 { format!("{label} · next {}", stamp(a.next_run_at, now, tz)) } else { label }
-}
-
-/// What a run's row says on the right of the last-run mark: the status, or when it finished well.
-pub fn last_label<Tz: TimeZone>(r: &Run, now: i64, tz: &Tz) -> String
-where
-    Tz::Offset: Display,
-{
-    match r.status {
-        RunStatus::Waiting => "Needs you".into(),
-        RunStatus::Running | RunStatus::Pending => "Working".into(),
-        RunStatus::Succeeded => short_time(r.started_at, now, tz),
-        RunStatus::Failed => "Failed".into(),
-        RunStatus::Skipped => "Skipped".into(),
-        RunStatus::Cancelled => "Stopped".into(),
-        RunStatus::Unknown => String::new(),
-    }
-}
-
 /// "Scheduled 09:00" or "Run now".
 pub fn trigger_text<Tz: TimeZone>(r: &Run, tz: &Tz) -> String {
     if r.trigger == "manual" { "Run now".into() } else { format!("Scheduled {}", clock(r.started_at, tz)) }
-}
-
-/// "Scheduled 09:00 · Skipped: the Mac was asleep".
-pub fn run_reason<Tz: TimeZone>(r: &Run, tz: &Tz) -> String {
-    let trigger = trigger_text(r, tz);
-    if r.why.is_empty() || r.why == trigger { trigger } else { format!("{trigger} · {}", r.why) }
-}
-
-/// How long ago a live run began, or when a finished one did.
-pub fn run_when<Tz: TimeZone>(r: &Run, now: i64, tz: &Tz) -> String
-where
-    Tz::Offset: Display,
-{
-    match r.status {
-        RunStatus::Waiting | RunStatus::Running | RunStatus::Pending => ago(r.started_at, now),
-        _ => short_time(r.started_at, now, tz),
-    }
-}
-
-/// The header's line under a run's status: "3m ago", "Started 09:00 · 41m", "Today 07:41 · 4m".
-pub fn run_age_text<Tz: TimeZone>(r: &Run, now: i64, tz: &Tz) -> String
-where
-    Tz::Offset: Display,
-{
-    match r.status {
-        RunStatus::Waiting => ago_long(r.started_at, now),
-        RunStatus::Running | RunStatus::Pending => format!("Started {} · {}", clock(r.started_at, tz), ago(r.started_at, now)),
-        _ => [stamp(r.started_at, now, tz), duration_text(r.started_at, r.finished_at)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
-    }
 }
 
 /// The statuses of the newest `STRIP` runs, oldest first.
@@ -352,44 +156,93 @@ pub fn fallback_name(prompt: &str) -> String {
     first_line(prompt).chars().take(NAME_CHARS).collect()
 }
 
-/// How a run's permission mode reads; empty for a run from before runs kept it.
-pub fn access_label(access: &str) -> &'static str {
-    match access {
-        "ask" => "Ask",
-        "edits" => "Edits",
-        "auto" => "Auto",
-        "full" => "Full",
-        "settings" => "Agent's settings",
-        _ => "",
+/// A session by its title: a session that is gone has no title to give.
+pub fn session_text(title: Option<&str>) -> &str {
+    match title {
+        Some("") => "an untitled session",
+        Some(title) => title,
+        None => "a closed session",
     }
 }
 
-/// Keeps `selected` while it is listed; if it is gone or unset, the first listed automation, or none.
-pub fn reselect(selected: Option<&str>, autos: &[Automation]) -> Option<String> {
-    let kept = selected.and_then(|id| autos.iter().find(|a| a.id == id));
-    kept.map(|a| a.id.clone()).or_else(|| first_listed(autos))
+/// What an automation that has never run says in place of its last run.
+pub fn never_run_text<Tz: TimeZone>(a: &Automation, now: i64, tz: &Tz) -> String
+where
+    Tz::Offset: Display,
+{
+    match (a.enabled, a.next_run_at, &a.schedule) {
+        (true, at, _) if at > 0 => format!("Never run · first run {}", stamp(at, now, tz)),
+        (true, _, Schedule::Webhook) => "Never run · waits for its webhook".into(),
+        (false, _, Schedule::Webhook) => "Never run · turn it on to accept webhook calls".into(),
+        (false, ..) => "Never run · turn it on to schedule it".into(),
+        _ => "Never run".into(),
+    }
 }
 
-/// The selection a freshly opened screen starts from: the one kept, else the first listed automation.
-pub fn opening_selection(selected: Option<&str>, autos: &[Automation]) -> Option<String> {
-    selected.map(str::to_string).or_else(|| first_listed(autos))
+/// What the Recent runs feed narrows to: one automation's runs, the week's failures, or the runs waiting on the user.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Filter {
+    Automation(String),
+    Failed,
+    Waiting,
 }
 
-/// The top row of the list: Active comes first, and Paused starts folded.
-fn first_listed(autos: &[Automation]) -> Option<String> {
-    autos.iter().find(|a| a.enabled).or(autos.first()).map(|a| a.id.clone())
+impl Filter {
+    fn keeps(&self, r: &Run, now: i64) -> bool {
+        match self {
+            Filter::Automation(id) => r.automation_id == *id,
+            Filter::Failed => r.status == RunStatus::Failed && this_week(r, now),
+            Filter::Waiting => r.status == RunStatus::Waiting,
+        }
+    }
 }
 
-/// `only` while that automation is still listed.
-pub fn keep_only(only: Option<String>, autos: &[Automation]) -> Option<String> {
-    only.filter(|id| autos.iter().any(|a| &a.id == id))
+/// `picked`, unless it is the filter already on: picking that again clears it.
+pub fn toggled(on: Option<Filter>, picked: Filter) -> Option<Filter> {
+    (on.as_ref() != Some(&picked)).then_some(picked)
 }
 
-/// The run the Runs tab shows, among those of `only` when set: the one selected while it is listed, else the first that needs the user, else the newest.
-pub fn shown_run<'a>(selected: Option<&str>, only: Option<&str>, runs: &'a [Run]) -> Option<&'a Run> {
-    let mut listed = runs.iter().filter(|r| only.is_none_or(|id| r.automation_id == id));
-    let first = listed.clone().next();
-    selected.and_then(|id| listed.clone().find(|r| r.id == id)).or_else(|| listed.find(|r| r.status == RunStatus::Waiting)).or(first)
+/// `filter` while the automation it narrows to is still listed.
+pub fn keep_filter(filter: Option<Filter>, autos: &[Automation]) -> Option<Filter> {
+    filter.filter(|f| match f {
+        Filter::Automation(id) => autos.iter().any(|a| &a.id == id),
+        Filter::Failed | Filter::Waiting => true,
+    })
+}
+
+fn this_week(r: &Run, now: i64) -> bool {
+    r.started_at > now - WEEK_MS
+}
+
+/// The runs the feed lists, newest first as pocketd sends them, at most `FEED`.
+pub fn feed<'a>(runs: &'a [Run], filter: Option<&Filter>, now: i64) -> Vec<&'a Run> {
+    runs.iter().filter(|r| filter.is_none_or(|f| f.keeps(r, now))).take(FEED).collect()
+}
+
+/// The counts the tiles over the cards show.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Stats {
+    pub active: usize,
+    pub total: usize,
+    pub week: usize,
+    pub failed: usize,
+    pub waiting: usize,
+}
+
+pub fn stats(autos: &[Automation], runs: &[Run], now: i64) -> Stats {
+    let week = runs.iter().filter(|r| this_week(r, now));
+    Stats {
+        active: autos.iter().filter(|a| a.enabled).count(),
+        total: autos.len(),
+        week: week.clone().count(),
+        failed: week.filter(|r| r.status == RunStatus::Failed).count(),
+        waiting: runs.iter().filter(|r| r.status == RunStatus::Waiting).count(),
+    }
+}
+
+/// How many cards at least `min` wide fit across `width` with `GAP` between them, from one to six.
+pub fn columns(width: f32, min: f32) -> u16 {
+    ((width + GAP) / (min + GAP)).floor().clamp(1., 6.) as u16
 }
 
 /// Where Esc leaves the screen and the editor: the editor closes first, then the screen.
@@ -462,87 +315,10 @@ mod tests {
     const NOW: i64 = 1_791_374_400_000;
 
     #[test]
-    fn the_list_groups_active_then_paused_under_counted_headings_with_paused_folded() {
-        let autos = [auto("a", true, 1), auto("b", false, 0), auto("c", true, 2)];
-        let head = |active, count, open| Entry::Head { active, count, open };
-        assert_eq!(entries(&autos, Folds::default()), [head(true, 2, true), Entry::Item(0), Entry::Item(2), head(false, 1, false)]);
-        let mut folds = Folds::default();
-        folds.toggle(false);
-        folds.toggle(true);
-        assert_eq!(entries(&autos, folds), [head(true, 2, false), head(false, 1, true), Entry::Item(1)]);
-    }
-
-    #[test]
-    fn a_group_with_no_automations_has_no_heading() {
-        assert_eq!(entries(&[auto("a", true, 1)], Folds::default()), [Entry::Head { active: true, count: 1, open: true }, Entry::Item(0)]);
-        assert_eq!(entries(&[auto("b", false, 0)], Folds::default()), [Entry::Head { active: false, count: 1, open: false }]);
-        assert!(entries(&[], Folds::default()).is_empty());
-    }
-
-    #[test]
     fn up_next_lists_the_enabled_automations_due_soonest_and_skips_paused_ones() {
         let autos = [auto("late", true, 30), auto("off", false, 0), auto("soon", true, 10), auto("mid", true, 20), auto("last", true, 40)];
         let ids: Vec<_> = up_next(&autos, 3).iter().map(|&i| autos[i].id.as_str()).collect();
         assert_eq!(ids, ["soon", "mid", "late"]);
-    }
-
-    #[test]
-    fn runs_group_under_sections_in_order_and_empty_sections_are_left_out() {
-        let runs = [
-            run("today", "a", RunStatus::Succeeded, NOW - HOUR),
-            run("wait", "a", RunStatus::Waiting, NOW - 2 * HOUR),
-            run("week", "a", RunStatus::Failed, NOW - 3 * DAY_MS),
-            run("go", "b", RunStatus::Pending, NOW),
-            run("yest", "a", RunStatus::Skipped, NOW - 13 * HOUR),
-            run("old", "a", RunStatus::Succeeded, NOW - 9 * DAY_MS),
-        ];
-        assert_eq!(
-            sections(&runs, None, NOW, &utc()),
-            [
-                Row::Head(Section::NeedsYou, 1),
-                Row::Run(1),
-                Row::Head(Section::Working, 1),
-                Row::Run(3),
-                Row::Head(Section::Today, 1),
-                Row::Run(0),
-                Row::Head(Section::Yesterday, 1),
-                Row::Run(4),
-                Row::Head(Section::EarlierThisWeek, 1),
-                Row::Run(2),
-                Row::Head(Section::Older, 1),
-                Row::Run(5),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_filter_keeps_only_that_automations_runs_and_no_runs_leaves_no_rows() {
-        let runs = [run("1", "a", RunStatus::Succeeded, NOW), run("2", "b", RunStatus::Succeeded, NOW)];
-        assert_eq!(sections(&runs, Some("b"), NOW, &utc()), [Row::Head(Section::Today, 1), Row::Run(1)]);
-        assert_eq!(sections(&runs, Some("c"), NOW, &utc()), []);
-    }
-
-    #[test]
-    fn the_runs_tab_opens_on_the_soonest_automations_unless_one_automations_runs_are_shown() {
-        let autos = [auto("a", true, 20), auto("b", true, 10), auto("c", false, 0)];
-        let runs = [run("1", "a", RunStatus::Succeeded, NOW)];
-        assert_eq!(run_rows(&autos, &runs, None, NOW, &utc()), [Row::SoonHead, Row::Soon(1), Row::Soon(0), Row::Head(Section::Today, 1), Row::Run(0)]);
-        assert_eq!(run_rows(&autos, &runs, Some("a"), NOW, &utc()), [Row::Head(Section::Today, 1), Row::Run(0)]);
-        assert_eq!(run_rows(&[auto("c", false, 0)], &[], None, NOW, &utc()), []);
-    }
-
-    #[test]
-    fn the_day_a_run_belongs_to_follows_the_zone() {
-        let runs = [run("1", "a", RunStatus::Succeeded, NOW - 10 * HOUR)];
-        let ahead = FixedOffset::east_opt(13 * 3600).unwrap();
-        assert_eq!(sections(&runs, None, NOW, &utc())[0], Row::Head(Section::Today, 1));
-        assert_eq!(sections(&runs, None, NOW, &ahead)[0], Row::Head(Section::Yesterday, 1));
-    }
-
-    #[test]
-    fn a_short_time_reads_as_a_clock_yesterday_a_weekday_or_a_date() {
-        let at = |ms| short_time(ms, NOW, &utc());
-        assert_eq!([at(NOW - 3 * HOUR), at(NOW - 15 * HOUR), at(NOW - 3 * DAY_MS), at(NOW - 9 * DAY_MS)], ["09:00", "Yest.", "Sun", "28 Sep"]);
     }
 
     #[test]
@@ -576,8 +352,6 @@ mod tests {
     fn a_webhook_trigger_reads_as_webhook_and_never_has_a_next_time() {
         assert_eq!(when_label(&Schedule::Webhook), "Webhook");
         assert_eq!(next_fire(&Schedule::Webhook, NOW, &utc()), None);
-        let hook = Automation { schedule: Schedule::Webhook, ..auto("a", true, 0) };
-        assert_eq!(trigger_line(&hook, NOW, &utc()), "Webhook");
     }
 
     #[test]
@@ -587,15 +361,6 @@ mod tests {
         assert_eq!(next_run_text(&hook(false), NOW, &utc()), "Paused");
         assert_eq!(next_run_text(&auto("a", true, 0), NOW, &utc()), "Paused");
         assert_eq!(next_run_text(&auto("a", true, NOW + 21 * HOUR), NOW, &utc()), "Tomorrow 09:00");
-    }
-
-    #[test]
-    fn who_made_an_automation_reads_as_its_session_a_closed_one_or_nobody() {
-        assert_eq!(created_by_line("", None), None);
-        assert_eq!(created_by_line("a7", Some("Fix flaky tests")).as_deref(), Some("Created by Fix flaky tests"));
-        assert_eq!(created_by_line("a7", None).as_deref(), Some("Created by a closed session"));
-        assert_eq!(created_by_line("a7", Some("")).as_deref(), Some("Created by an untitled session"));
-        assert_eq!(session_text(Some("Nightly")), "Nightly");
     }
 
     #[test]
@@ -611,61 +376,6 @@ mod tests {
     }
 
     #[test]
-    fn a_trigger_line_adds_the_next_run_only_while_enabled() {
-        let weekdays = Schedule::Days { days: vec![1, 2, 3, 4, 5], time: "09:00".into() };
-        let on = Automation { schedule: weekdays.clone(), ..auto("a", true, NOW + 21 * HOUR) };
-        assert_eq!(trigger_line(&on, NOW, &utc()), "Weekdays at 09:00 · next Tomorrow 09:00");
-        let off = Automation { schedule: weekdays, ..auto("a", false, 0) };
-        assert_eq!(trigger_line(&off, NOW, &utc()), "Weekdays at 09:00");
-    }
-
-    #[test]
-    fn the_last_run_says_what_needs_attention_and_when_a_good_one_ran() {
-        let label = |status, at| last_label(&run("1", "a", status, at), NOW, &utc());
-        let got = [
-            label(RunStatus::Waiting, NOW),
-            label(RunStatus::Running, NOW),
-            label(RunStatus::Succeeded, NOW - 3 * HOUR),
-            label(RunStatus::Failed, NOW),
-            label(RunStatus::Skipped, NOW),
-            label(RunStatus::Cancelled, NOW),
-        ];
-        assert_eq!(got, ["Needs you", "Working", "09:00", "Failed", "Skipped", "Stopped"]);
-    }
-
-    #[test]
-    fn a_runs_reason_names_what_started_it_and_why_it_did_not_finish() {
-        let scheduled = Run { why: "Mac was asleep".into(), ..run("1", "a", RunStatus::Skipped, NOW - 3 * HOUR) };
-        assert_eq!(run_reason(&scheduled, &utc()), "Scheduled 09:00 · Mac was asleep");
-        let manual = Run { trigger: "manual".into(), ..run("2", "a", RunStatus::Succeeded, NOW) };
-        assert_eq!(run_reason(&manual, &utc()), "Run now");
-    }
-
-    #[test]
-    fn a_live_run_shows_its_age_and_a_finished_one_its_time() {
-        let when = |status, at| run_when(&run("1", "a", status, at), NOW, &utc());
-        assert_eq!(
-            [
-                when(RunStatus::Waiting, NOW - 3 * MIN),
-                when(RunStatus::Running, NOW - 41 * MIN),
-                when(RunStatus::Failed, NOW - 3 * HOUR),
-                when(RunStatus::Failed, NOW - DAY_MS)
-            ],
-            ["3m", "41m", "09:00", "Yest."]
-        );
-    }
-
-    #[test]
-    fn a_runs_header_age_tells_how_long_ago_it_began_or_when_it_ran_and_for_how_long() {
-        let age =
-            |status, at: i64, took: i64| run_age_text(&Run { finished_at: if took > 0 { at + took } else { 0 }, ..run("1", "a", status, at) }, NOW, &utc());
-        assert_eq!(age(RunStatus::Waiting, NOW - 3 * MIN, 0), "3m ago");
-        assert_eq!(age(RunStatus::Running, NOW - 41 * MIN, 0), "Started 11:19 · 41m");
-        assert_eq!(age(RunStatus::Succeeded, NOW - 5 * HOUR, 4 * MIN), "Today 07:00 · 4m");
-        assert_eq!(age(RunStatus::Skipped, NOW - 20 * HOUR, 0), "Yesterday 16:00");
-    }
-
-    #[test]
     fn the_strip_holds_the_newest_twelve_runs_oldest_first() {
         let runs: Vec<Run> = (0..15).map(|i| run(&i.to_string(), "a", if i == 0 { RunStatus::Failed } else { RunStatus::Succeeded }, NOW - i)).collect();
         let got = strip(runs.iter());
@@ -677,55 +387,6 @@ mod tests {
         assert_eq!(fallback_name("\n Check CI\nmore"), "Check CI");
         assert_eq!(fallback_name(&"y".repeat(50)).len(), 40);
         assert_eq!(fallback_name("  "), "");
-    }
-
-    #[test]
-    fn a_selection_stays_while_listed_moves_to_the_first_when_gone_and_none_stays_none() {
-        let autos = [auto("a", true, 1), auto("b", true, 2)];
-        assert_eq!(reselect(Some("b"), &autos).as_deref(), Some("b"));
-        assert_eq!(reselect(Some("gone"), &autos).as_deref(), Some("a"));
-        assert_eq!(reselect(Some("gone"), &[]), None);
-        assert_eq!(reselect(None, &autos).as_deref(), Some("a"));
-    }
-
-    #[test]
-    fn a_screen_opens_on_the_kept_selection_or_the_first_automation() {
-        let autos = [auto("a", true, 1), auto("b", true, 2)];
-        assert_eq!(opening_selection(Some("b"), &autos).as_deref(), Some("b"));
-        assert_eq!(opening_selection(None, &autos).as_deref(), Some("a"));
-        assert_eq!(opening_selection(None, &[]), None);
-    }
-
-    #[test]
-    fn with_nothing_kept_the_selection_starts_on_the_first_active_automation() {
-        let autos = [auto("paused", false, 1), auto("active", true, 2)];
-        assert_eq!(opening_selection(None, &autos).as_deref(), Some("active"));
-        assert_eq!(reselect(Some("gone"), &autos).as_deref(), Some("active"));
-        assert_eq!(reselect(None, &[auto("paused", false, 1)]).as_deref(), Some("paused"));
-    }
-
-    #[test]
-    fn a_run_filter_stays_only_while_its_automation_is_listed() {
-        let autos = [auto("a", true, 1)];
-        assert_eq!(keep_only(Some("a".into()), &autos).as_deref(), Some("a"));
-        assert_eq!(keep_only(Some("gone".into()), &autos), None);
-        assert_eq!(keep_only(None, &autos), None);
-    }
-
-    #[test]
-    fn the_runs_tab_shows_the_selected_run_else_the_first_that_needs_you_else_the_newest() {
-        let runs = [run("new", "a", RunStatus::Succeeded, 3), run("wait", "a", RunStatus::Waiting, 2), run("old", "a", RunStatus::Failed, 1)];
-        let id = |sel| shown_run(sel, None, &runs).map(|r| r.id.as_str());
-        assert_eq!([id(Some("old")), id(Some("gone")), id(None)], [Some("old"), Some("wait"), Some("wait")]);
-        assert_eq!(shown_run(None, None, &runs[..1]).map(|r| r.id.as_str()), Some("new"));
-        assert!(shown_run(None, None, &[]).is_none());
-    }
-
-    #[test]
-    fn the_runs_tab_shows_only_runs_of_the_automation_it_is_filtered_to() {
-        let runs = [run("x", "a", RunStatus::Waiting, 3), run("y", "b", RunStatus::Succeeded, 2)];
-        assert_eq!(shown_run(Some("x"), Some("b"), &runs).map(|r| r.id.as_str()), Some("y"));
-        assert!(shown_run(None, Some("c"), &runs).is_none());
     }
 
     #[test]
@@ -748,7 +409,67 @@ mod tests {
     }
 
     #[test]
-    fn a_run_names_its_mode_and_an_older_run_names_none() {
-        assert_eq!([access_label("edits"), access_label("settings"), access_label("")], ["Edits", "Agent's settings", ""]);
+    fn a_session_reads_as_its_title_an_untitled_one_or_a_closed_one() {
+        assert_eq!([session_text(Some("Nightly")), session_text(Some("")), session_text(None)], ["Nightly", "an untitled session", "a closed session"]);
+    }
+
+    #[test]
+    fn a_card_that_never_ran_says_when_it_first_will_or_what_holds_it_back() {
+        let text = |a: Automation| never_run_text(&a, NOW, &utc());
+        let hook = |enabled| Automation { schedule: Schedule::Webhook, ..auto("a", enabled, 0) };
+        assert_eq!(text(auto("a", true, NOW + 21 * HOUR)), "Never run · first run Tomorrow 09:00");
+        assert_eq!(text(hook(true)), "Never run · waits for its webhook");
+        assert_eq!(text(hook(false)), "Never run · turn it on to accept webhook calls");
+        assert_eq!(text(auto("a", false, 0)), "Never run · turn it on to schedule it");
+        assert_eq!(text(auto("a", true, 0)), "Never run");
+    }
+
+    #[test]
+    fn the_feed_narrows_to_one_automation_the_weeks_failures_or_the_runs_waiting_and_holds_twenty_five() {
+        let runs = [
+            run("1", "a", RunStatus::Waiting, NOW - HOUR),
+            run("2", "b", RunStatus::Failed, NOW - 2 * HOUR),
+            run("3", "a", RunStatus::Succeeded, NOW - 3 * HOUR),
+            run("4", "b", RunStatus::Failed, NOW - 8 * DAY_MS),
+        ];
+        let ids = |f: Option<Filter>| feed(&runs, f.as_ref(), NOW).iter().map(|r| r.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids(None), ["1", "2", "3", "4"]);
+        assert_eq!(ids(Some(Filter::Automation("a".into()))), ["1", "3"]);
+        assert_eq!(ids(Some(Filter::Failed)), ["2"]);
+        assert_eq!(ids(Some(Filter::Waiting)), ["1"]);
+        let many: Vec<Run> = (0..30).map(|i| run(&i.to_string(), "a", RunStatus::Succeeded, NOW - i)).collect();
+        assert_eq!(feed(&many, None, NOW).len(), 25);
+    }
+
+    #[test]
+    fn picking_the_filter_already_on_clears_it_and_another_replaces_it() {
+        assert_eq!(toggled(None, Filter::Failed), Some(Filter::Failed));
+        assert_eq!(toggled(Some(Filter::Failed), Filter::Failed), None);
+        assert_eq!(toggled(Some(Filter::Failed), Filter::Automation("a".into())), Some(Filter::Automation("a".into())));
+    }
+
+    #[test]
+    fn a_filter_on_an_automation_goes_once_it_is_deleted_and_the_others_stay() {
+        let autos = [auto("a", true, 1)];
+        assert_eq!(keep_filter(Some(Filter::Automation("a".into())), &autos), Some(Filter::Automation("a".into())));
+        assert_eq!(keep_filter(Some(Filter::Automation("gone".into())), &autos), None);
+        assert_eq!(keep_filter(Some(Filter::Waiting), &[]), Some(Filter::Waiting));
+    }
+
+    #[test]
+    fn the_tiles_count_active_automations_the_weeks_runs_and_failures_and_every_run_waiting() {
+        let autos = [auto("a", true, 1), auto("b", false, 0), auto("c", true, 2)];
+        let runs = [
+            run("1", "a", RunStatus::Failed, NOW - HOUR),
+            run("2", "a", RunStatus::Succeeded, NOW - 2 * DAY_MS),
+            run("3", "b", RunStatus::Failed, NOW - 8 * DAY_MS),
+            run("4", "c", RunStatus::Waiting, NOW - 9 * DAY_MS),
+        ];
+        assert_eq!(stats(&autos, &runs, NOW), Stats { active: 2, total: 3, week: 2, failed: 1, waiting: 1 });
+    }
+
+    #[test]
+    fn as_many_cards_fit_across_as_their_least_width_allows_and_never_none() {
+        assert_eq!([columns(1124., 330.), columns(700., 330.), columns(300., 330.), columns(1124., 260.)], [3, 2, 1, 4]);
     }
 }

@@ -793,14 +793,10 @@ impl Render for Desktop {
         self.sync_drawer(cx);
         self.sync_lights(window, cx);
         let lead = shown.then(|| self.lead(!settings, window, cx));
-        let column = if !shown {
-            None
-        } else if settings {
+        let column = (shown && settings).then(|| {
             let width = self.width(crate::desktop::chrome::Column::Projects, 272.);
-            Some(self.settings.update(cx, |s, cx| s.nav(width, cx)).into_any_element())
-        } else {
-            crate::sidebar::column_shown(self.layout, self.screen).then(|| self.column_view(cx).into_any_element())
-        };
+            self.settings.update(cx, |s, cx| s.nav(width, cx)).into_any_element()
+        });
         let wash = shown.then(|| self.wash_layer(window)).flatten();
         let fading = shown.then(|| self.fading_wash(window, cx)).flatten();
         let page = shown.then(|| {

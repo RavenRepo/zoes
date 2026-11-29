@@ -42,7 +42,7 @@ const RICH: &str = "Plan for the **parser** fix, see https://docs.rs/nom and [th
 const RICH_SENT: &str = "Fix the **parser**, see [the notes](https://example.com/notes)\n- [x] read `lexer.rs`\n```rust\nfn quiet() {}\n```";
 const RICH_FILE: &str = "/repo/docs/Parser notes.pdf";
 
-const STEPS: [(&str, Step); 355] = [
+const STEPS: [(&str, Step); 354] = [
     ("session", session),
     ("chat", chat_session),
     ("delegate", |d, window, cx| {
@@ -648,15 +648,20 @@ const STEPS: [(&str, Step); 355] = [
         cx.notify();
     }),
     ("automations", |d, window, cx| d.open_automations(window, cx)),
-    ("automations-runs", |d, _, cx| d.automations.update(cx, |a, _| a.tab = crate::automations::logic::Tab::Runs)),
-    ("automations-done-run", |d, _, cx| d.automations.update(cx, |a, _| a.selected_run = Some("r5".into()))),
+    ("automations-failed", |d, _, cx| d.automations.update(cx, |a, _| a.filter = Some(crate::automations::logic::Filter::Failed))),
+    ("automations-picked", |d, _, cx| d.automations.update(cx, |a, _| a.filter = Some(crate::automations::logic::Filter::Automation("au2".into())))),
     ("automations-editor", |d, window, cx| {
         let first = d.agents.automations.items.first().map(|a| a.id.clone());
         d.edit_automation(first.as_deref(), window, cx);
     }),
     ("automations-new", |d, window, cx| d.edit_automation(None, window, cx)),
-    ("automations-webhook", |d, _, cx| d.automations.update(cx, |a, _| a.selected = Some("au5".into()))),
-    ("automations-closed-creator", |d, _, cx| d.automations.update(cx, |a, _| a.selected = Some("au6".into()))),
+    ("automations-starter", |d, window, cx| {
+        let side = d.automations_side(cx);
+        d.automations.update(cx, |a, cx| {
+            a.set(side);
+            a.use_starter(0, window, cx);
+        });
+    }),
     ("automations-webhook-editor", |d, window, cx| d.edit_automation(Some("au5"), window, cx)),
     ("settings", |d, window, cx| d.open_settings(&crate::actions::OpenSettings, window, cx)),
     ("settings-appearance", |d, _, cx| d.settings.update(cx, |s, cx| s.set_section(Section::Appearance, cx))),

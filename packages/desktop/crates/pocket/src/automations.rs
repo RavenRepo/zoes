@@ -1,25 +1,24 @@
-mod column;
-mod detail;
+mod card;
 mod editor;
 mod form;
+mod gallery;
 mod glyph;
 pub(crate) mod logic;
+mod overview;
+mod page;
 mod parts;
-mod rows;
-mod run_detail;
-mod runs;
 mod side;
+mod starters;
 mod trigger;
 
 use crate::composer::{Chips, ComposerEvent};
 use crate::desktop::Desktop;
 use crate::desktop::chrome::{Confirm, Screen, popup_closing};
 use crate::modals::new_session::default_first;
-use crate::util::now_ms;
-use agents::automations::{Automation, Automations as Snapshot, Run};
+use agents::automations::{Automations as Snapshot, Run};
 use agents::{Decision, Permission};
 use gpui_kit::*;
-use logic::{Entry, Folds, Row, Tab, after_escape, entries, keep_only, opening_selection, reachable, reselect, run_rows};
+use logic::{Filter, after_escape, keep_filter, reachable, toggled};
 pub(crate) use side::{Project, Side};
 use std::sync::Arc;
 
@@ -30,7 +29,8 @@ pub enum Menu {
     Project,
     Checkout,
     Branch,
-    More,
+    /// The ⋯ menu of the card for automation `n` in the snapshot.
+    More(usize),
 }
 
 pub(crate) enum AutomationsEvent {
@@ -46,16 +46,12 @@ pub(crate) enum AutomationsEvent {
 }
 
 pub struct Automations {
-    pub(crate) tab: Tab,
-    pub(crate) folds: Folds,
-    /// The Automations list's rows, as of the latest snapshot.
-    pub(crate) entries: Vec<Entry>,
-    pub(crate) only: Option<String>,
-    pub(crate) selected: Option<String>,
-    pub(crate) selected_run: Option<String>,
-    pub(crate) list: ListState,
-    pub(crate) runs_list: ListState,
-    pub(crate) rows: Vec<Row>,
+    /// What Recent runs narrows to.
+    pub(crate) filter: Option<Filter>,
+    /// The Gallery's tab; none is All.
+    category: Option<starters::Category>,
+    /// The shelf under the cards lists every unused starter, not the first few.
+    all_starters: bool,
     pub(crate) form: editor::Form,
     menu: Option<Menu>,
     data: Arc<Snapshot>,
@@ -69,27 +65,11 @@ impl EventEmitter<AutomationsEvent> for Automations {}
 impl Automations {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (form, _subs) = editor::Form::new(window, cx);
-        Self {
-            tab: Tab::default(),
-            folds: Folds::default(),
-            entries: Vec::new(),
-            only: None,
-            selected: None,
-            selected_run: None,
-            list: ListState::new(0, ListAlignment::Top, px(400.)),
-            runs_list: ListState::new(0, ListAlignment::Top, px(400.)),
-            rows: Vec::new(),
-            form,
-            menu: None,
-            data: Arc::default(),
-            side: Side::default(),
-            chips: None,
-            _subs,
-        }
+        Self { filter: None, category: None, all_starters: false, form, menu: None, data: Arc::default(), side: Side::default(), chips: None, _subs }
     }
 
     pub(crate) fn reset(&mut self) {
-        (self.tab, self.folds, self.only, self.selected, self.selected_run, self.menu) = (Tab::default(), Folds::default(), None, None, None, None);
+        (self.filter, self.category, self.all_starters, self.menu) = (None, None, false, None);
         self.form.open = false;
     }
 
@@ -101,37 +81,16 @@ impl Automations {
         self.chips = chips;
     }
 
-    pub(crate) fn opened(&mut self, data: Arc<Snapshot>) {
-        self.selected = opening_selection(self.selected.as_deref(), &data.items);
-        self.changed(data);
-    }
-
-    /// Keeps the selection and the Runs tab's rows true to the latest snapshot.
+    /// Keeps the feed's filter true to the latest snapshot.
     pub(crate) fn changed(&mut self, data: Arc<Snapshot>) {
-        self.data = data;
-        let a = Arc::clone(&self.data);
-        self.selected = reselect(self.selected.as_deref(), &a.items);
-        self.only = keep_only(self.only.take(), &a.items);
-        self.regroup(&a.items);
-        self.relist(&a.items, &a.runs);
-    }
-
-    fn regroup(&mut self, items: &[Automation]) {
-        let entries = entries(items, self.folds);
-        // A heading and a row differ in height, so the list measures afresh whenever a row changes kind.
-        if entries != self.entries {
-            let top = self.list.logical_scroll_top();
-            self.list.reset(entries.len());
-            self.list.scroll_to(top);
+        self.filter = keep_filter(self.filter.take(), &data.items);
+        // A card's ⋯ menu is held by its place in the list, so it shuts once another automation takes that place.
+        if let Some(Menu::More(i)) = self.menu
+            && self.data.items.get(i).map(|a| &a.id) != data.items.get(i).map(|a| &a.id)
+        {
+            self.menu = None;
         }
-        self.entries = entries;
-    }
-
-    fn relist(&mut self, items: &[Automation], runs: &[Run]) {
-        self.rows = run_rows(items, runs, self.only.as_deref(), now_ms(), &chrono::Local);
-        let top = self.runs_list.logical_scroll_top();
-        self.runs_list.reset(self.rows.len());
-        self.runs_list.scroll_to(top);
+        self.data = data;
     }
 
     pub(crate) fn set_editing(&mut self, editing: bool, cx: &mut Context<Self>) {
@@ -176,37 +135,8 @@ impl Automations {
         ui::repo_tile(&self.repo_mark(folder), size, false)
     }
 
-    pub(super) fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        self.tab = tab;
-        self.form.open &= tab == Tab::Automations;
-        self.shut(cx);
-        cx.notify();
-    }
-
-    pub(super) fn fold_group(&mut self, active: bool, cx: &mut Context<Self>) {
-        self.folds.toggle(active);
-        let data = Arc::clone(&self.data);
-        self.regroup(&data.items);
-        cx.notify();
-    }
-
-    pub(super) fn set_only(&mut self, only: Option<String>, cx: &mut Context<Self>) {
-        self.only = only;
-        let data = Arc::clone(&self.data);
-        self.relist(&data.items, &data.runs);
-        cx.notify();
-    }
-
-    pub(super) fn select_automation(&mut self, id: String, cx: &mut Context<Self>) {
-        self.shut(cx);
-        self.selected = Some(id);
-        self.tab = Tab::Automations;
-        self.form.open = false;
-        cx.notify();
-    }
-
-    pub(super) fn select_run(&mut self, id: String, cx: &mut Context<Self>) {
-        self.selected_run = Some(id);
+    pub(super) fn pick_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        self.filter = toggled(self.filter.take(), filter);
         cx.notify();
     }
 
@@ -252,19 +182,9 @@ impl Automations {
         self.side.asks.get(&run.agent_id).filter(|_| !run.agent_id.is_empty())
     }
 
-    /// Takes the user to answer `run`: its session, or its page when it has none.
-    pub(super) fn answer_run(&mut self, run: &Run, cx: &mut Context<Self>) {
-        if run.agent_id.is_empty() {
-            self.selected_run = Some(run.id.clone());
-            self.set_tab(Tab::Runs, cx);
-        } else {
-            self.open_run_session(&run.agent_id, cx);
-        }
-    }
-
     pub(crate) fn forget(&mut self, id: &str) {
-        if self.selected.as_deref() == Some(id) {
-            self.selected = None;
+        if self.filter.as_ref() == Some(&Filter::Automation(id.to_string())) {
+            self.filter = None;
         }
     }
 }
@@ -280,7 +200,7 @@ impl Desktop {
         }
         self.screen = Screen::Automations;
         let data = Arc::clone(&self.agents.automations);
-        self.automations.update(cx, |a, _| a.opened(data));
+        self.automations.update(cx, |a, _| a.changed(data));
         window.focus(&self.root, cx);
         cx.notify();
     }
@@ -304,20 +224,14 @@ impl Desktop {
             })
             .collect();
         let labels = agents::providers::IDS.into_iter().filter_map(|p| self.store.agents.label(p).map(|l| (p.to_string(), l))).collect();
-        let sessions = data.items.iter().flat_map(|x| [x.created_by.as_str(), x.bound.as_str()]);
-        let titles = sessions.filter_map(|id| self.agents.get(id).map(|s| (id.to_string(), s.title.clone()))).collect();
+        let titles = data.items.iter().filter_map(|x| self.agents.get(&x.bound).map(|s| (x.bound.clone(), s.title.clone()))).collect();
         let asks = data
             .waiting()
             .filter_map(|r| self.agents.pending.iter().find(|p| !r.agent_id.is_empty() && p.agent_id == r.agent_id))
             .map(|p| (p.agent_id.clone(), p.clone()))
             .collect();
         let folder = self.project.clone().filter(|p| !self.store.is_scratch(p)).or_else(|| folders.first().cloned()).unwrap_or_default();
-        let lead = if crate::desktop::chrome::lights_hidden(self.layout, self.screen) {
-            18.
-        } else {
-            crate::desktop::chrome::past_lights(self.store.appearance.zoom_factor(), self.lead_width(cx), 18.)
-        };
-        Side { labels, projects, folders, titles, asks, defaults: self.store.automations.clone(), folder, lead }
+        Side { labels, projects, folders, titles, asks, defaults: self.store.automations.clone(), folder, beside: self.lead_width(cx) }
     }
 
     fn automations_chips(&self, cx: &App) -> Option<Chips> {
@@ -325,7 +239,7 @@ impl Desktop {
         Some(self.composer_chips(&c, &pick, project, cx))
     }
 
-    /// The right-hand page of the Automations screen.
+    /// The Automations screen.
     pub(crate) fn automations_page(&mut self, cx: &mut Context<Self>) -> Div {
         let side = self.automations_side(cx);
         let chips = self.automations_chips(cx);
@@ -335,7 +249,7 @@ impl Desktop {
             a.bar(cx)
         });
         let bar = bar.map(|(crumb, right)| self.detail_bar(crumb, right, cx));
-        div().flex_1().min_w_0().flex().flex_col().children(bar).child(self.automations.clone())
+        div().flex_1().min_w_0().min_h_0().flex().flex_col().children(bar).child(self.automations.clone())
     }
 
     pub(crate) fn on_automations_event(&mut self, _: &Entity<Automations>, ev: &AutomationsEvent, window: &mut Window, cx: &mut Context<Self>) {

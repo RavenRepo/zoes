@@ -75,17 +75,22 @@
     },
     "automations": {
       "files": ["packages/desktop/crates/pocket/src/automations.rs", "packages/desktop/crates/pocket/src/automations/**"],
-      "open": ["click Automations in the sidebar", "the drawer shows the first automation"],
+      "open": ["click Automations in the sidebar"],
       "capture": ["automations"]
     },
-    "automations-runs": {
-      "files": ["packages/desktop/crates/pocket/src/automations/runs.rs"],
-      "open": ["click Automations in the sidebar", "click the Runs tab"],
-      "capture": ["automations", "automations-runs"]
+    "automations-failed": {
+      "files": ["packages/desktop/crates/pocket/src/automations/overview.rs"],
+      "open": ["click Automations in the sidebar", "click the Failed tile"],
+      "capture": ["automations", "automations-failed"]
+    },
+    "automations-empty": {
+      "files": ["packages/desktop/crates/pocket/src/automations/gallery.rs", "packages/desktop/crates/pocket/src/automations/starters.rs"],
+      "open": ["launch with no automations", "click Automations in the sidebar"],
+      "capture": ["automations"]
     },
     "automations-editor": {
       "files": ["packages/desktop/crates/pocket/src/automations/editor.rs"],
-      "open": ["click Automations in the sidebar", "click Edit in the drawer"],
+      "open": ["click Automations in the sidebar", "click Edit on a card"],
       "capture": ["automations", "automations-editor"]
     },
     "settings-general": {

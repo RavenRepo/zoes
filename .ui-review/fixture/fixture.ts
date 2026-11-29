@@ -14,6 +14,7 @@
 // FIXTURE_HOST_INSTALL=failed|final fails each install at Verify, retryably or as this Mac's app-owned pocketd that an update can't replace.
 // host.edit moves a host to a new target under the same id, and it comes online after 400ms.
 // FIXTURE_FAILED_ERROR=<text> is the error a failed session ends with, in place of "exit 1".
+// FIXTURE_NO_AUTOMATIONS=1 sends no automations and no runs, as on a first launch.
 // FIXTURE_NO_HOSTS=1 leaves out hosts.v1, as a pocketd older than the hosts move, with devbox saved in desktop.json.
 // FIXTURE_HOST_FILES=1 runs devbox's own pocketd on its socket, answering status, the file reads the host finder makes, file writes and git in its
 // repositories; devbox's app-ios is a project, the twin of this Mac's, and 10.0.4.12 (retrying) holds one called api.
@@ -1255,7 +1256,8 @@ Bun.serve({
         ws.send(JSON.stringify({ type: "agent.list", agents: summaries }));
         if (process.env.FIXTURE_REGISTRY) ws.send(registryList());
         ws.send(projectList());
-        ws.send(JSON.stringify({ type: "automations", automations: AUTOMATIONS, runs: RUNS }));
+        const none = process.env.FIXTURE_NO_AUTOMATIONS === "1";
+        ws.send(JSON.stringify({ type: "automations", automations: none ? [] : AUTOMATIONS, runs: none ? [] : RUNS }));
         ws.send(JSON.stringify({ type: "board", tickets: TICKETS, limit: 4 }));
         if (!process.env.FIXTURE_NO_HOSTS) ws.send(JSON.stringify({ type: "host.list", hosts }));
         hostsWs = ws;

@@ -201,10 +201,6 @@ pub fn state(status: Status, added: usize, removed: usize) -> State {
     }
 }
 
-pub fn column() -> Div {
-    ui::side(div().w(px(348.)).flex_none().h_full().flex().flex_col().overflow_hidden())
-}
-
 /// A doc tab's bar over its content: breadcrumb and meta on the left, `right` on the far side.
 pub fn doc_bar(crumbs: Vec<String>, meta: Vec<AnyElement>, right: impl IntoElement) -> Div {
     ui::page_bar()
