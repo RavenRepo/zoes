@@ -933,9 +933,29 @@ const ICONS: &[(&str, &[u8])] = embed!(
 
 const MATERIAL: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/material.rs"));
 
+macro_rules! pixel_pack {
+    ($($emoji:literal => $name:literal),* $(,)?) => {
+        /// The emoji a project or group can pick, each with the pixel-art picture drawn in its place.
+        pub const PIXEL_PACK: [(&str, &str); 40] = [$(($emoji, concat!("icons/pixel/", $name, ".png"))),*];
+        const PIXEL_BYTES: &[(&str, &[u8])] = &[$((concat!("icons/pixel/", $name, ".png"), include_bytes!(concat!("../assets/pixel/", $name, ".png")))),*];
+    };
+}
+
+pixel_pack!(
+    "🚀" => "rocket", "⚡" => "lightning", "🔥" => "flame", "✨" => "sparkles", "🌟" => "star", "💎" => "diamond", "🎯" => "target", "🎨" => "palette",
+    "🧪" => "test-tube", "🔬" => "microscope", "🛠️" => "tools", "⚙️" => "gear", "🧩" => "puzzle", "📦" => "parcel", "📱" => "phone", "💻" => "laptop",
+    "🖥️" => "monitor", "🌐" => "globe", "🔒" => "lock", "🔑" => "key", "📊" => "bar-chart", "📈" => "line-chart", "🧠" => "brain", "🤖" => "robot",
+    "👾" => "alien", "🎮" => "controller", "🎵" => "music", "📚" => "books", "📝" => "memo", "💡" => "bulb", "🌱" => "seedling", "🌊" => "wave",
+    "🍀" => "clover", "🍎" => "apple", "🍕" => "pizza", "☕" => "coffee", "🐙" => "octopus", "🦊" => "fox", "🐳" => "whale", "🦄" => "unicorn",
+);
+
+pub fn pixel_icon(emoji: &str) -> Option<&'static str> {
+    PIXEL_PACK.iter().find(|(e, _)| *e == emoji).map(|(_, path)| *path)
+}
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = ICONS.iter().chain(MATERIAL).find(|(p, _)| *p == path) {
+        if let Some((_, bytes)) = ICONS.iter().chain(MATERIAL).chain(PIXEL_BYTES).find(|(p, _)| *p == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         gpui_kit::assets::Assets.load(path)
@@ -1048,11 +1068,11 @@ mod tests {
     use super::contrast::{over, ratio};
     use super::{
         ACCENT, ACCENT_BG, ACCENT_LINK, ACCENT_SWATCHES, BRANDS, DIFF_ADD_BG, DIFF_ADD_TEXT, DIFF_DEL_TEXT, DIFF_DEL_WORD, FAILED, FAILED_TEXT, FILL_1, FILL_2,
-        FILL_3, FILL_4, GOAL_TEXT, HAIRLINE, INDIGO, Look, MATERIAL, MATRIX_CROSS, MATRIX_FULL, MODIFIED, NAV, ON_PRIMARY, ON_TEXT, PAGE, POPOVER, PRIMARY,
-        PROVIDER_NAMES, SELECTION, SEPARATOR, SEPARATOR_STRONG, SIDE, SPRING, SUCCESS, SUCCESS_TEXT, SURFACE, SURFACE_SUNKEN, SYN_COMMENT, SYN_FN, SYN_KEYWORD,
-        SYN_STRING, SYNTAX_THEMES, TEXT, TEXT_2, TEXT_3, TEXT_BODY, Token, WAITING, WAITING_TEXT, WHITE, WINDOW, WINDOW_SOLID, WORKING, accent_rgba,
-        glass_alpha, gradient_delay, gradient_opacity, highlight_theme_with, lit_at, material, material_icon, nav_rgba, provider_glyph, provider_name,
-        provider_svg, shows_through,
+        FILL_3, FILL_4, GOAL_TEXT, HAIRLINE, INDIGO, Look, MATERIAL, MATRIX_CROSS, MATRIX_FULL, MODIFIED, NAV, ON_PRIMARY, ON_TEXT, PAGE, PIXEL_PACK, POPOVER,
+        PRIMARY, PROVIDER_NAMES, SELECTION, SEPARATOR, SEPARATOR_STRONG, SIDE, SPRING, SUCCESS, SUCCESS_TEXT, SURFACE, SURFACE_SUNKEN, SYN_COMMENT, SYN_FN,
+        SYN_KEYWORD, SYN_STRING, SYNTAX_THEMES, TEXT, TEXT_2, TEXT_3, TEXT_BODY, Token, WAITING, WAITING_TEXT, WHITE, WINDOW, WINDOW_SOLID, WORKING,
+        accent_rgba, glass_alpha, gradient_delay, gradient_opacity, highlight_theme_with, lit_at, material, material_icon, nav_rgba, pixel_icon,
+        provider_glyph, provider_name, provider_svg, shows_through,
     };
     use gpui_kit::component::input::HighlightStyleResolver;
     use gpui_kit::{Hsla, SpringState, rgba};
@@ -1177,6 +1197,26 @@ mod tests {
             let path = format!("icons/material/{name}.svg");
             assert!(MATERIAL.iter().any(|(p, _)| *p == path), "{path} is not embedded");
         }
+    }
+
+    #[test]
+    fn every_pixel_pack_picture_loads_as_a_square_png() {
+        use gpui_kit::AssetSource as _;
+        for (emoji, path) in PIXEL_PACK {
+            let bytes = super::Assets.load(path).unwrap().unwrap_or_else(|| panic!("{emoji} {path} is not embedded"));
+            assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "{path}");
+            let side = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+            assert_eq!((side(16), side(20)), (128, 128), "{path}");
+        }
+    }
+
+    #[test]
+    fn only_the_packs_emoji_get_a_pixel_picture() {
+        assert_eq!(pixel_icon("🛠️"), Some("icons/pixel/tools.png"));
+        assert_eq!(pixel_icon("🦄"), Some("icons/pixel/unicorn.png"));
+        assert_eq!(pixel_icon("A"), None);
+        let emoji: std::collections::HashSet<&str> = PIXEL_PACK.iter().map(|(e, _)| *e).collect();
+        assert_eq!(emoji.len(), PIXEL_PACK.len());
     }
 
     #[test]

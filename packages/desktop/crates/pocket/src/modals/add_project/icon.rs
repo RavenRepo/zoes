@@ -5,22 +5,17 @@ use gpui_kit::*;
 use store::ProjectIcon;
 use theme::*;
 
-pub(crate) const EMOJI: [&str; 40] = [
-    "🚀", "⚡", "🔥", "✨", "🌟", "💎", "🎯", "🎨", "🧪", "🔬", "🛠️", "⚙️", "🧩", "📦", "📱", "💻", "🖥️", "🌐", "🔒", "🔑", "📊", "📈", "🧠", "🤖", "👾", "🎮",
-    "🎵", "📚", "📝", "💡", "🌱", "🌊", "🍀", "🍎", "🍕", "☕", "🐙", "🦊", "🐳", "🦄",
-];
-
 const MARK: f32 = 76.;
 const MARK_RADIUS: f32 = 20.;
 const CELL: f32 = 30.;
 
 impl RepoForm {
-    /// The project's mark, which opens the icon menu: an emoji or picture as it is, else its initials on a plain tile.
+    /// The project's mark, which opens the icon menu: its emoji as a pixel picture, or its picture, else its initials on a plain tile.
     pub(super) fn mark_picker(&self, name: &str, cx: &mut Context<Self>) -> Div {
         let chosen = self.draft.icon.clone();
         let letters = initials(name);
         let mark = match &chosen {
-            Some(ProjectIcon::Emoji(e)) => div().text_size(px(60.)).child(e.clone()),
+            Some(ProjectIcon::Emoji(e)) => div().text_size(px(60.)).child(ui::emoji(e, 64.)),
             Some(ProjectIcon::Image(path)) => div().size_full().child(ui::Mark::Image { path: path.clone(), letters }.fill(MARK_RADIUS)),
             None => div()
                 .size_full()
@@ -91,7 +86,7 @@ impl RepoForm {
             this.menu = None;
             cx.notify();
         });
-        let cells = EMOJI.iter().enumerate().map(|(i, &e)| {
+        let cells = PIXEL_PACK.iter().enumerate().map(|(i, &(e, _))| {
             let on = chosen == Some(ProjectIcon::Emoji(e.into()));
             div()
                 .id(("repo-emoji-cell", i))
@@ -104,7 +99,7 @@ impl RepoForm {
                 .cursor_pointer()
                 .when(on, |d| d.bg(FILL_3))
                 .hover(|d| d.bg(FILL_2))
-                .child(e)
+                .child(ui::emoji(e, 26.))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let draft = &mut this.draft;
                     draft.icon = (draft.icon != Some(ProjectIcon::Emoji(e.into()))).then(|| ProjectIcon::Emoji(e.into()));

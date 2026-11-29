@@ -413,6 +413,16 @@ pub fn mark_letter(name: &str) -> String {
     word.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()
 }
 
+/// An emoji as its pixel-pack picture `size` points square, else as text in the parent's text size.
+pub fn emoji(e: &str, size: f32) -> AnyElement {
+    match pixel_icon(e) {
+        Some(path) => img(path).size(px(size)).flex_none().into_any_element(),
+        None => SharedString::from(e.to_string()).into_any_element(),
+    }
+}
+
+const PIXEL_FILL: f32 = 0.9;
+
 /// What a repository's tile shows: its letters, or an emoji or picture chosen in their place.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
@@ -441,6 +451,7 @@ impl Mark {
     /// The tile's contents; a picture is rounded by `radius` to fill it.
     pub fn fill(&self, radius: f32) -> AnyElement {
         match self {
+            Mark::Emoji(e) if let Some(path) = pixel_icon(e) => img(path).size(relative(PIXEL_FILL)).into_any_element(),
             Mark::Letters(text) | Mark::Emoji(text) => text.clone().into_any_element(),
             Mark::Image { path, letters } => {
                 let letters = letters.clone();

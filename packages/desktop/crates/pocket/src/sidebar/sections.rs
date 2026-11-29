@@ -97,7 +97,7 @@ fn sort_projects(projects: &mut [String], sort: Sort, name: impl Fn(&str) -> Str
 }
 
 pub(crate) fn emoji_mark(e: String) -> Div {
-    div().text_size(px(13.)).line_height(px(16.)).child(e)
+    div().text_size(px(13.)).line_height(px(16.)).child(ui::emoji(&e, 18.))
 }
 
 impl Desktop {

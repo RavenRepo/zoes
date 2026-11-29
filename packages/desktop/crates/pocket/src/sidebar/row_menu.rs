@@ -1,7 +1,6 @@
 use crate::accounts;
 use crate::desktop::Desktop;
 use crate::desktop::chrome::{Confirm, RowMenu, id};
-use crate::modals::add_project::icon::EMOJI;
 use crate::sidebar::sections::emoji_mark;
 use crate::terminals::link;
 use agents::Summary;
@@ -179,7 +178,7 @@ fn menu_item<V: 'static>(item: &MenuItem, send: Send<V>, cx: &mut Context<V>) ->
                 .into_any_element()
         }
         MenuItem::Icons { group, chosen } => {
-            let icons = EMOJI.iter().enumerate().map(|(i, &e)| {
+            let icons = PIXEL_PACK.iter().enumerate().map(|(i, &(e, _))| {
                 let action = MenuAction::GroupIcon { group: *group, emoji: e };
                 div()
                     .id(("aside-menu-icon", i))
@@ -192,7 +191,7 @@ fn menu_item<V: 'static>(item: &MenuItem, send: Send<V>, cx: &mut Context<V>) ->
                     .cursor_pointer()
                     .hover(|d| d.bg(FILL_2))
                     .when(chosen.as_deref() == Some(e), |d| d.bg(FILL_3))
-                    .child(e)
+                    .child(ui::emoji(e, 24.))
                     .on_click(picks(&action, send, cx))
             });
             div().py(px(4.)).flex().flex_wrap().children(icons).into_any_element()
