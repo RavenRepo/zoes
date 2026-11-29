@@ -33,7 +33,7 @@ pub(crate) fn plan_header() -> Div {
 fn item(id: &str, i: usize, t: &Todo) -> Div {
     let mark = div().mt(px(1.)).size(px(16.)).flex_none().rounded_full().flex().items_center().justify_center();
     let mark = match t.status {
-        TodoStatus::Done => mark.bg(SUCCESS_BG).child(icon("check", 10., SUCCESS)).into_any_element(),
+        TodoStatus::Done => mark.child(ui::seal(16.)).into_any_element(),
         TodoStatus::Active => mark.child(spinner(SharedString::from(format!("{id}-todo-{i}")), 14., MENTION)).into_any_element(),
         TodoStatus::Pending => mark.border_1().border_color(TEXT_5).into_any_element(),
     };

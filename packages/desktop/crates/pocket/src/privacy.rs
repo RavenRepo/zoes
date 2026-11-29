@@ -121,7 +121,7 @@ impl Consent {
                 .text_size(px(12.5))
                 .line_height(px(18.))
                 .text_color(TEXT_2)
-                .child(div().mt(px(3.)).child(icon("check", 12., SUCCESS)))
+                .child(div().mt(px(3.)).child(ui::seal(13.)))
                 .child(div().flex_1().min_w_0().child(*s))
         });
         div()

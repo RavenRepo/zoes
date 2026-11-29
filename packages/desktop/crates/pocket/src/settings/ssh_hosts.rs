@@ -290,7 +290,7 @@ impl Settings {
         let title = checklist_title(list, &name);
         let rows = list.rows().map(|(step, mark)| {
             let lead = match mark {
-                Mark::Done => icon("check", 13., SUCCESS).into_any_element(),
+                Mark::Done => ui::seal(14.).into_any_element(),
                 Mark::Active => spinner(("host-step", i * 8 + step as usize), 13., TEXT_3).into_any_element(),
                 Mark::Failed => icon("x-bold", 11., FAILED).into_any_element(),
                 Mark::Pending | Mark::Skipped => div().size(px(5.)).rounded_full().bg(TEXT_5).into_any_element(),

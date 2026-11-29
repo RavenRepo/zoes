@@ -80,7 +80,7 @@ fn tag_view(t: Tag) -> AnyElement {
     let row = div().flex().flex_none().items_center().gap(px(5.)).text_size(px(12.)).whitespace_nowrap();
     match t {
         Tag::Checking => row.text_color(TEXT_3).child(spinner("handoff-checking", 10., TEXT_3)).child("Checking…"),
-        Tag::Ready => row.text_color(SUCCESS_TEXT).child(icon("check", 12., SUCCESS_TEXT)).child("Ready"),
+        Tag::Ready => row.text_color(SUCCESS_TEXT).child(ui::seal(13.)).child("Ready"),
         Tag::NotReady => row.text_color(WAITING_TEXT).child("Not ready"),
         Tag::SummaryOnly => row.text_color(WAITING_TEXT).child("Summary only"),
     }
@@ -407,7 +407,7 @@ impl HandoffState {
                 } else if todo {
                     div().size(px(12.)).rounded(px(6.)).border(px(1.5)).border_color(TEXT_5).into_any_element()
                 } else {
-                    icon("check", 13., SUCCESS).into_any_element()
+                    ui::seal(14.).into_any_element()
                 };
                 div()
                     .px(px(12.))

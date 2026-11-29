@@ -92,6 +92,10 @@ pub fn dot(size: f32, color: Token) -> Div {
     div().size(px(size)).flex_none().rounded(px(size / 2.)).bg(color)
 }
 
+pub fn seal(size: f32) -> Div {
+    div().relative().size(px(size)).flex_none().child(icon("badge", size, SUCCESS)).child(icon("check-seal", size, WHITE).absolute().top_0().left_0())
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Variant {
     Primary,

@@ -29,7 +29,7 @@ fn step(lead: impl IntoElement, label: impl Into<SharedString>, color: Token) ->
 }
 
 fn done(label: impl Into<SharedString>) -> Div {
-    step(icon("check", 14., SUCCESS), label, TEXT_2)
+    step(ui::seal(15.), label, TEXT_2)
 }
 
 fn hand_back_opacity(t: f32) -> f32 {

@@ -99,7 +99,7 @@ impl TextField {
             }
             if self.just_saved(Instant::now()) {
                 let saved = div().flex().items_center().gap(px(3.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(SUCCESS);
-                d.tags.push(saved.child(super::icon("check", 11., SUCCESS)).child("Saved").into_any_element());
+                d.tags.push(saved.child(ui::seal(12.)).child("Saved").into_any_element());
             }
         });
     }

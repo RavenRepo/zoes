@@ -25,7 +25,7 @@ fn chip_bg(fg: Token) -> Token {
 fn chip_glyph(fg: Token, pr: &Pr) -> AnyElement {
     match fg {
         _ if fg == WAITING_TEXT => spinner("pr-chip-spin", 12., WAITING_TEXT).into_any_element(),
-        _ if fg == SUCCESS_TEXT => icon("check", 13., SUCCESS_TEXT).into_any_element(),
+        _ if fg == SUCCESS_TEXT => ui::seal(14.).into_any_element(),
         _ if fg == FAILED_TEXT => icon("x", 13., FAILED_TEXT).into_any_element(),
         _ if fg == MERGED => icon("merge", 13., MERGED).into_any_element(),
         _ if pr.draft => icon("pull-request-draft", 13., fg).into_any_element(),
@@ -52,24 +52,15 @@ fn label_pill(l: &Label) -> Div {
 }
 
 fn reviewer(face: Div, verdict: Review) -> Div {
-    let (bg, mark) = match verdict {
-        Review::Approved => (SUCCESS, "check"),
-        Review::ChangesRequested => (FAILED, "x"),
-        _ => (TEXT_4, "clock"),
+    let dot = |bg: Token, mark: &str| {
+        div().size(px(11.)).flex().items_center().justify_center().rounded_full().bg(bg).shadow(vec![ui::ring(SIDE, 1.5)]).child(icon(mark, 7., ON_PRIMARY))
     };
-    let badge = div()
-        .absolute()
-        .right(px(-3.))
-        .bottom(px(-3.))
-        .size(px(11.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(bg)
-        .shadow(vec![ui::ring(SIDE, 1.5)])
-        .child(icon(mark, 7., ON_PRIMARY));
-    div().relative().child(face).child(badge)
+    let badge = match verdict {
+        Review::Approved => ui::seal(12.),
+        Review::ChangesRequested => dot(FAILED, "x"),
+        _ => dot(TEXT_4, "clock"),
+    };
+    div().relative().child(face).child(badge.absolute().right(px(-3.)).bottom(px(-3.)))
 }
 
 impl PrSide {

@@ -121,7 +121,7 @@ impl Board {
         let extra = self.extra(t);
         let pr = extra.pr.as_ref().map(|pr| {
             let (name, color) = pr.glyph;
-            pill().child(icon(name, 12., color)).child(format!("#{}", pr.number)).when(pr.green, |d| d.child(icon("check", 11., SUCCESS)))
+            pill().child(icon(name, 12., color)).child(format!("#{}", pr.number)).when(pr.green, |d| d.child(ui::seal(12.)))
         });
         let diff = extra.diff.map(|(added, removed)| pill().font_family(MONO).child(ui::meta_diff(added, removed, 11.)));
         let closed = (slot.col == Col::Closed).then(|| pill().child(closed_label(t.closed_why)));

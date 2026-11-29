@@ -12,7 +12,7 @@ pub(crate) fn added(agent: &str) -> Div {
         .text_size(px(12.5))
         .text_color(TEXT_2)
         .whitespace_nowrap()
-        .child(icon("check", 14., SUCCESS))
+        .child(ui::seal(15.))
         .child(
             div()
                 .flex()

@@ -208,7 +208,7 @@ impl Activity {
             div().child(icon(name, 13., color)).child(div().min_w_0().truncate().child(format!("Pull request #{}", pr.number))).child(summary).child(open);
         let rows = by_urgency(&pr.runs).into_iter().enumerate().map(|(i, check)| {
             let glyph = match check.outcome {
-                Outcome::Passed => icon("check", 13., SUCCESS).into_any_element(),
+                Outcome::Passed => ui::seal(14.).into_any_element(),
                 Outcome::Failed => icon("x", 13., FAILED).into_any_element(),
                 Outcome::Pending => spinner(("activity-check", i), 12., WAITING).into_any_element(),
                 Outcome::Skipped => icon("run-skipped", 13., TEXT_4).into_any_element(),

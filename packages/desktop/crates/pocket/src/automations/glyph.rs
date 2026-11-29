@@ -43,7 +43,7 @@ pub fn glyph(status: RunStatus, size: f32, id: impl Into<ElementId>) -> AnyEleme
                 .into_any_element()
         }
         RunStatus::Running | RunStatus::Pending => gradient_spinner(id, size).into_any_element(),
-        RunStatus::Succeeded => icon("check", size, color).into_any_element(),
+        RunStatus::Succeeded => ui::seal(size).into_any_element(),
         RunStatus::Failed => icon("x-bold", size, color).into_any_element(),
         RunStatus::Skipped | RunStatus::Unknown => icon("run-skipped", size, color).into_any_element(),
         RunStatus::Cancelled => icon("run-cancelled", size, color).into_any_element(),

@@ -25,7 +25,7 @@ fn empty(text: &'static str) -> Div {
         .gap(px(10.))
         .text_size(px(13.))
         .text_color(TEXT_3)
-        .child(div().size(px(36.)).rounded(px(18.)).flex().items_center().justify_center().bg(SUCCESS_BG).child(icon("check", 18., SUCCESS_TEXT)))
+        .child(div().size(px(44.)).rounded(px(22.)).flex().items_center().justify_center().bg(SUCCESS_BG).child(ui::seal(32.)))
         .child(text)
 }
 
@@ -138,7 +138,7 @@ impl Inbox {
             .rounded(px(9.))
             .cursor_pointer()
             .hover(|s| s.bg(FILL_1))
-            .child(div().w(px(16.)).flex().justify_center().child(icon("check", 13., SUCCESS)))
+            .child(div().w(px(16.)).flex().justify_center().child(ui::seal(14.)))
             .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(TEXT).child(c.title.clone()))
             .child(
                 div()

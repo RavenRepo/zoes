@@ -76,20 +76,11 @@ fn gist(body: &str) -> Div {
 
 fn verdict(r: Review) -> Div {
     let (glyph, text, color) = match r {
-        Review::Approved => ("check", "Approved", SUCCESS_TEXT),
-        Review::ChangesRequested => ("x", "Changes requested", FAILED_TEXT),
-        _ => ("comment", "Commented", TEXT_3),
+        Review::Approved => (ui::seal(13.).into_any_element(), "Approved", SUCCESS_TEXT),
+        Review::ChangesRequested => (icon("x", 12., FAILED_TEXT).into_any_element(), "Changes requested", FAILED_TEXT),
+        _ => (icon("comment", 12., TEXT_3).into_any_element(), "Commented", TEXT_3),
     };
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(4.))
-        .text_size(px(11.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(color)
-        .child(icon(glyph, 12., color))
-        .child(text)
+    div().flex().flex_none().items_center().gap(px(4.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(color).child(glyph).child(text)
 }
 
 fn fold_head(id: &'static str, title: &'static str, open: bool) -> Stateful<Div> {
@@ -151,7 +142,7 @@ impl PrSide {
                 .gap(px(8.))
                 .text_size(px(12.5))
                 .text_color(TEXT_3)
-                .child(icon("check", 13., SUCCESS))
+                .child(ui::seal(14.))
                 .child("All conversations resolved")
         });
         let talk = div().flex().items_center().gap(px(8.)).child(fold_head("pr-talk", "Conversation", true)).child(self.thread_filter(

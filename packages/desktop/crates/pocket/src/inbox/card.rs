@@ -92,7 +92,7 @@ fn settled(line: &str) -> Div {
         .text_size(px(12.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(SUCCESS_TEXT)
-        .child(icon("check", 14., SUCCESS_TEXT))
+        .child(ui::seal(15.))
         .child(div().min_w_0().child(line.to_string()))
 }
 

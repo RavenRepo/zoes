@@ -12,12 +12,12 @@ impl HostFinder {
         let ask = self.finder_ask();
         let path = f.filter(|f| online && !f.dir.is_empty()).map(|f| f.pretty(&f.dir)).unwrap_or_default();
         let hint = match (f, ask.as_ref().and_then(|a| a.hint.as_ref())) {
-            (Some(_), Some(Hint::Taken)) => Some(("warning", "Already a project".to_string(), WAITING_TEXT)),
-            (Some(_), Some(Hint::Repo)) => Some(("check", "Git repository".to_string(), SUCCESS)),
-            (Some(_), Some(Hint::Plain)) => Some(("folder", "Folder, without git".to_string(), TEXT_3)),
+            (Some(_), Some(Hint::Taken)) => Some((icon("warning", 12., WAITING_TEXT).into_any_element(), "Already a project".to_string(), WAITING_TEXT)),
+            (Some(_), Some(Hint::Repo)) => Some((ui::seal(13.).into_any_element(), "Git repository".to_string(), SUCCESS)),
+            (Some(_), Some(Hint::Plain)) => Some((icon("folder", 12., TEXT_3).into_any_element(), "Folder, without git".to_string(), TEXT_3)),
             (Some(f), Some(Hint::Clones(name))) => {
                 let into = if name.is_empty() { f.dir.clone() } else { child(&f.dir, name) };
-                Some(("folder", format!("Clones into {}", f.pretty(&into)), TEXT_3))
+                Some((icon("folder", 12., TEXT_3).into_any_element(), format!("Clones into {}", f.pretty(&into)), TEXT_3))
             }
             _ => None,
         };
@@ -38,11 +38,11 @@ impl HostFinder {
             .gap(px(8.))
             .border_t(px(0.5))
             .border_color(SEPARATOR)
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().truncate().font_family(MONO).text_size(px(12.5)).child(path)).children(
-                hint.map(|(glyph, text, tint)| {
-                    div().flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(tint).child(icon(glyph, 12., tint)).child(text)
-                }),
-            ))
+            .child(
+                div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().truncate().font_family(MONO).text_size(px(12.5)).child(path)).children(
+                    hint.map(|(glyph, text, tint)| div().flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(tint).child(glyph).child(text)),
+                ),
+            )
             .child(cancel)
             .child(choose)
     }

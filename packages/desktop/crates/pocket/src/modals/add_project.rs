@@ -214,7 +214,7 @@ fn fact_chip(Fact { glyph, label, tone }: Fact) -> Div {
         .text_size(px(11.5))
         .text_color(color)
         .when(tone == Tone::Dirty, |d| d.child(ui::dot(6., WAITING_DOT)))
-        .children(glyph.map(|g| icon(g, 11., color)))
+        .children(glyph.map(|g| if tone == Tone::Good { ui::seal(12.).into_any_element() } else { icon(g, 11., color).into_any_element() }))
         .child(label)
 }
 
@@ -523,7 +523,7 @@ impl RepoForm {
                 .rounded(px(5.))
                 .cursor_pointer()
                 .hover(|d| d.bg(FILL_3))
-                .child(if copied { icon("check", 12., SUCCESS_TEXT) } else { icon("copy", 12., TEXT_4) })
+                .child(if copied { ui::seal(12.).into_any_element() } else { icon("copy", 12., TEXT_4).into_any_element() })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.copy_path(path.clone(), cx)))
         });
         let name_field =

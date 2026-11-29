@@ -359,7 +359,7 @@ impl Settings {
         let bad = field.draft.error.is_some();
         let tick = field.just_saved(std::time::Instant::now()).then(|| {
             let saved = div().flex().items_center().gap(px(3.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(SUCCESS);
-            saved.child(icon("check", 11., SUCCESS)).child("Saved")
+            saved.child(ui::seal(12.)).child("Saved")
         });
         let title = div().flex().items_center().gap(px(7.)).child(setting.label).children(tick);
         let field =

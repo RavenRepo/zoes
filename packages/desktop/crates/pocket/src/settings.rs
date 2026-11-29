@@ -1101,7 +1101,7 @@ impl Settings {
         let field = self.fields.get(setting.id);
         if field.is_some_and(|f| f.just_saved(std::time::Instant::now())) {
             let saved = div().flex().items_center().gap(px(3.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(SUCCESS);
-            decor.tags.push(saved.child(icon("check", 11., SUCCESS)).child("Saved").into_any_element());
+            decor.tags.push(saved.child(ui::seal(12.)).child("Saved").into_any_element());
         }
         let invalid = field.and_then(|f| f.draft.error.clone());
         let off = setting.off_in(&self.store);

@@ -424,7 +424,7 @@ impl Render for Creates {
             .enumerate()
             .map(|(i, (step, mark, spent, note))| {
                 let lead = match mark {
-                    Mark::Done => icon("check", 14., SUCCESS).into_any_element(),
+                    Mark::Done => ui::seal(15.).into_any_element(),
                     Mark::Active => spinner(("create-step", step as usize), 14., TEXT_3).into_any_element(),
                     Mark::Failed => icon("x-bold", 12., FAILED).into_any_element(),
                     Mark::Pending => div().size(px(6.)).rounded_full().bg(TEXT_5).into_any_element(),

@@ -180,7 +180,7 @@ pub(crate) fn notice(notice: &Notice, cx: &mut Context<Toasts>) -> Option<Statef
         .whitespace_nowrap();
     Some(match notice {
         Notice::Copied(text) => {
-            toast.child(icon("check", 14., SUCCESS)).child("Copied").child(div().font_family(MONO).text_size(px(11.5)).text_color(TEXT).child(short(text)))
+            toast.child(ui::seal(15.)).child("Copied").child(div().font_family(MONO).text_size(px(11.5)).text_color(TEXT).child(short(text)))
         }
         Notice::Mentioned { provider, title } => toast.child(provider_icon(provider, 13., TEXT_2)).child(
             div()

@@ -59,7 +59,7 @@ impl Board {
             .rounded(px(10.))
             .text_size(px(12.5))
             .text_color(TEXT)
-            .child(icon("check", 13., SUCCESS))
+            .child(ui::seal(14.))
             .child(div().flex_1().min_w_0().line_height(px(17.)).line_clamp(2).child(toast.message.clone()))
             .children(undo);
         let above_notice = self.hidden > 0;

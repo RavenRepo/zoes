@@ -42,7 +42,7 @@ pub(super) fn card(p: &Peek, open: Open, url: String, view: WeakEntity<View>) ->
         let lead = match outcome {
             Outcome::Failed => icon("x", 13., FAILED).into_any_element(),
             Outcome::Pending => spinner("pr-peek-checks", 12., WAITING).into_any_element(),
-            Outcome::Passed => icon("check", 13., SUCCESS).into_any_element(),
+            Outcome::Passed => ui::seal(14.).into_any_element(),
             Outcome::Skipped => ui::dot(6., TEXT_4).into_any_element(),
         };
         line(lead, text)

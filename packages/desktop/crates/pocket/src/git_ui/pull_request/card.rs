@@ -82,7 +82,7 @@ fn initial(login: &str) -> String {
 
 pub(crate) fn review_icon(r: Review) -> AnyElement {
     match r {
-        Review::Approved => icon("check", 13., SUCCESS).into_any_element(),
+        Review::Approved => ui::seal(14.).into_any_element(),
         Review::ChangesRequested => icon("warning", 13., FAILED).into_any_element(),
         Review::Required => icon("clock", 13., TEXT_3).into_any_element(),
         Review::None => glyph_slot(ui::dot(6., TEXT_4)).into_any_element(),
@@ -221,7 +221,7 @@ impl PrSide {
             }
             Outcome::Pending => list_row(i).child(glyph_slot(spinner(("pr-run", i), 11., WAITING))).child(name(TEXT_2)).child(meta("in progress")),
             Outcome::Skipped => list_row(i).text_color(TEXT_4).child(glyph_slot(icon("chevron-right", 12., TEXT_4))).child(name(TEXT_4)).child(meta("skipped")),
-            Outcome::Passed => list_row(i).child(glyph_slot(icon("check", 13., SUCCESS))).child(name(TEXT_2)),
+            Outcome::Passed => list_row(i).child(glyph_slot(ui::seal(14.))).child(name(TEXT_2)),
         }
     }
 
@@ -230,7 +230,7 @@ impl PrSide {
         let gate = pr.gate();
         let (lead, color, text) = match gate {
             _ if resolving => (spinner("pr-resolving", 12., WAITING).into_any_element(), TEXT_2, resolving_text(agent)),
-            Gate::Ready => (icon("check", 13., SUCCESS).into_any_element(), TEXT_2, gate_text(gate, &pr.base)),
+            Gate::Ready => (ui::seal(14.).into_any_element(), TEXT_2, gate_text(gate, &pr.base)),
             Gate::Conflicts => (icon("warning", 13., FAILED).into_any_element(), FAILED_TEXT, gate_text(gate, &pr.base)),
             Gate::Checking => (spinner("pr-checking", 12., TEXT_3).into_any_element(), TEXT_3, gate_text(gate, &pr.base)),
             _ => (ui::dot(6., TEXT_4).into_any_element(), TEXT_3, gate_text(gate, &pr.base)),

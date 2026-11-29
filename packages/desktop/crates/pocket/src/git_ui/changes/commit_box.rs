@@ -194,7 +194,7 @@ impl Changes {
             }
             _ => {
                 let upstream = format!("{}/{}", self.inputs.git.remote, repo.branch);
-                let line = line.child(icon("check", 13., SUCCESS)).child(div().min_w_0().truncate().child(format!("Up to date with {upstream}")));
+                let line = line.child(ui::seal(14.)).child(div().min_w_0().truncate().child(format!("Up to date with {upstream}")));
                 let menu = div().id("ship-menu").child(
                     ui::menu_row("ship-create", "pull-request", "Create pull request", None)
                         .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ChangesEvent::CreatePr))),
