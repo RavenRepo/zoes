@@ -7,6 +7,7 @@ mod push;
 mod reports;
 
 pub(crate) use delivery::{Arrivals, delivered};
+pub(crate) use panel::{Material, material};
 pub(crate) use reports::{Group, Report, drawn, group, reading, spans, standing};
 
 use crate::desktop::Desktop;

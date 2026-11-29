@@ -3,6 +3,7 @@
 
 use super::theme_card::{CardEvent, ThemeCard};
 use super::{SLIDE_MS, Space};
+use crate::delegated::{Material, material};
 use crate::desktop::Desktop;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -119,6 +120,20 @@ pub(crate) fn wash_fade() -> Animation {
 /// The page's own colour under the card, and under fields on the wash: dark pages are glass, so the solid window colour stands in.
 pub(crate) fn card_fill() -> Hsla {
     if is_dark() { WINDOW_SOLID.into() } else { PAGE.into() }
+}
+
+/// How much of the page's colour a field on the wash keeps over its blur.
+const FIELD_TINT: f32 = 0.45;
+
+/// A field on the wash as glass: the page's colour thinned over a blur, lit along its top edge.
+pub(crate) fn field_glass<E: Styled>(e: E, reduce_transparency: bool) -> E {
+    match material(reduce_transparency, cfg!(target_os = "macos")) {
+        Material::Glass => e
+            .bg(card_fill().opacity(FIELD_TINT))
+            .backdrop_blur(px(POPOVER_BLUR))
+            .shadow(vec![ui::ring(HAIRLINE, 0.5), BoxShadow { inset: true, ..ui::shadow(HIGHLIGHT, 0.5, 0.) }]),
+        Material::Solid => e.bg(card_fill()),
+    }
 }
 
 /// The page, and the column and workspace panel either side of it, lifted onto the wash as one card. It sits in from

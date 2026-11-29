@@ -146,13 +146,13 @@ fn still(reduce_motion: bool, capturing: bool) -> bool {
 }
 
 #[derive(Debug, PartialEq)]
-enum Material {
+pub(crate) enum Material {
     Glass,
     Solid,
 }
 
 /// A blur only the Metal renderer draws, and not for a user who asked for less transparency.
-fn material(reduce_transparency: bool, macos: bool) -> Material {
+pub(crate) fn material(reduce_transparency: bool, macos: bool) -> Material {
     if reduce_transparency || !macos { Material::Solid } else { Material::Glass }
 }
 

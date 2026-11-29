@@ -792,6 +792,7 @@ impl Render for Sidebar {
             tipped(slot("aside-collapse", false, 28.).child(icon("sidebar-collapse", 17., TEXT_2)), "Hide sidebar")
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::Collapse)))
         });
+        let reduce_transparency = cx.try_global::<crate::desktop::ReduceTransparency>().is_some_and(|r| r.0);
         let search = f.tools.as_ref().map(|t| {
             ui::trigger_field("aside-search", "search", "Search all machines", &t.search_keys)
                 .mt(px(8.))
@@ -799,7 +800,7 @@ impl Render for Sidebar {
                 .mb(px(2.))
                 .h(px(32.))
                 .rounded(px(10.))
-                .when(f.washed, |d| d.bg(crate::spaces::wash::card_fill()))
+                .when(f.washed, |d| crate::spaces::wash::field_glass(d, reduce_transparency))
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::Palette)))
         });
         let tools = f.tools.as_ref().map(|t| {

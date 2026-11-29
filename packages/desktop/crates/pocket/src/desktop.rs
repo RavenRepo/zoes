@@ -945,7 +945,7 @@ impl Render for Desktop {
     }
 }
 
-/// Whether macOS is set to reduce transparency, which floating glass answers with a solid fill.
+/// Whether macOS is set to reduce transparency, which glass answers with a solid fill.
 pub(crate) struct ReduceTransparency(pub(crate) bool);
 
 impl Global for ReduceTransparency {}
