@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.71
+
+- fix(desktop): let Stop free a chat whose prompt never echoed (#473): (77edcee4)
+- feat(desktop): hide the workspace panel beside a No project draft (#474): (d1153e75)
+- feat(desktop): Automations as one overview page, with starters when empty (#469): (5df172ec)
+- feat(desktop): draw project and group icons from the pixel pack (#472): (4e309707)
+- perf(desktop): shape each font size with one cached CTFont (#471): (3ebf65e8)
+- feat(desktop): draw green checks as a seal badge (ui::seal) (#467): (fff65ee6)
+- feat(desktop): show a folded project's agents at its row's end (#470): (5e3e748f)
+- fix(pocketd): keep a handed-off chat's history on its first prompt (#468): (ebe9cbf4)
+- feat(desktop): make the sidebar search field glass on a space's wash (#466): (fa0861fa)
+- feat(desktop): global rail, and a Dia-style sidebar collapse with a drawer (#462): (2e6031ce)
+- perf(desktop): paint the prompt page's dot field in one layer (#465): (6de8fca1)
+- feat: opt-in crash reports and usage statistics (#464): (0308a7f2)
+- fix(store): give each process its own desktop.json temp file (#463): (11568f5a)
+- feat(desktop): move a chat to a host from a chip under its composer (#460): (68f1a9ac)
+- fix(pocketd): keep the access a session was switched to across an upgrade (#459): (fee84a24)
+
 ## 0.1.70
 
 - fix(pocketd): give a pocketd with no console a windowless one on Windows (#458): (9535e5e7)
