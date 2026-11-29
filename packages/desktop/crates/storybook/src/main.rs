@@ -130,15 +130,12 @@ impl Render for Storybook {
             .child(story("Tags, keys", "Hairline tags", div().flex().gap(px(12.)).child(ui::tag("2 sub-agents")).child(ui::kbd("⌘ K")).child(ui::kbd("↑ ↓"))))
             .child(story(
                 "Project mark",
-                "Filled dark when selected, dot for needs you / done / working",
+                "Filled dark when selected",
                 div()
                     .flex()
                     .gap(px(12.))
-                    .child(ui::repo_mark(&ui::Mark::Letters(ui::mark_letter("app")), false, None))
-                    .child(ui::repo_mark(&ui::Mark::Letters(ui::mark_letter("android")), true, None))
-                    .child(ui::repo_mark(&ui::Mark::Letters(ui::mark_letter("ios")), false, Some(State::NeedsYou)))
-                    .child(ui::repo_mark(&ui::Mark::Letters(ui::mark_letter("web")), false, Some(State::Done(0, 0))))
-                    .child(ui::repo_mark(&ui::Mark::Letters(ui::mark_letter("hk")), false, Some(State::Working))),
+                    .child(ui::repo_mark(&ui::Mark::Letters(ui::mark_letter("app")), false))
+                    .child(ui::repo_mark(&ui::Mark::Letters(ui::mark_letter("android")), true)),
             ))
             .child(story(
                 "Project row",
@@ -150,17 +147,16 @@ impl Render for Storybook {
                         "app-android",
                         &ui::Mark::Letters(ui::mark_letter("app-android")),
                         true,
-                        None,
                     ))
-                    .child(ui::repo_row(
-                        "repo-ios",
-                        Some(ui::chevron("chev-ios", false)),
-                        "app-ios",
-                        &ui::Mark::Letters(ui::mark_letter("app-ios")),
+                    .child(
+                        ui::repo_row("repo-ios", Some(ui::chevron("chev-ios", false)), "app-ios", &ui::Mark::Letters(ui::mark_letter("app-ios")), false)
+                            .child(ui::row_trail(ui::tally("tally-ios", State::NeedsYou, 1), vec![], false)),
+                    )
+                    .child(ui::repo_row("repo-scratch", None, "scratch", &ui::Mark::Letters(ui::mark_letter("scratch")), false).child(ui::row_trail(
+                        ui::tally("tally-scratch", State::Working, 2),
+                        vec![],
                         false,
-                        Some(State::NeedsYou),
-                    ))
-                    .child(ui::repo_row("repo-scratch", None, "scratch", &ui::Mark::Letters(ui::mark_letter("scratch")), false, Some(State::Working))),
+                    ))),
             ))
             .child(story(
                 "Session row",
@@ -260,9 +256,8 @@ impl Render for Storybook {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(ui::repo_tile(&ui::Mark::Letters("AN".into()), 38., true, None))
-                    .child(ui::repo_tile(&ui::Mark::Letters("iO".into()), 38., false, Some(State::NeedsYou)))
-                    .child(ui::repo_tile(&ui::Mark::Letters("HK".into()), 38., false, Some(State::Working)))
+                    .child(ui::repo_tile(&ui::Mark::Letters("AN".into()), 38., true))
+                    .child(ui::repo_tile(&ui::Mark::Letters("iO".into()), 38., false))
                     .child(ui::add_tile("rail-add", 38.))
                     .child(ui::count_badge(2))
                     .child(ui::avatar("MN", 32.)),

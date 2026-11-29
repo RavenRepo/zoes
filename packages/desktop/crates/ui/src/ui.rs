@@ -451,37 +451,12 @@ impl Mark {
     }
 }
 
-pub fn repo_mark(mark: &Mark, selected: bool, state: Option<State>) -> Div {
-    repo_tile(mark, 22., selected, state)
+pub fn repo_mark(mark: &Mark, selected: bool) -> Div {
+    repo_tile(mark, 22., selected)
 }
 
-/// The color that marks a state asking for a look: Needs you, Failed or Done.
-pub fn alert_color(state: State) -> Option<Token> {
-    tone(state).filter(|t| t.glyph != Glyph::Spinner).map(|t| t.mark)
-}
-
-/// Marks a tile's corner: a dot top-right when the state asks for a look, a spinner bottom-right while it works.
-fn corner_badges(state: Option<State>) -> Vec<Div> {
-    let badge = |d: Div, color: Token| d.absolute().right(px(-2.)).size(px(9.)).rounded(px(5.)).bg(color).shadow(vec![ring(CUTOUT, 2.)]);
-    let alert = state.and_then(alert_color).map(|c| badge(div().top(px(-2.)), c));
-    let working = (state == Some(State::Working)).then(|| {
-        div()
-            .absolute()
-            .right(px(-3.))
-            .bottom(px(-3.))
-            .size(px(12.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .bg(CUTOUT)
-            .child(gradient_spinner("tile-spinner", 10.))
-    });
-    alert.into_iter().chain(working).collect()
-}
-
-/// A repository's mark on a square tile, badged by its state.
-pub fn repo_tile(mark: &Mark, size: f32, selected: bool, state: Option<State>) -> Div {
+/// A repository's mark on a square tile.
+pub fn repo_tile(mark: &Mark, size: f32, selected: bool) -> Div {
     let scale = mark.scale(if mark.letter_count() > 1 { 0.34 } else { 0.5 });
     let radius = (size * 0.27).round();
     div()
@@ -497,7 +472,6 @@ pub fn repo_tile(mark: &Mark, size: f32, selected: bool, state: Option<State>) -
         .when(selected, |d| d.bg(TEXT).text_color(ON_TEXT))
         .when(!selected, |d| d.bg(SURFACE).text_color(TEXT_2).shadow(vec![BoxShadow { inset: true, ..ring(SEPARATOR_STRONG, 0.5) }]))
         .child(mark.fill(radius))
-        .children(corner_badges(state))
 }
 
 const ROW_GROUP: &str = "sidebar-row";
@@ -522,9 +496,9 @@ fn sidebar_row(id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
 
 const ROW_MARK_SIZE: f32 = 20.;
 
-/// A `chevron` takes the mark's place while the row is hovered. A `state` badges the mark.
-pub fn repo_row(id: impl Into<ElementId>, chevron: Option<Stateful<Div>>, name: &str, mark: &Mark, selected: bool, state: Option<State>) -> Stateful<Div> {
-    let mark = repo_tile(mark, ROW_MARK_SIZE, false, state);
+/// A `chevron` takes the mark's place while the row is hovered.
+pub fn repo_row(id: impl Into<ElementId>, chevron: Option<Stateful<Div>>, name: &str, mark: &Mark, selected: bool) -> Stateful<Div> {
+    let mark = repo_tile(mark, ROW_MARK_SIZE, false);
     let lead = match chevron {
         Some(c) => div()
             .relative()
@@ -547,6 +521,13 @@ pub fn chevron(id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
 /// A row's status mark: its status's glyph.
 pub fn indicator(id: impl Into<ElementId>, state: Option<State>) -> Option<AnyElement> {
     tone(state?).map(|t| glyph(id, t))
+}
+
+/// A folded row's status glyph, preceded by how many share that status when more than one.
+pub fn tally(id: impl Into<ElementId>, state: State, count: usize) -> Option<AnyElement> {
+    let glyph = indicator(id, Some(state))?;
+    let count = (count > 1).then(|| div().text_size(px(11.)).text_color(TEXT_3).child(count.to_string()));
+    Some(div().flex().items_center().gap(px(5.)).children(count).child(glyph).into_any_element())
 }
 
 pub fn busy(id: impl Into<ElementId>, label: &'static str) -> Div {

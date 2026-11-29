@@ -113,7 +113,7 @@ impl Inbox {
             .min_w_0()
             .text_size(px(12.))
             .text_color(TEXT_2)
-            .child(ui::repo_tile(&c.mark, 20., false, None))
+            .child(ui::repo_tile(&c.mark, 20., false))
             .child(div().truncate().text_size(px(13.)).text_color(TEXT).child(c.project.clone()))
             .child(div().text_color(TEXT_6).child("·"))
             .child(

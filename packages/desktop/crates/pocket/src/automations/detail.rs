@@ -178,7 +178,7 @@ impl Automations {
         let created = created_by_line(&auto.created_by, self.side.titles.get(&auto.created_by).map(String::as_str));
         let runs: Vec<Run> = a.runs_of(&auto.id).cloned().collect();
 
-        let title = div().flex().items_center().gap(px(14.)).child(ui::repo_tile(&self.repo_mark(&auto.folder), 40., false, None)).child(
+        let title = div().flex().items_center().gap(px(14.)).child(ui::repo_tile(&self.repo_mark(&auto.folder), 40., false)).child(
             div()
                 .flex_1()
                 .min_w_0()

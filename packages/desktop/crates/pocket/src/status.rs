@@ -164,21 +164,11 @@ pub fn sort(cards: &mut [Card], by: SessionSort) {
     }
 }
 
-pub fn section(status: Status, today: bool) -> usize {
-    match status {
-        Status::NeedsYou => 0,
-        Status::Failed | Status::Done => 1,
-        Status::Working => 2,
-        Status::Idle if today => 3,
-        Status::Idle => 4,
-    }
-}
-
-/// A group's most urgent status and how many of its cards share that section, so Failed counts as Done.
-pub fn roll_up(statuses: impl IntoIterator<Item = Status>) -> Option<(Status, usize)> {
+/// A group's most urgent status and how many of its cards have exactly that status.
+pub fn leading(statuses: impl IntoIterator<Item = Status>) -> Option<(Status, usize)> {
     let all: Vec<Status> = statuses.into_iter().collect();
     let top = all.iter().copied().min().filter(|s| *s != Status::Idle)?;
-    Some((top, all.iter().filter(|s| section(**s, true) == section(top, true)).count()))
+    Some((top, all.iter().filter(|s| **s == top).count()))
 }
 
 /// How a pocketd restart brought the agent back, until its next turn. A plain resume is the expected case, so it says nothing.
@@ -363,22 +353,13 @@ mod tests {
     }
 
     #[test]
-    fn sections_put_failed_with_done_and_split_idle_by_day() {
-        let got: Vec<_> =
-            [(Status::NeedsYou, false), (Status::Failed, false), (Status::Done, true), (Status::Working, true), (Status::Idle, true), (Status::Idle, false)]
-                .iter()
-                .map(|(s, t)| section(*s, *t))
-                .collect();
-        assert_eq!(got, vec![0, 1, 1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn rolls_up_the_most_urgent_status_counting_failed_as_done() {
+    fn leads_with_the_most_urgent_status_counting_only_its_own() {
         use Status::*;
-        assert_eq!(roll_up([Working, Done, Failed, Idle]), Some((Failed, 2)));
-        assert_eq!(roll_up([Working, NeedsYou, Done, NeedsYou]), Some((NeedsYou, 2)));
-        assert_eq!(roll_up([Idle, Working]), Some((Working, 1)));
-        assert_eq!(roll_up([Idle]), None);
+        assert_eq!(leading([Working, Done, Failed, Idle]), Some((Failed, 1)));
+        assert_eq!(leading([Working, NeedsYou, Done, NeedsYou]), Some((NeedsYou, 2)));
+        assert_eq!(leading([Working, Idle, Working]), Some((Working, 2)));
+        assert_eq!(leading([Idle]), None);
+        assert_eq!(leading([]), None);
     }
 
     #[test]

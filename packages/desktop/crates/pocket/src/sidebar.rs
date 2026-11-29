@@ -52,7 +52,12 @@ use store::sections::Sort;
 use theme::*;
 
 fn rolled_state(cards: &[Card]) -> Option<ui::State> {
-    status::roll_up(cards.iter().map(|c| c.status)).map(|(s, _)| state(s, 0, 0))
+    rolled(cards).map(|(s, _)| s)
+}
+
+/// `cards`' most urgent state and how many of them are in it.
+fn rolled(cards: &[Card]) -> Option<(ui::State, usize)> {
+    status::leading(cards.iter().map(|c| c.status)).map(|(s, n)| (state(s, 0, 0), n))
 }
 
 /// The cards in `tree`: those opened in it as a Local, else those whose folder it holds, as `tree_of` places folders.

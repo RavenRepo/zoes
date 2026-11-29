@@ -88,7 +88,7 @@ pub(super) fn ask_lines(p: &Permission, size: f32) -> Div {
 impl Activity {
     /// The project's lettered tile, as the sidebar shows it.
     pub(super) fn activity_badge(&self, mark: &ui::Mark) -> Div {
-        ui::repo_tile(mark, 16., false, None).bg(rgb(0x555555)).text_color(WHITE).shadow(Vec::new())
+        ui::repo_tile(mark, 16., false).bg(rgb(0x555555)).text_color(WHITE).shadow(Vec::new())
     }
 
     /// The agent's logo and id.

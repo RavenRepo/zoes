@@ -72,7 +72,7 @@ pub(crate) fn menu_input(glyph: &str, input: &Entity<InputState>) -> Div {
 }
 
 fn tile(p: &Project, size: f32) -> Div {
-    ui::repo_tile(&p.mark, size, false, None)
+    ui::repo_tile(&p.mark, size, false)
 }
 
 impl NewForm {

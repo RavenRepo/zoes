@@ -32,7 +32,8 @@ pub(crate) struct ProjectFrame {
     pub(crate) open: bool,
     pub(crate) setting_up: bool,
     pub(crate) selected: bool,
-    pub(crate) state: Option<ui::State>,
+    /// While folded, its trees' most urgent state and how many are in it.
+    pub(crate) rolled: Option<(ui::State, usize)>,
     pub(crate) offline: bool,
     pub(crate) lit: bool,
     pub(crate) flashed: bool,
@@ -383,9 +384,10 @@ impl Sidebar {
         }
         buttons.push(menu_button(path, menu.clone(), rf.menu.as_ref(), Self::send, cx));
         let setup = p.setting_up.then(|| ui::busy(id(format!("aside-setup:{path}")), "Setting up…").into_any_element());
-        let trail = ui::row_trail(setup, buttons, rf.menu.as_ref().is_some_and(|m| m.menu == menu) || self.hover.on_project(path));
+        let mark = setup.or_else(|| p.rolled.and_then(|(s, n)| ui::tally(id(format!("aside-roll:{path}")), s, n)));
+        let trail = ui::row_trail(mark, buttons, rf.menu.as_ref().is_some_and(|m| m.menu == menu) || self.hover.on_project(path));
         let (target, pointed, git) = (path.to_string(), path.to_string(), p.git);
-        let row = ui::repo_row(("aside-repo", i), chevron, &p.name, &p.mark, p.selected, p.state)
+        let row = ui::repo_row(("aside-repo", i), chevron, &p.name, &p.mark, p.selected)
             .child(trail)
             .when(p.offline && !rf.locked, |row| row.opacity(0.5))
             .when(p.lit, |row| row.bg(FILL_3))

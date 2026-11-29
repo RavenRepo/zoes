@@ -267,7 +267,7 @@ impl Board {
 
     pub(super) fn repo_tile_for(&self, folder: &str, size: f32) -> Div {
         let mark = self.side.projects.get(folder).map_or_else(|| ui::Mark::Letters(String::new()), |p| p.mark.clone());
-        ui::repo_tile(&mark, size, false, None)
+        ui::repo_tile(&mark, size, false)
     }
 
     /// `row` for picking `provider`; one pocketd didn't find is dimmed and says how to install it.

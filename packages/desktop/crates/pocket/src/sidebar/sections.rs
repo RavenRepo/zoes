@@ -5,7 +5,7 @@ use crate::sidebar::filter::FIELD_H;
 use crate::sidebar::fold::Fold;
 use crate::sidebar::header::{HeaderFrame, ProjectsHeader};
 use crate::sidebar::rename::rename_field;
-use crate::sidebar::{ProjectRow, Sidebar, rolled_state, tree_label, tree_place};
+use crate::sidebar::{ProjectRow, Sidebar, rolled, tree_label, tree_place};
 use crate::spaces::{Space, space_of};
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
@@ -279,7 +279,7 @@ impl Desktop {
         let fold = ProjectRow::new(trees.as_deref(), only.is_none() && self.store.collapsed.contains(p), &setups);
         let selected = fold.selected(current.as_deref());
         let ProjectRow { git, open, setting_up } = fold;
-        let state = if open { None } else { self.calm(p, rolled_state(&self.cards(p, cx)).filter(|_| !setting_up)) };
+        let lead = if open { None } else { rolled(&self.cards(p, cx)).filter(|(s, _)| !setting_up && self.calm(p, Some(*s)).is_some()) };
         let name = self.repo_name(p);
         let offline = hosts::split(p).0.is_some_and(|h| !self.fleet.hosts.links.online(h));
         let rows = if self.sidebar.read(cx).closing.drawn(&Fold::Project(p.to_string()), open) {
@@ -300,7 +300,7 @@ impl Desktop {
             open,
             setting_up,
             selected,
-            state,
+            rolled: lead,
             offline,
             lit: self.sidebar.read(cx).lit(cx, p, None),
             flashed: self.spaces.flashed(p, Instant::now()),
