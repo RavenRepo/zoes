@@ -651,9 +651,13 @@ impl Desktop {
         self.store.agents.label(provider).unwrap_or_else(|| theme::provider_name(provider).into())
     }
 
-    /// The workspace panel shows beside the page.
+    /// The workspace panel shows beside the page; not beside a new session on No project, where it would show the last project's tree.
     pub(crate) fn workspace_shown(&self, cx: &App) -> bool {
-        self.screen == Screen::Sessions && self.locked_space().is_none() && self.place(cx).is_none_or(|tree| self.shows_session(&tree))
+        let form = self.new_form.read(cx);
+        self.screen == Screen::Sessions
+            && self.locked_space().is_none()
+            && !(form.shown() && form.no_project())
+            && self.place(cx).is_none_or(|tree| self.shows_session(&tree))
     }
 
     fn main_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
