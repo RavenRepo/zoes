@@ -1,7 +1,7 @@
 use super::Automations;
 use super::logic::{columns, when_label};
-use super::parts::{card, grid, heading, small};
-use super::starters::{Category, STARTERS, in_category, unused};
+use super::parts::{card, grid, small};
+use super::starters::{Category, STARTERS, in_category};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use theme::*;
@@ -9,8 +9,6 @@ use ui::Variant;
 
 /// The least a starter card narrows to before the grid drops a column.
 const STARTER_MIN: f32 = 260.;
-/// How many unused starters the shelf under the cards lists until "Show all".
-const SHELF: usize = 4;
 
 fn tint(c: Category) -> Token {
     match c {
@@ -129,28 +127,6 @@ impl Automations {
             .child(top)
             .child(div().line_clamp(2).text_size(px(12.5)).line_height(px(18.)).text_color(TEXT_2).child(s.blurb))
             .child(foot)
-    }
-
-    /// Under the cards, the starters no automation is named after yet.
-    pub(super) fn shelf(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let left = unused(&self.data.items);
-        if left.is_empty() {
-            return None;
-        }
-        let more = (left.len() > SHELF).then(|| {
-            ui::link("starters-all", if self.all_starters { "Show fewer" } else { "Show all" })
-                .ml_auto()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::NORMAL)
-                .text_color(ACCENT_LINK)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.all_starters = !this.all_starters;
-                    cx.notify();
-                }))
-        });
-        let shown = if self.all_starters { left.len() } else { SHELF };
-        let cards = left.iter().take(shown).map(|&i| self.starter_card(i, cx)).collect::<Vec<_>>();
-        Some(div().child(heading("Starters", left.len()).children(more)).child(grid(columns(width, STARTER_MIN)).children(cards)))
     }
 
     /// Opens the editor on a new automation filled in from starter `i`.

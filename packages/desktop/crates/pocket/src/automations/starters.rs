@@ -1,5 +1,5 @@
 use super::form::WEEKDAYS;
-use agents::automations::{Automation, Schedule};
+use agents::automations::Schedule;
 
 #[derive(Clone, Copy)]
 pub enum When {
@@ -120,36 +120,9 @@ pub fn in_category(category: Option<Category>) -> Vec<usize> {
     (0..STARTERS.len()).filter(|&i| category.is_none_or(|c| STARTERS[i].category == c)).collect()
 }
 
-/// The starters no automation is named after yet, as indices into `STARTERS`.
-pub fn unused(autos: &[Automation]) -> Vec<usize> {
-    (0..STARTERS.len()).filter(|&i| !autos.iter().any(|a| a.name.trim().eq_ignore_ascii_case(STARTERS[i].title))).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn named(name: &str) -> Automation {
-        Automation {
-            id: name.into(),
-            name: name.into(),
-            prompt: "Look".into(),
-            provider: "claude".into(),
-            folder: "/code/app".into(),
-            schedule: Schedule::Webhook,
-            enabled: true,
-            access: String::new(),
-            new_worktree: false,
-            base: String::new(),
-            model: String::new(),
-            effort: String::new(),
-            next_run_at: 0,
-            created_by: String::new(),
-            bound: String::new(),
-            webhook: false,
-            webhook_url: String::new(),
-        }
-    }
 
     #[test]
     fn every_category_offers_a_starter_and_no_category_offers_them_all() {
@@ -159,13 +132,5 @@ mod tests {
             assert!(!shown.is_empty(), "{}", c.label());
             assert!(shown.iter().all(|&i| STARTERS[i].category == c));
         }
-    }
-
-    #[test]
-    fn a_starter_an_automation_is_named_after_is_no_longer_offered_whatever_its_case() {
-        assert_eq!(unused(&[]).len(), STARTERS.len());
-        let left = unused(&[named("pr review digest "), named("Something else")]);
-        assert_eq!(left.len(), STARTERS.len() - 1);
-        assert!(left.iter().all(|&i| STARTERS[i].title != "PR review digest"));
     }
 }

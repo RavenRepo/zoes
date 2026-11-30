@@ -179,44 +179,18 @@ where
     }
 }
 
-/// What the Recent runs feed narrows to: one automation's runs, the week's failures, or the runs waiting on the user.
-#[derive(Clone, PartialEq, Debug)]
-pub enum Filter {
-    Automation(String),
-    Failed,
-    Waiting,
-}
-
-impl Filter {
-    fn keeps(&self, r: &Run, now: i64) -> bool {
-        match self {
-            Filter::Automation(id) => r.automation_id == *id,
-            Filter::Failed => r.status == RunStatus::Failed && this_week(r, now),
-            Filter::Waiting => r.status == RunStatus::Waiting,
-        }
-    }
-}
-
-/// `picked`, unless it is the filter already on: picking that again clears it.
-pub fn toggled(on: Option<Filter>, picked: Filter) -> Option<Filter> {
-    (on.as_ref() != Some(&picked)).then_some(picked)
-}
-
-/// `filter` while the automation it narrows to is still listed.
-pub fn keep_filter(filter: Option<Filter>, autos: &[Automation]) -> Option<Filter> {
-    filter.filter(|f| match f {
-        Filter::Automation(id) => autos.iter().any(|a| &a.id == id),
-        Filter::Failed | Filter::Waiting => true,
-    })
+/// The automation whose page shows, while it is still listed.
+pub fn keep_open(open: Option<String>, autos: &[Automation]) -> Option<String> {
+    open.filter(|id| autos.iter().any(|a| &a.id == id))
 }
 
 fn this_week(r: &Run, now: i64) -> bool {
     r.started_at > now - WEEK_MS
 }
 
-/// The runs the feed lists, newest first as pocketd sends them, at most `FEED`.
-pub fn feed<'a>(runs: &'a [Run], filter: Option<&Filter>, now: i64) -> Vec<&'a Run> {
-    runs.iter().filter(|r| filter.is_none_or(|f| f.keeps(r, now))).take(FEED).collect()
+/// Automation `id`'s runs, newest first as pocketd sends them, at most `FEED`.
+pub fn feed<'a>(runs: &'a [Run], id: &str) -> Vec<&'a Run> {
+    runs.iter().filter(|r| r.automation_id == id).take(FEED).collect()
 }
 
 /// The counts the tiles over the cards show.
@@ -245,11 +219,12 @@ pub fn columns(width: f32, min: f32) -> u16 {
     ((width + GAP) / (min + GAP)).floor().clamp(1., 6.) as u16
 }
 
-/// Where Esc leaves the screen and the editor: the editor closes first, then the screen.
-pub fn after_escape(screen: Screen, editing: bool) -> (Screen, bool) {
-    match (screen, editing) {
-        (Screen::Automations, true) => (Screen::Automations, false),
-        (Screen::Automations, false) => (Screen::Sessions, false),
+/// Where Esc leaves the screen, the editor and an automation's page: the editor closes first, then the page, then the screen.
+pub fn after_escape(screen: Screen, editing: bool, open: bool) -> (Screen, bool, bool) {
+    match (screen, editing, open) {
+        (Screen::Automations, true, _) => (Screen::Automations, false, open),
+        (Screen::Automations, false, true) => (Screen::Automations, false, false),
+        (Screen::Automations, false, false) => (Screen::Sessions, false, false),
         other => other,
     }
 }
@@ -390,9 +365,10 @@ mod tests {
     }
 
     #[test]
-    fn escape_closes_the_editor_then_leaves_the_screen() {
-        assert_eq!(after_escape(Screen::Automations, true), (Screen::Automations, false));
-        assert_eq!(after_escape(Screen::Automations, false), (Screen::Sessions, false));
+    fn escape_closes_the_editor_then_the_automations_page_then_leaves_the_screen() {
+        assert_eq!(after_escape(Screen::Automations, true, true), (Screen::Automations, false, true));
+        assert_eq!(after_escape(Screen::Automations, false, true), (Screen::Automations, false, false));
+        assert_eq!(after_escape(Screen::Automations, false, false), (Screen::Sessions, false, false));
     }
 
     #[test]
@@ -425,35 +401,24 @@ mod tests {
     }
 
     #[test]
-    fn the_feed_narrows_to_one_automation_the_weeks_failures_or_the_runs_waiting_and_holds_twenty_five() {
+    fn an_automations_page_lists_only_its_own_runs_and_holds_twenty_five() {
         let runs = [
             run("1", "a", RunStatus::Waiting, NOW - HOUR),
             run("2", "b", RunStatus::Failed, NOW - 2 * HOUR),
             run("3", "a", RunStatus::Succeeded, NOW - 3 * HOUR),
-            run("4", "b", RunStatus::Failed, NOW - 8 * DAY_MS),
         ];
-        let ids = |f: Option<Filter>| feed(&runs, f.as_ref(), NOW).iter().map(|r| r.id.as_str()).collect::<Vec<_>>();
-        assert_eq!(ids(None), ["1", "2", "3", "4"]);
-        assert_eq!(ids(Some(Filter::Automation("a".into()))), ["1", "3"]);
-        assert_eq!(ids(Some(Filter::Failed)), ["2"]);
-        assert_eq!(ids(Some(Filter::Waiting)), ["1"]);
+        let ids = |id| feed(&runs, id).iter().map(|r| r.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids("a"), ["1", "3"]);
+        assert!(ids("gone").is_empty());
         let many: Vec<Run> = (0..30).map(|i| run(&i.to_string(), "a", RunStatus::Succeeded, NOW - i)).collect();
-        assert_eq!(feed(&many, None, NOW).len(), 25);
+        assert_eq!(feed(&many, "a").len(), 25);
     }
 
     #[test]
-    fn picking_the_filter_already_on_clears_it_and_another_replaces_it() {
-        assert_eq!(toggled(None, Filter::Failed), Some(Filter::Failed));
-        assert_eq!(toggled(Some(Filter::Failed), Filter::Failed), None);
-        assert_eq!(toggled(Some(Filter::Failed), Filter::Automation("a".into())), Some(Filter::Automation("a".into())));
-    }
-
-    #[test]
-    fn a_filter_on_an_automation_goes_once_it_is_deleted_and_the_others_stay() {
+    fn an_automations_page_shuts_once_it_is_deleted() {
         let autos = [auto("a", true, 1)];
-        assert_eq!(keep_filter(Some(Filter::Automation("a".into())), &autos), Some(Filter::Automation("a".into())));
-        assert_eq!(keep_filter(Some(Filter::Automation("gone".into())), &autos), None);
-        assert_eq!(keep_filter(Some(Filter::Waiting), &[]), Some(Filter::Waiting));
+        assert_eq!(keep_open(Some("a".into()), &autos), Some("a".into()));
+        assert_eq!(keep_open(Some("gone".into()), &autos), None);
     }
 
     #[test]

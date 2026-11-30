@@ -42,7 +42,7 @@ const RICH: &str = "Plan for the **parser** fix, see https://docs.rs/nom and [th
 const RICH_SENT: &str = "Fix the **parser**, see [the notes](https://example.com/notes)\n- [x] read `lexer.rs`\n```rust\nfn quiet() {}\n```";
 const RICH_FILE: &str = "/repo/docs/Parser notes.pdf";
 
-const STEPS: [(&str, Step); 355] = [
+const STEPS: [(&str, Step); 354] = [
     ("session", session),
     ("chat", chat_session),
     ("delegate", |d, window, cx| {
@@ -653,8 +653,7 @@ const STEPS: [(&str, Step); 355] = [
         cx.notify();
     }),
     ("automations", |d, window, cx| d.open_automations(window, cx)),
-    ("automations-failed", |d, _, cx| d.automations.update(cx, |a, _| a.filter = Some(crate::automations::logic::Filter::Failed))),
-    ("automations-picked", |d, _, cx| d.automations.update(cx, |a, _| a.filter = Some(crate::automations::logic::Filter::Automation("au2".into())))),
+    ("automations-picked", |d, _, cx| d.automations.update(cx, |a, _| a.open = Some("au2".into()))),
     ("automations-editor", |d, window, cx| {
         let first = d.agents.automations.items.first().map(|a| a.id.clone());
         d.edit_automation(first.as_deref(), window, cx);

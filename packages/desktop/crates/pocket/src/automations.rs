@@ -1,4 +1,5 @@
 mod card;
+mod detail;
 mod editor;
 mod form;
 mod gallery;
@@ -18,7 +19,7 @@ use crate::modals::new_session::default_first;
 use agents::automations::{Automations as Snapshot, Run};
 use agents::{Decision, Permission};
 use gpui_kit::*;
-use logic::{Filter, after_escape, keep_filter, reachable, toggled};
+use logic::{after_escape, keep_open, reachable};
 pub(crate) use side::{Project, Side};
 use std::sync::Arc;
 
@@ -46,12 +47,10 @@ pub(crate) enum AutomationsEvent {
 }
 
 pub struct Automations {
-    /// What Recent runs narrows to.
-    pub(crate) filter: Option<Filter>,
+    /// The automation whose own page shows in place of the overview.
+    pub(crate) open: Option<String>,
     /// The Gallery's tab; none is All.
     category: Option<starters::Category>,
-    /// The shelf under the cards lists every unused starter, not the first few.
-    all_starters: bool,
     pub(crate) form: editor::Form,
     menu: Option<Menu>,
     data: Arc<Snapshot>,
@@ -65,11 +64,11 @@ impl EventEmitter<AutomationsEvent> for Automations {}
 impl Automations {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (form, _subs) = editor::Form::new(window, cx);
-        Self { filter: None, category: None, all_starters: false, form, menu: None, data: Arc::default(), side: Side::default(), chips: None, _subs }
+        Self { open: None, category: None, form, menu: None, data: Arc::default(), side: Side::default(), chips: None, _subs }
     }
 
     pub(crate) fn reset(&mut self) {
-        (self.filter, self.category, self.all_starters, self.menu) = (None, None, false, None);
+        (self.open, self.category, self.menu) = (None, None, None);
         self.form.open = false;
     }
 
@@ -81,9 +80,9 @@ impl Automations {
         self.chips = chips;
     }
 
-    /// Keeps the feed's filter true to the latest snapshot.
+    /// Keeps the open page true to the latest snapshot.
     pub(crate) fn changed(&mut self, data: Arc<Snapshot>) {
-        self.filter = keep_filter(self.filter.take(), &data.items);
+        self.open = keep_open(self.open.take(), &data.items);
         // A card's ⋯ menu is held by its place in the list, so it shuts once another automation takes that place.
         if let Some(Menu::More(i)) = self.menu
             && self.data.items.get(i).map(|a| &a.id) != data.items.get(i).map(|a| &a.id)
@@ -135,9 +134,13 @@ impl Automations {
         ui::repo_tile(&self.repo_mark(folder), size, false)
     }
 
-    pub(super) fn pick_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
-        self.filter = toggled(self.filter.take(), filter);
+    pub(super) fn show(&mut self, open: Option<String>, cx: &mut Context<Self>) {
+        (self.open, self.menu) = (open, None);
         cx.notify();
+    }
+
+    pub(super) fn open_index(&self) -> Option<usize> {
+        self.open.as_ref().and_then(|id| self.data.items.iter().position(|a| &a.id == id))
     }
 
     pub(super) fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
@@ -183,8 +186,8 @@ impl Automations {
     }
 
     pub(crate) fn forget(&mut self, id: &str) {
-        if self.filter.as_ref() == Some(&Filter::Automation(id.to_string())) {
-            self.filter = None;
+        if self.open.as_deref() == Some(id) {
+            self.open = None;
         }
     }
 }
@@ -200,7 +203,10 @@ impl Desktop {
         }
         self.screen = Screen::Automations;
         let data = Arc::clone(&self.agents.automations);
-        self.automations.update(cx, |a, _| a.changed(data));
+        self.automations.update(cx, |a, _| {
+            a.open = None;
+            a.changed(data);
+        });
         window.focus(&self.root, cx);
         cx.notify();
     }
@@ -332,10 +338,15 @@ impl Desktop {
     }
 
     pub(crate) fn escape_automations(&mut self, cx: &mut Context<Self>) {
-        let editing = self.automations.read(cx).form.open;
-        let (screen, editing) = after_escape(self.screen, editing);
+        let a = self.automations.read(cx);
+        let (screen, editing, open) = after_escape(self.screen, a.form.open, a.open.is_some());
         self.screen = screen;
-        self.automations.update(cx, |a, cx| a.set_editing(editing, cx));
+        self.automations.update(cx, |a, cx| {
+            a.set_editing(editing, cx);
+            if !open {
+                a.show(None, cx);
+            }
+        });
         cx.notify();
     }
 

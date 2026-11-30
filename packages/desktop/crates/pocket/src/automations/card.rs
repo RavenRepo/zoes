@@ -1,5 +1,5 @@
 use super::glyph::{glyph, label, tone};
-use super::logic::{Filter, never_run_text, next_run_text, session_text, stamp, strip, when_label};
+use super::logic::{never_run_text, next_run_text, session_text, stamp, strip, when_label};
 use super::parts::{card, small};
 use super::{Automations, AutomationsEvent, Menu};
 use crate::util::tilde;
@@ -44,10 +44,9 @@ fn webhook_url(i: usize, url: &str, cx: &mut Context<Automations>) -> Div {
 }
 
 impl Automations {
-    /// Automation `i` as a card; pressing it narrows Recent runs to its runs.
+    /// Automation `i` as a card.
     pub(super) fn card(&self, i: usize, auto: &Automation, now: i64, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = auto.id.clone();
-        let picked = self.filter == Some(Filter::Automation(id.clone()));
         let dim = |d: Div| d.when(!auto.enabled, |d| d.opacity(0.5));
         let enabled = auto.enabled;
         let toggle = div().id(("automation-toggle", i)).flex_none().cursor_pointer().child(ui::toggle("switch", enabled)).on_click(cx.listener({
@@ -153,14 +152,10 @@ impl Automations {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .cursor_pointer()
-            .hover(|d| d.bg(FILL_1))
-            .when(picked, |d| d.shadow(vec![ui::ring(SEPARATOR, 1.), ui::ring(FILL_2, 4.)]))
             .child(top)
             .child(facts)
             .child(last)
             .child(foot)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_filter(Filter::Automation(id.clone()), cx)))
     }
 
     fn more_menu(&self, i: usize, id: &str, cx: &mut Context<Self>) -> Stateful<Div> {

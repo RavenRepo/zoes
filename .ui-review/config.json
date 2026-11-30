@@ -78,10 +78,10 @@
       "open": ["click Automations in the sidebar"],
       "capture": ["automations"]
     },
-    "automations-failed": {
-      "files": ["packages/desktop/crates/pocket/src/automations/overview.rs"],
-      "open": ["click Automations in the sidebar", "click the Failed tile"],
-      "capture": ["automations", "automations-failed"]
+    "automations-page": {
+      "files": ["packages/desktop/crates/pocket/src/automations/detail.rs", "packages/desktop/crates/pocket/src/automations/page.rs"],
+      "open": ["click Automations in the sidebar", "click a card"],
+      "capture": ["automations", "automations-picked"]
     },
     "automations-empty": {
       "files": ["packages/desktop/crates/pocket/src/automations/gallery.rs", "packages/desktop/crates/pocket/src/automations/starters.rs"],
