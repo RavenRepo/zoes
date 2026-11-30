@@ -612,6 +612,9 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) auto_scroll: AutoScroll,
 }
 
+/// Past this the input exposes no accessible value: copying it out each render cost ~140ms a frame on 50 MB.
+const MAX_ACCESSIBLE_VALUE_BYTES: usize = 512 * 1024;
+
 /// Accessibility presentation for the editor's existing keyboard-focus boundary.
 ///
 /// Frames and their addon controls keep their own identities. This projection
@@ -5194,6 +5197,7 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
                     .when(
                         accessibility.value_exposed
                             && !self.masked
+                            && self.text.len() <= MAX_ACCESSIBLE_VALUE_BYTES
                             && (window.is_a11y_active() || cfg!(feature = "test-support")),
                         |this| this.aria_value(self.text.to_string()),
                     )

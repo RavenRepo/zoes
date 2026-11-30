@@ -3,6 +3,7 @@ use hosts::remote::Client;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 /// Where a tree's files are read and changed: this Mac, a linked host, or a host that isn't linked.
 #[derive(Clone)]
@@ -45,6 +46,15 @@ impl Fs {
             c.list(&text(dir))?.into_iter().filter(|e| files.shows(&e.name) && !(files.hide_ignored && e.ignored)).map(|e| (e.dir, dir.join(e.name))).collect();
         files.sort(&mut entries);
         Ok(entries)
+    }
+
+    /// The file's size and last change; `None` where it can't be read or the system keeps no time.
+    pub fn stamp(&self, path: &Path) -> Option<(u64, SystemTime)> {
+        match self {
+            Fs::Local => std::fs::metadata(path).ok().and_then(|m| Some((m.len(), m.modified().ok()?))),
+            Fs::NotConnected => None,
+            Fs::Remote(c) => c.stat(&text(path)).ok().flatten().and_then(|s| Some((s.size, s.modified?))),
+        }
     }
 
     /// The file's size, then its bytes once `take` says they're wanted.

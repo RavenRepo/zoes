@@ -787,6 +787,7 @@ impl Render for Desktop {
         }
         self.sync_view(window, cx);
         self.sync_browser(window, cx);
+        self.sync_videos(cx);
         let welcome = self.welcome_view(now, reduce_motion, window, cx);
         // The welcome hides the app until it fades, so the app isn't built, and what animates in it asks for no frames.
         let shown = !self.first_run.welcome.as_ref().is_some_and(|w| w.read(cx).covers());

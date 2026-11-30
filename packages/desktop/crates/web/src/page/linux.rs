@@ -6,6 +6,15 @@ use std::convert::Infallible;
 
 pub struct Page(Infallible);
 
+#[derive(Clone, Copy)]
+pub struct Parent;
+
+impl Parent {
+    pub fn of<W: ?Sized>(_: &W) -> Option<Self> {
+        Some(Self)
+    }
+}
+
 #[derive(Debug)]
 pub struct Unsupported;
 

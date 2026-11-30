@@ -15,7 +15,7 @@ mod linux;
 mod macos;
 
 #[cfg(target_os = "linux")]
-pub use linux::Page;
+pub use linux::{Page, Parent};
 
 /// A rect in the parent window, in logical pixels from its top left.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -88,6 +88,26 @@ pub struct Page {
     marks: RefCell<Vec<(usize, String)>>,
     #[cfg(target_os = "macos")]
     glue: macos::Glue,
+}
+
+/// A window handle that outlives the borrow, since building a page polls the app's queued tasks and nothing may hold the app then.
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Copy)]
+pub struct Parent(wry::raw_window_handle::RawWindowHandle);
+
+#[cfg(not(target_os = "linux"))]
+impl Parent {
+    pub fn of(window: &impl HasWindowHandle) -> Option<Self> {
+        window.window_handle().ok().map(|h| Self(h.as_raw()))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl HasWindowHandle for Parent {
+    fn window_handle(&self) -> Result<wry::raw_window_handle::WindowHandle<'_>, wry::raw_window_handle::HandleError> {
+        // SAFETY: a `Parent` is taken from a window and opens pages on the main thread, and only while the app state the window owns is still alive.
+        Ok(unsafe { wry::raw_window_handle::WindowHandle::borrow_raw(self.0) })
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

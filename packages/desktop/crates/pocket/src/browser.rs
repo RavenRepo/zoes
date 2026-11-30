@@ -124,16 +124,21 @@ impl Desktop {
         self.browsers.page(id)
     }
 
-    pub(crate) fn sync_browser(&mut self, window: &mut Window, cx: &App) {
-        if self.browsers.tabs.is_empty() {
-            return;
-        }
-        let covered = self.overlay.is_some()
+    /// Whether GPUI content covers the panes, which a native page would otherwise hide.
+    pub(crate) fn covers_pages(&self, cx: &App) -> bool {
+        self.overlay.is_some()
             || self.host_finder.read(cx).is_open()
             || self.menu_open(cx)
             || self.sidebar.read(cx).menu_at.is_some()
             || self.shown_create(cx).is_some()
-            || self.panels.read(cx).parks_pages();
+            || self.panels.read(cx).parks_pages()
+    }
+
+    pub(crate) fn sync_browser(&mut self, window: &mut Window, cx: &App) {
+        if self.browsers.tabs.is_empty() {
+            return;
+        }
+        let covered = self.covers_pages(cx);
         let shown: Vec<u64> = match self.session_tree(cx).and_then(|t| self.workspaces.read(cx).get(&t)) {
             Some(w) if !covered => w.shown().into_iter().filter_map(|(_, t)| web(t)).collect(),
             _ => Vec::new(),

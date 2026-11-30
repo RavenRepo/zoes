@@ -306,10 +306,10 @@ impl Desktop {
             .read(cx)
             .panes
             .iter()
-            .filter_map(|(p, f)| {
-                let f = f.file.clone()?;
+            .filter_map(|(p, pane)| {
+                let f = pane.file.clone()?;
                 let changed = self.file_status(&f, cx).is_some();
-                Some((*p, f, changed))
+                Some((*p, f, changed, pane.stamp))
             })
             .collect();
         let root = self.cwd(cx);
@@ -347,7 +347,7 @@ impl Desktop {
                     (p, w)
                 })
                 .collect();
-            let files: Vec<_> = files.into_iter().map(|(p, f, changed)| (p, preview::load(&f, changed))).collect();
+            let files: Vec<_> = files.into_iter().map(|(p, f, changed, known)| (p, preview::load(&f, changed, known))).collect();
             let gone = project::vanished(known, &worktrees, |t| fs_for(t).exists(Path::new(t)));
             (repos, diffs, tree, worktrees, unread, files, gone)
         });

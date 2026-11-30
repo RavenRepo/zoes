@@ -5,7 +5,7 @@ mod link;
 mod page;
 mod pick;
 
-pub use address::{host, resolve};
+pub use address::{file_url, host, resolve};
 pub use link::link_at;
-pub use page::{Edit, Event, Page, Rect};
+pub use page::{Edit, Event, Page, Parent, Rect};
 pub use pick::Element;
