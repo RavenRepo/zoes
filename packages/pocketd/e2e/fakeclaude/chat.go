@@ -24,6 +24,7 @@ import (
 //	slow <text>  reply after 3s, unless interrupted
 //	await <name>  stay in the turn until $HOME/<name> exists, then reply "echo: released"
 //	hang         stay in the turn until interrupted
+//	capped <text>  reply, have a Stop hook block twice, then end the turn past its cap
 //	bg <cmd>     run a Bash tool in the background, then go on as slow
 //	agent <d>    start a sub-agent in the background, then go on as slow
 //	/compact     compact
@@ -203,6 +204,9 @@ func (c *chatter) turn(text string) {
 		failed = c.slow(model, strings.TrimPrefix(text, "slow "))
 	case strings.HasPrefix(text, "await "):
 		failed = c.await(model, strings.TrimPrefix(text, "await "))
+	case strings.HasPrefix(text, "capped "):
+		c.capped(model, strings.TrimPrefix(text, "capped "))
+		quiet = true
 	case strings.HasPrefix(text, "quiet "):
 		// A reply whose turn writes no stop_hook_summary, so its timeline holds no result.
 		c.reply(model, strings.TrimPrefix(text, "quiet "))
@@ -335,6 +339,20 @@ func (c *chatter) reply(model, text string) {
 	a["message"].(map[string]any)["model"] = model
 	c.s.write(a)
 	c.send(map[string]any{"type": "assistant", "message": a["message"], "session_id": c.s.id})
+}
+
+// capped replies, and goes on once as a Stop hook blocks the end, then ends the turn as
+// claude does past its cap of blocks: after the hook's feedback, with no reply to it.
+func (c *chatter) capped(model, text string) {
+	feedback := user("Stop hook feedback:\n[ship all three]: " + text)
+	feedback["isMeta"] = true
+	for range 2 {
+		c.reply(model, text)
+		c.s.write(feedback)
+		c.s.write(map[string]any{"type": "system", "subtype": "stop_hook_summary", "hookCount": 1})
+	}
+	c.s.write(map[string]any{"type": "system", "subtype": "informational", "level": "warning",
+		"content": "A hook blocked the turn from ending 2 consecutive times—overriding and ending turn."})
 }
 
 // settled asks to run cmd, then withdraws the ask as claude does when a

@@ -298,6 +298,20 @@ func TestAWorkflowsAgentsReachThePhoneUnderItsCallAndAStopStopsIt(t *testing.T) 
 	h.WaitScreen(term, "stop_task: wf_")
 }
 
+func TestATurnClaudeEndsPastAStopHooksCapEndsInItsTimeline(t *testing.T) {
+	_, phone, _, id := chatClaude(t)
+	phone.Prompt(id, "capped the third has no PR")
+	phone.WaitStatus(id, "done")
+	var got []string
+	for range 50 {
+		if got = timelineOf(phone, id); len(got) > 0 && got[len(got)-1] == "result" {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("the timeline ends %q", got)
+}
+
 func TestAStopOnAnIdleChatAgentSendsClaudeNothing(t *testing.T) {
 	h, phone, term, id := chatClaude(t)
 	phone.Prompt(id, "hello")

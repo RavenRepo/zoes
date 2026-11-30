@@ -594,6 +594,44 @@ func TestAStopHookThatKeepsClaudeGoingEndsTheRunItStoppedAndTimesEachRunOnItsOwn
 	}
 }
 
+func TestAStopHookClaudeOverridesAfterItBlockedTooOftenEndsTheTurnOnce(t *testing.T) {
+	for _, entrypoint := range []string{"cli", "sdk-cli"} {
+		var turns Turns
+		var got []timeline.Event
+		for _, l := range []string{
+			`{"type":"user","timestamp":"2026-10-21T10:00:00.000Z","message":{"content":"ship it"}}`,
+			`{"type":"assistant","timestamp":"2026-10-21T10:00:02.000Z","message":{"content":[{"type":"text","text":"Two of three are ready."}]}}`,
+			`{"type":"user","isMeta":true,"timestamp":"2026-10-21T10:00:03.000Z","message":{"content":"Stop hook feedback:\n[ship all three]: the third has no PR."}}`,
+			`{"type":"system","subtype":"stop_hook_summary","entrypoint":"` + entrypoint + `","timestamp":"2026-10-21T10:00:03.000Z"}`,
+			`{"type":"system","subtype":"informational","content":"A hook blocked the turn from ending 9 consecutive times—overriding and ending turn. For Stop/SubagentStop hooks, check stop_hook_active in the input and return success while it's true.","level":"warning","entrypoint":"` + entrypoint + `","timestamp":"2026-10-21T10:00:03.001Z"}`,
+			`{"type":"system","subtype":"turn_duration","durationMs":3001,"timestamp":"2026-10-21T10:00:03.001Z"}`,
+		} {
+			if entrypoint == "sdk-cli" && strings.Contains(l, "turn_duration") {
+				continue
+			}
+			got = append(got, turns.Map([]byte(l))...)
+		}
+		if want := []string{"user", "assistant_text", "result", "notice", "result"}; !reflect.DeepEqual(kinds(got), want) {
+			t.Fatalf("%s: got %v want %v", entrypoint, kinds(got), want)
+		}
+	}
+}
+
+func TestAnOverrideWithNoStopHookNoticeBeforeItLeavesTheTurnGoing(t *testing.T) {
+	var turns Turns
+	var got []timeline.Event
+	for _, l := range []string{
+		`{"type":"user","message":{"content":"review it"}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"prompt":"look"}}]}}`,
+		`{"type":"system","subtype":"informational","content":"A hook blocked the turn from ending 9 consecutive times—overriding and ending turn."}`,
+	} {
+		got = append(got, turns.Map([]byte(l))...)
+	}
+	if strings.Contains(strings.Join(kinds(got), " "), "result") {
+		t.Fatalf("got %v", kinds(got))
+	}
+}
+
 func TestAnAPIErrorClaudeRetriesLeavesTheTurnGoing(t *testing.T) {
 	var turns Turns
 	var got []timeline.Event

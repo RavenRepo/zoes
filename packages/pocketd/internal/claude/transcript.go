@@ -188,6 +188,12 @@ func (t *Turns) Map(raw []byte) []timeline.Event {
 	if hook {
 		events = append([]timeline.Event{{Kind: "result", OK: true}}, events...)
 	}
+	// Claude stops obeying a Stop hook that blocked too often and ends the turn its last notice opened; nothing else says so.
+	// A SubagentStop hook it overrides opened no such turn.
+	overridden := t.hooked && l.overridesStopHook()
+	if overridden {
+		events, t.hooked = []timeline.Event{{Kind: "result", OK: true}}, false
+	}
 	at, _ := time.Parse(time.RFC3339Nano, l.Timestamp)
 	out := events[:0]
 	for _, e := range events {
@@ -216,6 +222,10 @@ func (t *Turns) Map(raw []byte) []timeline.Event {
 	}
 	if hook {
 		t.hooked, t.retime = true, true
+	}
+	// So a turn_duration the TUI writes after it doesn't end the turn again.
+	if overridden {
+		t.hooked = true
 	}
 	return out
 }
@@ -365,6 +375,10 @@ func (l line) events() (events []timeline.Event) {
 		return events
 	}
 	return events
+}
+
+func (l line) overridesStopHook() bool {
+	return l.Type == "system" && l.Subtype == "informational" && strings.Contains(textOf(l.Content), "overriding and ending turn")
 }
 
 // cause is why Claude goes on without a prompt, from a line the harness writes to set it going, or "".
