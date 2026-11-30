@@ -1,67 +1,62 @@
-//! Carrying a conversation: its transcript file on this Mac, written where the same agent on the host looks for
-//! it, with this Mac's folder swapped for the host's.
+//! Carrying a conversation: its transcript file on the source machine, written where the same agent on the
+//! destination looks for it, with the source's folder swapped for the destination's.
 
-use crate::{Host, run};
-use std::path::{Path, PathBuf};
+use crate::{Host, TIMEOUT, run};
 
-/// A conversation's transcript on this Mac.
+/// A conversation's transcript on the source machine.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Transcript {
     pub provider: String,
     pub id: String,
-    pub file: PathBuf,
-    /// Codex's path under its `sessions` folder, kept on the host; Claude's goes under the host folder's own name.
+    pub file: String,
+    /// Codex's path under its `sessions` folder, kept on the destination; Claude's goes under the destination folder's
+    /// own name.
     pub rel: String,
 }
 
-/// The folders each agent keeps its transcripts in on this Mac: its own, then one per Anywhere account.
-fn roots(provider: &str, home: &Path) -> Vec<PathBuf> {
-    let (own, sub) = match provider {
-        "claude" => (home.join(".claude"), "projects"),
-        _ => (home.join(".codex"), "sessions"),
+/// Finds conversation `id` of `provider` on `host`: in the agent's own folder, else in an Anywhere account's.
+pub fn find(host: &dyn Host, provider: &str, id: &str) -> Option<Transcript> {
+    // The id goes into a `find -name` pattern, where `*`, `?` or `[` would match another conversation's file.
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
+    let home = host.home().ok()?;
+    let (own, sub, name) = match provider {
+        "claude" => (format!("{home}/.claude/projects"), "projects", format!("{id}.jsonl")),
+        _ => (format!("{home}/.codex/sessions"), "sessions", format!("rollout-*-{id}.jsonl")),
     };
-    let mut list = vec![own.join(sub)];
-    if let Ok(accounts) = std::fs::read_dir(daemon::home::accounts_dir(home).join(provider)) {
-        list.extend(accounts.flatten().map(|a| a.path().join(sub)));
+    // Accounts made before the shared home moved stay where they were made.
+    let mut accounts = vec![format!("{home}/.anywhere/accounts/{provider}")];
+    if let Ok(shared) = host.shared() {
+        accounts.push(format!("{shared}/accounts/{provider}"));
+    }
+    let mut roots = vec![own];
+    for dir in &accounts {
+        roots.extend(found(host, &home, &[dir, "-mindepth", "1", "-maxdepth", "1", "-type", "d"]).map(|a| format!("{a}/{sub}")));
+    }
+    let mut argv: Vec<&str> = roots.iter().map(String::as_str).collect();
+    argv.extend(["-type", "f", "-name", &name, "-print", "-quit"]);
+    let file = found(host, &home, &argv).next()?;
+    let rel = roots.iter().find_map(|r| file.strip_prefix(&format!("{r}/")))?.to_string();
+    Some(Transcript { provider: provider.into(), id: id.into(), file, rel })
+}
+
+/// What `find`, following links as the agents' folders may be, prints for `args` on `host`. A folder that isn't
+/// there fails the command but not the search of the others.
+fn found(host: &dyn Host, home: &str, args: &[&str]) -> impl Iterator<Item = String> {
+    let mut argv = vec!["find", "-L"];
+    argv.extend_from_slice(args);
+    let out = host.exec(home, &argv, TIMEOUT).map(|o| o.stdout).unwrap_or_default();
+    String::from_utf8_lossy(&out).lines().map(String::from).collect::<Vec<_>>().into_iter()
+}
+
+/// `cwd` on `host` as a transcript may name it: as given, and as it resolves.
+pub fn paths(host: &dyn Host, cwd: &str) -> Vec<String> {
+    let mut list = vec![cwd.to_string()];
+    if let Some(real) = run(host, cwd, &["pwd", "-P"]).ok().filter(|p| p != cwd) {
+        list.push(real);
     }
     list
-}
-
-fn walk(dir: &Path, found: &mut dyn FnMut(&Path) -> bool) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else { return false };
-    for e in entries.flatten() {
-        let path = e.path();
-        let hit = if path.is_dir() { walk(&path, found) } else { found(&path) };
-        if hit {
-            return true;
-        }
-    }
-    false
-}
-
-/// Finds conversation `id` of `provider` under `home` (this Mac's home).
-pub fn find(provider: &str, id: &str, home: &Path) -> Option<Transcript> {
-    let claude = format!("{id}.jsonl");
-    let codex = format!("-{id}.jsonl");
-    for root in roots(provider, home) {
-        let mut hit = None;
-        walk(&root, &mut |p: &Path| {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            let ok = match provider {
-                "claude" => name == claude,
-                _ => name.starts_with("rollout-") && name.ends_with(&codex),
-            };
-            if ok {
-                hit = Some(p.to_path_buf());
-            }
-            ok
-        });
-        if let Some(file) = hit {
-            let rel = file.strip_prefix(&root).ok()?.iter().map(|c| c.to_str()).collect::<Option<Vec<_>>>()?.join("/");
-            return Some(Transcript { provider: provider.into(), id: id.into(), file, rel });
-        }
-    }
-    None
 }
 
 /// Claude's folder name for a project at `path`: each character that isn't a letter or digit becomes `-`.
@@ -115,10 +110,19 @@ pub const CHUNK: usize = 4 << 20;
 /// apart for zstd's usual window; a window as big as the frame finds them, which makes it about 4× smaller.
 pub const FRAME: usize = 16 << 20;
 
-/// Writes `t` on the host for a session in `to` there, moved from `from` on this Mac, and checks every byte landed.
-/// `framed` sends it as zstd frames, for a host whose pocketd has `fs.append`. `sent(done, total)` after each write.
-pub fn carry(host: &dyn Host, t: &Transcript, from: &[&str], to: &str, framed: bool, sent: &mut dyn FnMut(usize, usize)) -> Result<String, String> {
-    let mut text = String::from_utf8(std::fs::read(&t.file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+/// Writes `t`, read on `source`, on `host` for a session in `to` there, moved from `from` on the source, and checks
+/// every byte landed. `framed` sends it as zstd frames, for a host whose pocketd has `fs.append`. `sent(done, total)`
+/// after each write.
+pub fn carry(
+    source: &dyn Host,
+    host: &dyn Host,
+    t: &Transcript,
+    from: &[&str],
+    to: &str,
+    framed: bool,
+    sent: &mut dyn FnMut(usize, usize),
+) -> Result<String, String> {
+    let mut text = String::from_utf8(source.read(&t.file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     for f in from {
         text = moved(&text, f, to);
     }
@@ -147,8 +151,8 @@ fn frame(piece: &[u8]) -> std::io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHUNK, FRAME, carry, claude_slug, find, moved};
-    use crate::testing::{Folder, scratch};
+    use super::{CHUNK, FRAME, carry, claude_slug, find, moved, paths};
+    use crate::testing::{folder, scratch};
 
     #[test]
     fn claude_names_a_project_folder_by_its_path_with_dashes() {
@@ -165,49 +169,92 @@ mod tests {
     }
 
     #[test]
-    fn transcripts_are_found_in_the_agents_own_folder_and_in_account_folders() {
+    #[cfg_attr(windows, ignore = "find is a unix host's")]
+    fn transcripts_are_found_in_the_agents_own_folder_and_in_account_folders_old_and_new() {
         let home = scratch("find");
+        let mac = folder(home.to_str().unwrap());
         let claude = home.join(".anywhere/accounts/claude/acc1/projects/-x");
         std::fs::create_dir_all(&claude).unwrap();
         std::fs::write(claude.join("abc.jsonl"), "{}").unwrap();
+        let moved_account = home.join(".zoes/accounts/claude/acc2/projects/-y");
+        std::fs::create_dir_all(&moved_account).unwrap();
+        std::fs::write(moved_account.join("def.jsonl"), "{}").unwrap();
         let codex = home.join(".codex/sessions/2026/11/21");
         std::fs::create_dir_all(&codex).unwrap();
         std::fs::write(codex.join("rollout-2026-11-21T10-00-00-th1.jsonl"), "{}").unwrap();
-        let c = find("claude", "abc", &home).unwrap();
-        assert_eq!(c.file, claude.join("abc.jsonl"));
-        let x = find("codex", "th1", &home).unwrap();
+        let c = find(&mac, "claude", "abc").unwrap();
+        assert_eq!(c.file, claude.join("abc.jsonl").to_str().unwrap());
+        assert_eq!(c.rel, "-x/abc.jsonl");
+        assert_eq!(find(&mac, "claude", "def").unwrap().rel, "-y/def.jsonl");
+        let x = find(&mac, "codex", "th1").unwrap();
         assert_eq!(x.rel, "2026/11/21/rollout-2026-11-21T10-00-00-th1.jsonl");
-        assert_eq!(find("claude", "nope", &home), None);
+        assert_eq!(find(&mac, "claude", "nope"), None);
+        assert_eq!(find(&mac, "claude", "a*"), None, "an id is a name, never a pattern");
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "find is a unix host's")]
+    fn a_transcript_behind_a_linked_folder_is_found_but_not_one_outside_an_accounts_projects() {
+        let home = scratch("find-links");
+        let mac = folder(home.to_str().unwrap());
+        let elsewhere = home.join("elsewhere/-x");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("abc.jsonl"), "{}").unwrap();
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(home.join("elsewhere"), home.join(".claude/projects")).unwrap();
+        assert_eq!(find(&mac, "claude", "abc").unwrap().rel, "-x/abc.jsonl");
+        let stray = home.join(".anywhere/accounts/claude/acc1/plugins/p/projects/-y");
+        std::fs::create_dir_all(&stray).unwrap();
+        std::fs::write(stray.join("stray.jsonl"), "{}").unwrap();
+        assert_eq!(find(&mac, "claude", "stray"), None);
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "a transcript names a unix host's paths")]
+    fn a_folder_reached_through_a_link_is_named_both_ways() {
+        let root = scratch("paths");
+        let real = root.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = root.join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mac = folder(root.to_str().unwrap());
+        assert_eq!(paths(&mac, link.to_str().unwrap()), vec![link.to_str().unwrap().to_string(), real.to_str().unwrap().to_string()]);
+        assert_eq!(paths(&mac, real.to_str().unwrap()), vec![real.to_str().unwrap().to_string()]);
     }
 
     #[test]
     #[cfg_attr(windows, ignore = "the stand-in host runs Git Bash, whose paths are MSYS's, not a unix host's")]
     fn a_codex_conversation_lands_under_the_hosts_codex_home_with_its_folder_moved() {
-        let mac = scratch("carry-mac");
-        let dir = mac.join(".codex/sessions/2026/11/21");
+        let home = scratch("carry-mac");
+        let dir = home.join(".codex/sessions/2026/11/21");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("rollout-x-th1.jsonl"), "{\"cwd\":\"/Users/me/app\"}\n").unwrap();
-        let t = find("codex", "th1", &mac).unwrap();
+        let mac = folder(home.to_str().unwrap());
+        let t = find(&mac, "codex", "th1").unwrap();
         let host_home = scratch("carry-host");
-        let host = Folder { home: host_home.to_str().unwrap().into() };
-        let path = carry(&host, &t, &["/Users/me/app"], "/home/dev/w", false, &mut |_, _| {}).unwrap();
+        let host = folder(host_home.to_str().unwrap());
+        let path = carry(&mac, &host, &t, &["/Users/me/app"], "/home/dev/w", false, &mut |_, _| {}).unwrap();
         assert_eq!(path, format!("{}/.codex/sessions/2026/11/21/rollout-x-th1.jsonl", host_home.display()));
         assert_eq!(std::fs::read_to_string(path).unwrap(), "{\"cwd\":\"/home/dev/w\"}\n");
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "find is a unix host's")]
     fn a_transcript_longer_than_one_write_lands_whole_and_says_how_far_it_got() {
-        let mac = scratch("chunks-mac");
-        let dir = mac.join(".codex/sessions/2026/11/22");
+        let home = scratch("chunks-mac");
+        let dir = home.join(".codex/sessions/2026/11/22");
         std::fs::create_dir_all(&dir).unwrap();
         let line = format!("{{\"cwd\":\"/Users/me/app\",\"pad\":\"{}\"}}\n", "x".repeat(1000));
         let body = line.repeat(2 * CHUNK / line.len() + 100);
         std::fs::write(dir.join("rollout-x-th2.jsonl"), &body).unwrap();
-        let t = find("codex", "th2", &mac).unwrap();
+        let mac = folder(home.to_str().unwrap());
+        let t = find(&mac, "codex", "th2").unwrap();
         let host_home = scratch("chunks-host");
-        let host = Folder { home: host_home.to_str().unwrap().into() };
+        let host = folder(host_home.to_str().unwrap());
         let mut heard = vec![];
-        let path = carry(&host, &t, &["/Users/me/app"], "/home/dev/w", false, &mut |done, of| heard.push((done, of))).unwrap();
+        let path = carry(&mac, &host, &t, &["/Users/me/app"], "/home/dev/w", false, &mut |done, of| heard.push((done, of))).unwrap();
         let landed = std::fs::read_to_string(path).unwrap();
         assert_eq!(landed, moved(&body, "/Users/me/app", "/home/dev/w"));
         let total = landed.len();
@@ -216,18 +263,20 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "find is a unix host's")]
     fn a_framed_transcript_lands_whole_and_says_how_far_it_got() {
-        let mac = scratch("frames-mac");
-        let dir = mac.join(".codex/sessions/2026/11/22");
+        let home = scratch("frames-mac");
+        let dir = home.join(".codex/sessions/2026/11/22");
         std::fs::create_dir_all(&dir).unwrap();
         let line = format!("{{\"cwd\":\"/Users/me/app\",\"pad\":\"{}\"}}\n", "x".repeat(1000));
         let body = line.repeat(FRAME / line.len() + 100);
         std::fs::write(dir.join("rollout-x-th3.jsonl"), &body).unwrap();
-        let t = find("codex", "th3", &mac).unwrap();
+        let mac = folder(home.to_str().unwrap());
+        let t = find(&mac, "codex", "th3").unwrap();
         let host_home = scratch("frames-host");
-        let host = Folder { home: host_home.to_str().unwrap().into() };
+        let host = folder(host_home.to_str().unwrap());
         let mut heard = vec![];
-        let path = carry(&host, &t, &["/Users/me/app"], "/home/dev/w", true, &mut |done, of| heard.push((done, of))).unwrap();
+        let path = carry(&mac, &host, &t, &["/Users/me/app"], "/home/dev/w", true, &mut |done, of| heard.push((done, of))).unwrap();
         let landed = std::fs::read_to_string(path).unwrap();
         assert_eq!(landed, moved(&body, "/Users/me/app", "/home/dev/w"));
         let total = landed.len();

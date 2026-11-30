@@ -145,7 +145,7 @@ pub fn probe(host: &dyn Host, projects: &[String], w: &Wanted, holds: &dyn Fn(&s
 mod tests {
     use super::{Problem, Wanted, probe, same_origin};
     use crate::pack::holds;
-    use crate::testing::{Folder, git, repos};
+    use crate::testing::{folder, git, mac_of, repos};
     use std::path::Path;
 
     fn wanted<'a>(origin: &'a str) -> Wanted<'a> {
@@ -163,8 +163,8 @@ mod tests {
     fn a_host_with_a_clone_of_the_same_origin_is_ready() {
         let (root, mac, home) = repos("ready", "feat");
         let origin = root.join("origin.git");
-        let host = Folder { home: home.clone() };
-        let p = probe(&host, &[format!("{home}/elsewhere"), format!("{home}/code/app")], &wanted(origin.to_str().unwrap()), &|o| holds(&mac, o));
+        let host = folder(&home);
+        let p = probe(&host, &[format!("{home}/elsewhere"), format!("{home}/code/app")], &wanted(origin.to_str().unwrap()), &|o| holds(&mac_of(&mac), &mac, o));
         assert_eq!(p.project.as_deref(), Some(format!("{home}/code/app").as_str()));
         assert!(p.ready(), "{p:?}");
     }
@@ -172,16 +172,16 @@ mod tests {
     #[test]
     fn a_clone_made_by_the_fix_counts_though_the_host_has_no_such_project() {
         let (root, mac, home) = repos("handcloned", "feat");
-        let host = Folder { home: home.clone() };
-        let p = probe(&host, &[], &wanted(root.join("origin.git").to_str().unwrap()), &|o| holds(&mac, o));
+        let host = folder(&home);
+        let p = probe(&host, &[], &wanted(root.join("origin.git").to_str().unwrap()), &|o| holds(&mac_of(&mac), &mac, o));
         assert_eq!(p.project, Some(format!("{home}/code/app")));
     }
 
     #[test]
     fn a_host_without_the_project_says_how_to_clone_it() {
         let (_root, mac, home) = repos("noproject", "feat");
-        let host = Folder { home: home.clone() };
-        let p = probe(&host, &[format!("{home}/code/app")], &wanted("git@github.com:me/other.git"), &|o| holds(&mac, o));
+        let host = folder(&home);
+        let p = probe(&host, &[format!("{home}/code/app")], &wanted("git@github.com:me/other.git"), &|o| holds(&mac_of(&mac), &mac, o));
         assert_eq!(p.problems, vec![Problem::NoProject { repo: "app".into(), origin: Some("git@github.com:me/other.git".into()) }]);
         assert_eq!(p.problems[0].fix().unwrap(), "git clone 'git@github.com:me/other.git' ~/code/app");
     }
@@ -193,15 +193,15 @@ mod tests {
         let clone = Path::new(&home).join("code/app");
         let main = git(&clone, &["rev-parse", "main"]);
         git(&clone, &["branch", "feat", &main]);
-        let host = Folder { home: home.clone() };
+        let host = folder(&home);
         let projects = [clone.to_str().unwrap().to_string()];
-        assert!(probe(&host, &projects, &wanted(origin.to_str().unwrap()), &|o| holds(&mac, o)).ready());
+        assert!(probe(&host, &projects, &wanted(origin.to_str().unwrap()), &|o| holds(&mac_of(&mac), &mac, o)).ready());
         git(&clone, &["checkout", "-q", "feat"]);
         std::fs::write(clone.join("b.txt"), "b").unwrap();
         git(&clone, &["add", "."]);
         git(&clone, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "theirs"]);
         git(&clone, &["checkout", "-q", "main"]);
-        let p = probe(&host, &projects, &wanted(origin.to_str().unwrap()), &|o| holds(&mac, o));
+        let p = probe(&host, &projects, &wanted(origin.to_str().unwrap()), &|o| holds(&mac_of(&mac), &mac, o));
         assert_eq!(p.problems, vec![Problem::BranchTaken { branch: "feat".into() }]);
     }
 
@@ -210,17 +210,17 @@ mod tests {
         let (root, mac, home) = repos("checkedout", "feat");
         let clone = Path::new(&home).join("code/app");
         git(&clone, &["checkout", "-qb", "feat"]);
-        let host = Folder { home: home.clone() };
-        let p = probe(&host, &[clone.to_str().unwrap().into()], &wanted(root.join("origin.git").to_str().unwrap()), &|o| holds(&mac, o));
+        let host = folder(&home);
+        let p = probe(&host, &[clone.to_str().unwrap().into()], &wanted(root.join("origin.git").to_str().unwrap()), &|o| holds(&mac_of(&mac), &mac, o));
         assert_eq!(p.problems, vec![Problem::BranchTaken { branch: "feat".into() }]);
     }
 
     #[test]
     fn an_agent_without_a_status_command_passes_its_sign_in() {
         let (root, mac, home) = repos("signin", "feat");
-        let host = Folder { home: home.clone() };
+        let host = folder(&home);
         let origin = root.join("origin.git");
         let w = Wanted { agent: Some("grok"), ..wanted(origin.to_str().unwrap()) };
-        assert!(probe(&host, &[format!("{home}/code/app")], &w, &|o| holds(&mac, o)).ready());
+        assert!(probe(&host, &[format!("{home}/code/app")], &w, &|o| holds(&mac_of(&mac), &mac, o)).ready());
     }
 }

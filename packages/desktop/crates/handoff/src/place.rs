@@ -90,7 +90,7 @@ pub fn undo(host: &dyn Host, p: &Placed) {
 mod tests {
     use super::{send, undo, worktree};
     use crate::pack::pack;
-    use crate::testing::{Folder, git, repos};
+    use crate::testing::{folder, git, mac_of, repos};
     use std::path::Path;
 
     #[test]
@@ -100,8 +100,8 @@ mod tests {
         let dir = Path::new(&mac);
         std::fs::write(dir.join("a.txt"), "three\n").unwrap();
         std::fs::write(dir.join("new.txt"), "new\n").unwrap();
-        let p = pack(&mac, "h1").unwrap();
-        let host = Folder { home: home.clone() };
+        let p = pack(&mac_of(&mac), &mac, "h1").unwrap();
+        let host = folder(&home);
         let bundle = send(&host, &p, "h1").unwrap();
         let project = format!("{home}/code/app");
         let placed = worktree(&host, &project, "feat", &bundle, &p).unwrap();
@@ -123,8 +123,8 @@ mod tests {
     fn a_taken_folder_name_gets_a_number() {
         let (_root, mac, home) = repos("taken", "feat");
         std::fs::create_dir_all(format!("{home}/.zoes/worktrees/app/feat")).unwrap();
-        let p = pack(&mac, "t1").unwrap();
-        let host = Folder { home: home.clone() };
+        let p = pack(&mac_of(&mac), &mac, "t1").unwrap();
+        let host = folder(&home);
         let bundle = send(&host, &p, "t1").unwrap();
         let path = worktree(&host, &format!("{home}/code/app"), "feat", &bundle, &p).unwrap().path;
         assert!(path.ends_with("/feat-2"), "{path}");
@@ -144,8 +144,8 @@ mod tests {
         std::fs::write(dir.join("l.txt"), "l").unwrap();
         git(dir, &["add", "."]);
         git(dir, &["commit", "-qm", "late"]);
-        let p = pack(&mac, "b1").unwrap();
-        let host = Folder { home: home.clone() };
+        let p = pack(&mac_of(&mac), &mac, "b1").unwrap();
+        let host = folder(&home);
         let bundle = send(&host, &p, "b1").unwrap();
         let path = worktree(&host, &format!("{home}/code/app"), "late", &bundle, &p).unwrap().path;
         assert!(Path::new(&path).join("m.txt").exists());
@@ -156,8 +156,8 @@ mod tests {
     #[cfg_attr(windows, ignore = "the stand-in host runs Git Bash, whose paths are MSYS's, not a unix host's")]
     fn undoing_a_worktree_leaves_the_host_as_it_was() {
         let (_root, mac, home) = repos("undo", "feat");
-        let p = pack(&mac, "u1").unwrap();
-        let host = Folder { home: home.clone() };
+        let p = pack(&mac_of(&mac), &mac, "u1").unwrap();
+        let host = folder(&home);
         let bundle = send(&host, &p, "u1").unwrap();
         let project = format!("{home}/code/app");
         let placed = worktree(&host, &project, "feat", &bundle, &p).unwrap();
@@ -169,8 +169,8 @@ mod tests {
     #[test]
     fn a_worktree_that_fails_to_open_takes_back_its_branch() {
         let (_root, mac, home) = repos("fails", "feat");
-        let p = pack(&mac, "f1").unwrap();
-        let host = Folder { home: home.clone() };
+        let p = pack(&mac_of(&mac), &mac, "f1").unwrap();
+        let host = folder(&home);
         let bundle = send(&host, &p, "f1").unwrap();
         std::fs::write(format!("{home}/.zoes/worktrees"), "a file where the folder goes").unwrap();
         let project = format!("{home}/code/app");

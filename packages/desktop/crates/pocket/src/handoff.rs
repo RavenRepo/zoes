@@ -17,6 +17,7 @@ use handoff::pack::Pack;
 use handoff::place::Placed;
 use serde_json::json;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use store::LaunchPick;
@@ -376,13 +377,9 @@ struct Now {
     host: String,
 }
 
-/// A host's own path for this Mac's `path` in a moved transcript: the path as given, and as it resolves.
-fn mac_paths(cwd: &str) -> Vec<String> {
-    let mut list = vec![cwd.to_string()];
-    if let Some(real) = std::fs::canonicalize(cwd).ok().and_then(|p| p.to_str().map(String::from)).filter(|p| p != cwd) {
-        list.push(real);
-    }
-    list
+/// This Mac, as the handoff's source.
+fn source_machine() -> Arc<dyn handoff::Host> {
+    Arc::new(handoff::Local { home: crate::modals::form::home(), shared: crate::modals::form::shared() })
 }
 
 /// Whether the host's session shows the conversation: open under its id, and holding its messages when they're awaited.
@@ -534,10 +531,11 @@ impl Desktop {
                     client = hosts::remote::connected(&host);
                 }
                 let Some(client) = client else { return (Probe { project: None, problems: vec![Problem::Offline] }, vec![]) };
-                let origin = handoff::pack::origin(&s.cwd);
+                let source = source_machine();
+                let origin = handoff::pack::origin(&*source, &s.cwd);
                 let w = Wanted { origin: origin.as_deref(), repo: &s.repo, branch: &s.branch, agent: Some(&s.provider) };
                 let caps = client.status().map(|i| i.caps).unwrap_or_default();
-                (handoff::checks::probe(&*client, &on_host, &w, &|oid| handoff::pack::holds(&s.cwd, oid)), caps)
+                (handoff::checks::probe(&*client, &on_host, &w, &|oid| handoff::pack::holds(&*source, &s.cwd, oid)), caps)
             });
             cx.spawn(async move |this, cx| {
                 let (probe, caps) = task.await;
@@ -620,7 +618,7 @@ impl Desktop {
                     cx,
                 );
             }
-            Step::Pack => self.in_background(generation, move || handoff::pack::pack(&source.cwd, &id).map(Landed::Packed), cx),
+            Step::Pack => self.in_background(generation, move || handoff::pack::pack(&*source_machine(), &source.cwd, &id).map(Landed::Packed), cx),
             Step::Send => {
                 let Some(pack) = pack else { return };
                 self.in_background(generation, move || handoff::place::send(&*client, &pack, &id).map(Landed::Sent), cx);
@@ -654,7 +652,7 @@ impl Desktop {
             }
             Step::Conversation => {
                 let (Some(placed), Some(session)) = (placed, source.session.clone()) else { return };
-                let home = crate::modals::form::home();
+                let machine = source_machine();
                 let framed = caps.iter().any(|c| c == APPEND_CAP);
                 let (tx, mut rx) = mpsc::unbounded();
                 cx.spawn(async move |this, cx| {
@@ -668,12 +666,12 @@ impl Desktop {
                 self.in_background(
                     generation,
                     move || {
-                        let t = handoff::transcript::find(&source.provider, &session, std::path::Path::new(&home))
+                        let t = handoff::transcript::find(&*machine, &source.provider, &session)
                             .ok_or_else(|| "This Mac has no copy of the conversation".to_string())?;
-                        let from = mac_paths(&source.cwd);
+                        let from = handoff::transcript::paths(&*machine, &source.cwd);
+                        let from: Vec<&str> = from.iter().map(String::as_str).collect();
                         let mut sent = |done, of| _ = tx.unbounded_send((done, of));
-                        handoff::transcript::carry(&*client, &t, &from.iter().map(String::as_str).collect::<Vec<_>>(), &placed.path, framed, &mut sent)
-                            .map(|_| Landed::Carried)
+                        handoff::transcript::carry(&*machine, &*client, &t, &from, &placed.path, framed, &mut sent).map(|_| Landed::Carried)
                     },
                     cx,
                 );

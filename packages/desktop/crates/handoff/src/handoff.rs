@@ -1,5 +1,6 @@
-//! Handing a session on this Mac off to a host: what the host must have first, packing the worktree, placing it there,
-//! carrying the conversation, and the summary a session starts from when its conversation can't move.
+//! Handing a session off from one machine to another: what the destination must have first, packing the worktree on
+//! the source, placing it on the destination, carrying the conversation, and the summary a session starts from when
+//! its conversation can't move.
 
 pub mod checks;
 pub mod pack;
@@ -8,13 +9,18 @@ pub mod summary;
 pub mod transcript;
 
 use std::io;
+use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 pub use git::Output;
 
-/// What a handoff does on the host: run commands and write files there. Every path is the host's.
+/// What a handoff does on a machine, the source or the destination: run commands and read and write files there.
+/// Every path is that machine's.
 pub trait Host: Send + Sync {
     fn exec(&self, cwd: &str, argv: &[&str], timeout: Duration) -> io::Result<Output>;
+    /// The whole file at `path`.
+    fn read(&self, path: &str) -> io::Result<Vec<u8>>;
     fn write(&self, path: &str, data: &[u8]) -> io::Result<()>;
     fn append(&self, path: &str, data: &[u8]) -> io::Result<()>;
     /// Adds what zstd `frame` decodes to at the end of the file at `path`.
@@ -31,6 +37,16 @@ pub trait Host: Send + Sync {
 impl Host for hosts::remote::Client {
     fn exec(&self, cwd: &str, argv: &[&str], timeout: Duration) -> io::Result<Output> {
         git::Exec::exec(self, cwd, argv, None, timeout)
+    }
+
+    // fs.read answers with at most `MAX_READ` bytes, so a bigger file comes over in parts through `dd`.
+    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        match git::Exec::read(self, path, git::MAX_READ) {
+            Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {}
+            read => return read,
+        }
+        let size = git::Exec::stat(self, path)?.ok_or(io::ErrorKind::NotFound)?.size as usize;
+        read_in_parts(&|argv| git::Exec::exec(self, "", argv, None, TIMEOUT), path, size, git::MAX_READ / BLOCK)
     }
 
     fn write(&self, path: &str, data: &[u8]) -> io::Result<()> {
@@ -65,6 +81,89 @@ impl Host for hosts::remote::Client {
 
     fn shared(&self) -> io::Result<String> {
         self.shared_dir()
+    }
+}
+
+const BLOCK: usize = 1 << 20;
+
+/// The `size` bytes of the file at `path`, read `blocks` blocks at a time with `dd` run through `exec`.
+fn read_in_parts(exec: &dyn Fn(&[&str]) -> io::Result<Output>, path: &str, size: usize, blocks: usize) -> io::Result<Vec<u8>> {
+    let (input, bs, count) = (format!("if={path}"), format!("bs={BLOCK}"), format!("count={blocks}"));
+    let mut data = Vec::with_capacity(size);
+    while data.len() < size {
+        let skip = format!("skip={}", data.len() / BLOCK);
+        let out = exec(&["dd", &input, &bs, &skip, &count])?;
+        if !out.success() {
+            return Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string()));
+        }
+        data.extend_from_slice(&out.stdout);
+        // Only the file's end comes back short; a part that does so before `size` met a file that shrank.
+        if out.stdout.len() < blocks * BLOCK && data.len() < size {
+            return Err(io::Error::other(format!("{path} stopped at {} of {size} bytes", data.len())));
+        }
+    }
+    Ok(data)
+}
+
+/// This Mac as a `Host`, with `home` as `HOME` for what it runs.
+pub struct Local {
+    pub home: String,
+    /// Anywhere's shared home here, which holds its worktrees and accounts.
+    pub shared: String,
+}
+
+impl Host for Local {
+    fn exec(&self, cwd: &str, argv: &[&str], _: Duration) -> io::Result<Output> {
+        // As pocketd's exec does.
+        if !Path::new(cwd).is_absolute() {
+            return Err(io::Error::other("paths must be absolute"));
+        }
+        // git behind `env` still keeps the repo's config from running anything, as every local git does.
+        let at = argv.iter().position(|a| !(a.contains('=') || *a == "env")).unwrap_or(argv.len());
+        let argv: Vec<String> = match git::guarded(cwd, &argv[at..]) {
+            Ok(guarded) => argv[..at].iter().map(|a| (*a).to_string()).chain(guarded).collect(),
+            Err(refused) => return Ok(refused),
+        };
+        let (program, args) = argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no command"))?;
+        let out = Command::new(program).args(args).env("HOME", &self.home).current_dir(cwd).output()?;
+        Ok(Output { code: out.status.code().unwrap_or(-1), stdout: out.stdout, stderr: out.stderr })
+    }
+
+    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        std::fs::read(path)
+    }
+
+    fn write(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        std::fs::write(path, data)
+    }
+
+    fn append(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        use std::io::Write;
+        std::fs::OpenOptions::new().append(true).open(path)?.write_all(data)
+    }
+
+    fn append_frame(&self, path: &str, frame: &[u8]) -> io::Result<()> {
+        self.append(path, &zstd::decode_all(frame)?)
+    }
+
+    fn mkdir(&self, path: &str) -> io::Result<()> {
+        std::fs::create_dir_all(path)
+    }
+
+    fn size(&self, path: &str) -> io::Result<Option<u64>> {
+        Ok(std::fs::metadata(path).ok().map(|m| m.len()))
+    }
+
+    fn remove(&self, path: &str) -> io::Result<()> {
+        std::fs::remove_file(path)
+    }
+
+    fn home(&self) -> io::Result<String> {
+        Ok(self.home.clone())
+    }
+
+    fn shared(&self) -> io::Result<String> {
+        Ok(self.shared.clone())
     }
 }
 
@@ -154,59 +253,18 @@ pub(crate) fn run(host: &dyn Host, cwd: &str, argv: &[&str]) -> Result<String, S
 
 #[cfg(test)]
 pub(crate) mod testing {
-    use super::{Host, Output};
-    use std::io;
+    use super::Local;
     use std::path::Path;
     use std::process::Command;
-    use std::time::Duration;
 
-    /// A host that is a folder on this Mac: commands run here, in a scratch home.
-    pub struct Folder {
-        pub home: String,
+    /// A machine that is a folder on this Mac: commands run here, with `home` as their home.
+    pub fn folder(home: &str) -> Local {
+        Local { home: home.into(), shared: format!("{home}/.zoes") }
     }
 
-    impl Host for Folder {
-        fn exec(&self, cwd: &str, argv: &[&str], _: Duration) -> io::Result<Output> {
-            // As pocketd's exec does.
-            if !Path::new(cwd).is_absolute() {
-                return Err(io::Error::other("paths must be absolute"));
-            }
-            let out = Command::new(argv[0]).args(&argv[1..]).env("HOME", &self.home).current_dir(cwd).output()?;
-            Ok(Output { code: out.status.code().unwrap_or(-1), stdout: out.stdout, stderr: out.stderr })
-        }
-
-        fn write(&self, path: &str, data: &[u8]) -> io::Result<()> {
-            std::fs::write(path, data)
-        }
-
-        fn append(&self, path: &str, data: &[u8]) -> io::Result<()> {
-            use std::io::Write;
-            std::fs::OpenOptions::new().append(true).open(path)?.write_all(data)
-        }
-
-        fn append_frame(&self, path: &str, frame: &[u8]) -> io::Result<()> {
-            self.append(path, &zstd::decode_all(frame)?)
-        }
-
-        fn mkdir(&self, path: &str) -> io::Result<()> {
-            std::fs::create_dir_all(path)
-        }
-
-        fn size(&self, path: &str) -> io::Result<Option<u64>> {
-            Ok(std::fs::metadata(path).ok().map(|m| m.len()))
-        }
-
-        fn remove(&self, path: &str) -> io::Result<()> {
-            std::fs::remove_file(path)
-        }
-
-        fn home(&self) -> io::Result<String> {
-            Ok(self.home.clone())
-        }
-
-        fn shared(&self) -> io::Result<String> {
-            Ok(format!("{}/.zoes", self.home))
-        }
+    /// The Mac that `repos` made the clone `mac` on, as a machine.
+    pub fn mac_of(mac: &str) -> Local {
+        folder(Path::new(mac).parent().unwrap().to_str().unwrap())
     }
 
     pub fn scratch(name: &str) -> std::path::PathBuf {
@@ -254,7 +312,25 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::{Step, steps, why_not};
+    use super::{BLOCK, Host, Step, read_in_parts, steps, why_not};
+    use crate::testing::{folder, scratch};
+    use std::time::Duration;
+
+    #[test]
+    #[cfg_attr(windows, ignore = "dd is a unix host's")]
+    fn a_file_read_in_parts_comes_back_whole_and_one_that_shrinks_says_how_far_it_got() {
+        let dir = scratch("parts");
+        let home = dir.to_str().unwrap();
+        let file = dir.join("big");
+        let body: Vec<u8> = (0..BLOCK * 5 + 123).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&file, &body).unwrap();
+        let host = folder(home);
+        let exec = |argv: &[&str]| host.exec(home, argv, Duration::from_secs(10));
+        let path = file.to_str().unwrap();
+        assert!(read_in_parts(&exec, path, body.len(), 2).unwrap() == body);
+        let err = read_in_parts(&exec, path, body.len() + BLOCK * 2, 2).unwrap_err();
+        assert!(err.to_string().contains(&format!("stopped at {}", body.len())), "{err}");
+    }
 
     #[test]
     fn a_working_agent_is_stopped_first_and_only_a_moved_conversation_is_checked() {
