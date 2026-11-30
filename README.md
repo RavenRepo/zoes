@@ -41,3 +41,5 @@ Open a pull request against `main`. It needs exactly one of these labels: `type:
 ## License
 
 [MIT](LICENSE). Copyright (c) 2026 Minh Ngo.
+
+The Zoes name and icon are trademarks; see [TRADEMARKS.md](TRADEMARKS.md).
