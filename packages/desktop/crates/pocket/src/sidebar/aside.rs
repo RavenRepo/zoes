@@ -364,8 +364,8 @@ impl Sidebar {
         Self::with_card(row, key, self.card_for(f, rf.reduce_motion), cx).into_any_element()
     }
 
-    /// `p`'s block, item `at` of its section's.
-    fn project_block(&self, p: &ProjectFrame, at: usize, rf: &AsideFrame, cx: &mut Context<Self>) -> (AnyElement, f32) {
+    /// `p`'s block, item `at` of its section's. The last block in a box drops its rows' bottom pad, so the box's own padding is all that sits under them.
+    fn project_block(&self, p: &ProjectFrame, at: usize, ends_box: bool, rf: &AsideFrame, cx: &mut Context<Self>) -> (AnyElement, f32) {
         let (i, path) = (p.ix, p.path.as_str());
         let chevron = p.git.then(|| ui::chevron(("aside-chevron", i), p.open));
         let menu = RowMenu::Project(path.to_string());
@@ -408,13 +408,15 @@ impl Sidebar {
         let row = self.holds(row, List::Projects(section), at, path.to_string(), manual && section != Section::Pinned, cx);
         let trees = List::Trees(path.to_string());
         let out: Vec<AnyElement> = p.rows.iter().enumerate().map(|(ix, r)| self.placed(self.tree_row(r, Some(ix), rf, cx), &trees, ix)).collect();
+        let bottom = if ends_box { 0. } else { 6. };
         // The rows are fixed-height, so the open height is known without measuring: top pad, rows, gaps between them, bottom pad.
-        let height = if out.is_empty() { 0. } else { 1. + fold::stacked(vec![ui::SIDEBAR_ROW_H; out.len()], 1.) + 6. };
+        let height = if out.is_empty() { 0. } else { 1. + fold::stacked(vec![ui::SIDEBAR_ROW_H; out.len()], 1.) + bottom };
         let rows = fold::springing(
             id(format!("aside-fold:{path}")),
             p.open,
             height,
-            div().child(self.tracks(trees, div().id("rows")).flex().flex_col().gap(px(1.)).when(!out.is_empty(), |d| d.pt(px(1.)).pb(px(6.))).children(out)),
+            div()
+                .child(self.tracks(trees, div().id("rows")).flex().flex_col().gap(px(1.)).when(!out.is_empty(), |d| d.pt(px(1.)).pb(px(bottom))).children(out)),
         );
         let to = path.to_string();
         let block = div().flex().flex_col().child(row).child(rows).on_drop(cx.listener(move |_, d: &DragRow, _, cx| {
@@ -446,6 +448,7 @@ impl Sidebar {
         let mut out = Vec::new();
         if let Some(pinned) = &s.pinned {
             let open = pinned.open;
+            let last = pinned.items.iter().rposition(|item| !matches!(item, PinnedItem::Tree { row: None, .. }));
             let head = ui::section_head("aside-pinned", icon("pin", 14., TEXT), "Pinned", open, None, false)
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::TogglePins)));
             let rows: Vec<(AnyElement, f32)> = pinned
@@ -453,7 +456,7 @@ impl Sidebar {
                 .iter()
                 .enumerate()
                 .map(|(at, item)| match item {
-                    PinnedItem::Project(b) => self.project_block(b, at, rf, cx),
+                    PinnedItem::Project(b) => self.project_block(b, at, Some(at) == last, rf, cx),
                     PinnedItem::Tree { key, row } => {
                         let row = row.as_ref().map(|r| self.tree_row(r, None, rf, cx));
                         let open = row.is_some();
@@ -502,7 +505,7 @@ impl Sidebar {
                         .into_any_element(),
                     ui::SIDEBAR_ROW_H,
                 )],
-                GroupBody::Blocks(blocks) => blocks.iter().enumerate().map(|(at, b)| self.project_block(b, at, rf, cx)).collect(),
+                GroupBody::Blocks(blocks) => blocks.iter().enumerate().map(|(at, b)| self.project_block(b, at, at + 1 == blocks.len(), rf, cx)).collect(),
             };
             let body = self.section_body(("aside-group-fold", gid as usize), open, rows, Section::Group(gid));
             out.push(
@@ -527,7 +530,7 @@ impl Sidebar {
             Tail::Other { blocks, headed } => (blocks, *headed),
         };
         let (blocks, headed) = blocks;
-        let rows: Vec<AnyElement> = blocks.iter().enumerate().map(|(at, b)| self.project_block(b, at, rf, cx).0).collect();
+        let rows: Vec<AnyElement> = blocks.iter().enumerate().map(|(at, b)| self.project_block(b, at, false, rf, cx).0).collect();
         let other = div().id("aside-other").flex().flex_col().gap(px(1.)).when(headed && (!rows.is_empty() || cx.has_active_drag()), |d| {
             d.child(
                 div()
