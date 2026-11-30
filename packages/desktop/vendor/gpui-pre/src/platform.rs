@@ -1351,6 +1351,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_traffic_light_position(&self, _position: Point<Pixels>) {}
     #[cfg(target_os = "macos")]
     fn set_traffic_lights_hidden(&self, _hidden: bool) {}
+    fn traffic_light_frames(&self) -> Option<[Bounds<Pixels>; 3]> {
+        None
+    }
     fn show_character_palette(&self) {}
     fn titlebar_double_click(&self, _is_resizable: bool, _is_minimizable: bool) {}
     fn on_move_tab_to_new_window(&self, _callback: Box<dyn FnMut()>) {}

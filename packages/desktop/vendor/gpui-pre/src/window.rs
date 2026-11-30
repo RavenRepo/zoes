@@ -3360,6 +3360,11 @@ impl Window {
         self.platform_window.set_traffic_lights_hidden(hidden);
     }
 
+    /// The macOS traffic light buttons' frames (close, minimize, zoom), in points from the window's top left corner.
+    pub fn traffic_light_frames(&self) -> Option<[Bounds<Pixels>; 3]> {
+        self.platform_window.traffic_light_frames()
+    }
+
     /// Sets the application identifier.
     pub fn set_app_id(&mut self, app_id: &str) {
         self.platform_window.set_app_id(app_id);

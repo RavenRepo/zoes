@@ -495,7 +495,7 @@ impl Desktop {
             .overflow_hidden()
             .when(out, |d| d.child(rail))
             .when(out && aside, |d| d.child(side))
-            .when(out && aside && at < 1., |d| d.child(drawer::drawn_lights(self.store.appearance.zoom_factor(), window.is_window_active())))
+            .when(out && aside && at < 1., |d| d.child(drawer::drawn_lights(self.store.appearance.zoom_factor(), window)))
     }
 
     /// `state` of a tree in `p`, as a row shows it: a host that can't be reached has nothing working, so its spinners stop.

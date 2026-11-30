@@ -1683,6 +1683,19 @@ impl PlatformWindow for MacWindow {
         state.move_traffic_light();
     }
 
+    fn traffic_light_frames(&self) -> Option<[Bounds<Pixels>; 3]> {
+        let state = self.0.lock();
+        let buttons = state.traffic_light_buttons()?;
+        let height = state.native_window().frame().size.height;
+        Some([&buttons.close, &buttons.minimize, &buttons.zoom].map(|button| {
+            let frame = button.convertRect_toView(button.bounds(), None);
+            Bounds::new(
+                point(px(frame.origin.x as f32), px((height - frame.origin.y - frame.size.height) as f32)),
+                size(px(frame.size.width as f32), px(frame.size.height as f32)),
+            )
+        }))
+    }
+
     fn scale_factor(&self) -> f32 {
         self.0.as_ref().lock().scale_factor()
     }

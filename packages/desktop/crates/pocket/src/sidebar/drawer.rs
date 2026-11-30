@@ -4,6 +4,7 @@
 use crate::desktop::Desktop;
 use crate::desktop::chrome::{LIGHTS_AT, RAIL, Screen, lights_hidden};
 use crate::region;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::time::{Duration, Instant};
 use theme::*;
@@ -15,7 +16,8 @@ const LINGER: Duration = Duration::from_millis(280);
 const EDGE: f32 = 8.;
 const INSET: f32 = 6.;
 const SLIDE: Duration = Duration::from_millis(220);
-/// The window's traffic lights, as AppKit draws them on macOS 26, in points: each button's side, and from one to the next.
+/// The window's traffic lights as AppKit draws them on macOS 26 for an app built with its SDK, in points: each button's
+/// side, and from one to the next.
 const LIGHT: f32 = 14.;
 const LIGHT_PITCH: f32 = 23.;
 
@@ -187,7 +189,7 @@ impl Desktop {
             .w(px(EDGE))
             .on_hover(cx.listener(|this, on: &bool, _, cx| this.point_drawer(Spot::Edge, *on, cx)));
         let drawer = &self.sidebar.read(cx).drawer;
-        let (open, opened) = (drawer.open, drawer.opened);
+        let (open, opened, hidden) = (drawer.open, drawer.opened, drawer.lights.is_some_and(|l| l.hidden));
         let panel = (open || drawer.leaving(Instant::now())).then(|| {
             self.sync_rail(cx);
             self.sync_aside(cx);
@@ -211,7 +213,7 @@ impl Desktop {
                 .on_hover(cx.listener(|this, on: &bool, _, cx| this.point_drawer(Spot::Drawer, *on, cx)))
                 .child(div().flex_none().h_full().child(region::cached(&self.sidebar.read(cx).rail, region::column(RAIL))))
                 .child(div().flex_none().h_full().child(region::cached(&self.sidebar, region::column(wide))))
-                .child(drawn_lights(self.store.appearance.zoom_factor(), window.is_window_active()))
+                .when(hidden, |d| d.child(drawn_lights(self.store.appearance.zoom_factor(), window)))
                 .with_animation(
                     (if open { "drawer-in" } else { "drawer-out" }, opened as usize),
                     Animation::new(SLIDE).with_easing(ease_out_quint()),
@@ -223,8 +225,8 @@ impl Desktop {
 }
 
 /// The window's traffic lights drawn where they sit, so whatever slides over the sidebar covers them.
-pub(crate) fn drawn_lights(zoom: f32, active: bool) -> Div {
-    let colours = if active {
+pub(crate) fn drawn_lights(zoom: f32, window: &Window) -> Div {
+    let colours = if window.is_window_active() {
         [(0xff5f57ff, 0xe2463fff), (0xfebc2eff, 0xe1a116ff), (0x28c840ff, 0x12ac28ff)]
     } else if is_dark() {
         [(0x2f2f2fff, 0x2f2f2fff); 3]
@@ -232,16 +234,58 @@ pub(crate) fn drawn_lights(zoom: f32, active: bool) -> Div {
         [(0xddddddff, 0xd1d1d1ff); 3]
     };
     // AppKit zooms where they sit but keeps the buttons their own size.
-    let (side, pitch) = (LIGHT / zoom, LIGHT_PITCH / zoom);
-    div().absolute().top(px(LIGHTS_AT)).left(px(LIGHTS_AT)).children(colours.into_iter().enumerate().map(|(i, (fill, ring))| {
-        div().absolute().left(px(pitch * i as f32)).size(px(side)).rounded_full().bg(rgba(fill)).border(px(0.5)).border_color(rgba(ring))
-    }))
+    let lights = colours.into_iter().zip(light_spots(window.traffic_light_frames())).map(|((fill, ring), spot)| {
+        let at = |v: f32| px(v / zoom);
+        div().absolute().left(at(spot.left)).top(at(spot.top)).size(at(spot.side)).rounded_full().bg(rgba(fill)).border(px(0.5)).border_color(rgba(ring))
+    });
+    div().absolute().top(px(LIGHTS_AT)).left(px(LIGHTS_AT)).children(lights)
+}
+
+/// A traffic light, in points from the first button's corner.
+#[derive(Debug, PartialEq)]
+struct LightSpot {
+    left: f32,
+    top: f32,
+    side: f32,
+}
+
+/// An app built before the macOS 26 SDK gets AppKit's classic buttons: 14×16, each round a 12pt light.
+fn light_spots(frames: Option<[Bounds<Pixels>; 3]>) -> [LightSpot; 3] {
+    let Some(frames) = frames else {
+        return [0., 1., 2.].map(|i| LightSpot { left: LIGHT_PITCH * i, top: 0., side: LIGHT });
+    };
+    let first = frames[0].origin;
+    frames.map(|f| {
+        let (w, h) = (f32::from(f.size.width), f32::from(f.size.height));
+        let side = if h > w { w - 2. } else { w };
+        LightSpot { left: f32::from(f.origin.x - first.x) + (w - side) / 2., top: f32::from(f.origin.y - first.y) + (h - side) / 2., side }
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Drawer, Lights, SLIDE, Spot};
+    use super::{Drawer, LightSpot, Lights, SLIDE, Spot, light_spots};
+    use gpui_kit::{Bounds, point, px, size};
     use std::time::Instant;
+
+    fn spots(lights: [(f32, f32, f32); 3]) -> [LightSpot; 3] {
+        lights.map(|(left, top, side)| LightSpot { left, top, side })
+    }
+
+    fn buttons(x: [f32; 3], w: f32, h: f32) -> Option<[Bounds<gpui_kit::Pixels>; 3]> {
+        Some(x.map(|x| Bounds::new(point(px(x), px(20.)), size(px(w), px(h)))))
+    }
+
+    #[test]
+    fn stand_in_lights_match_the_classic_buttons_of_an_app_built_before_the_macos_26_sdk() {
+        assert_eq!(light_spots(buttons([20., 40., 60.], 14., 16.)), spots([(1., 2., 12.), (21., 2., 12.), (41., 2., 12.)]));
+    }
+
+    #[test]
+    fn stand_in_lights_match_the_macos_26_buttons() {
+        assert_eq!(light_spots(buttons([20., 43., 66.], 14., 14.)), spots([(0., 0., 14.), (23., 0., 14.), (46., 0., 14.)]));
+        assert_eq!(light_spots(None), spots([(0., 0., 14.), (23., 0., 14.), (46., 0., 14.)]), "without the window's buttons");
+    }
 
     #[test]
     fn the_drawer_comes_out_only_if_the_pointer_is_still_on_the_edge_when_the_wait_ends() {
