@@ -34,6 +34,7 @@ pub(crate) struct Side {
     pub(crate) can_pair: bool,
     pub(crate) tailnet: Option<bool>,
     pub(crate) gh: GhSide,
+    pub(crate) washed: bool,
 }
 
 impl Default for Side {
@@ -57,6 +58,7 @@ impl Default for Side {
             can_pair: false,
             tailnet: None,
             gh: GhSide::default(),
+            washed: false,
         }
     }
 }
@@ -210,6 +212,7 @@ impl Desktop {
             can_pair: crate::modals::may_open(Overlay::PairPhone, &self.agents),
             tailnet: self.agents.host.as_ref().map(|h| h.tailnet),
             gh: if on(Section::Git) { self.gh_side(&projects, cx) } else { GhSide::default() },
+            washed: self.wash().is_some(),
         }
     }
 

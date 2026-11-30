@@ -3,7 +3,7 @@ mod popover;
 mod question;
 
 use crate::desktop::Desktop;
-use crate::desktop::chrome::Layout;
+use crate::desktop::chrome::{Layout, Screen};
 use crate::status::{self, Status};
 use crate::util::basename;
 use agents::{Agents, Decision, Permission, Question, Summary};
@@ -91,6 +91,10 @@ fn opening_tab(cards: &[Card]) -> Tab {
 
 fn mark_all_seen(cards: &[Card]) -> Vec<String> {
     cards.iter().filter(|c| Tab::of(c.status) == Tab::Updates).map(|c| c.agent.clone()).collect()
+}
+
+fn bell_shown(layout: Layout, screen: Screen, drawer_open: bool) -> bool {
+    screen != Screen::Settings && (layout != Layout::Focus || drawer_open)
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -218,8 +222,8 @@ impl Inbox {
         }
     }
 
-    pub(crate) fn hung_from(this: &Entity<Self>, bell: bool, cx: &App) -> Option<Entity<Self>> {
-        (this.read(cx).open && bell).then(|| this.clone())
+    pub(crate) fn hung_from(this: &Entity<Self>, cx: &App) -> Option<Entity<Self>> {
+        this.read(cx).open.then(|| this.clone())
     }
 
     fn lists(&self, replying: &Replying) -> bool {
@@ -366,10 +370,9 @@ impl Desktop {
         cx.notify();
     }
 
-    /// Focus shows no bell to hang the inbox from, so it shuts there.
     pub(crate) fn sync_inbox(&self, cx: &mut App) {
         let inbox = self.inbox(cx);
-        if self.layout == Layout::Focus && !self.sidebar.read(cx).drawer.open {
+        if !bell_shown(self.layout, self.screen, self.sidebar.read(cx).drawer.open) {
             inbox.update(cx, |i, cx| i.shut(cx));
         } else if inbox.read(cx).open {
             let (cards, observe_only) = (self.inbox_cards(cx), self.agents.observe_only());
@@ -441,7 +444,8 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Answers, Body, Card, Status, Tab, body, count, mark_all_seen, opening_tab, order};
+    use super::{Answers, Body, Card, Status, Tab, bell_shown, body, count, mark_all_seen, opening_tab, order};
+    use crate::desktop::chrome::{Layout, Screen};
     use agents::{Agents, Permission, Summary};
     use store::prefs::sidebar::InboxSort;
 
@@ -560,5 +564,14 @@ mod tests {
         let again = card("a", Status::Failed, 2);
         answers.forget_gone(std::slice::from_ref(&again));
         assert_eq!(answers.settled(&again), None);
+    }
+
+    #[test]
+    fn the_inbox_has_no_bell_on_settings_or_in_focus_without_the_drawer() {
+        assert!(bell_shown(Layout::Sidebars, Screen::Sessions, false));
+        assert!(bell_shown(Layout::Focus, Screen::Sessions, true));
+        assert!(!bell_shown(Layout::Focus, Screen::Sessions, false));
+        assert!(!bell_shown(Layout::Sidebars, Screen::Settings, false));
+        assert!(!bell_shown(Layout::Focus, Screen::Settings, true));
     }
 }

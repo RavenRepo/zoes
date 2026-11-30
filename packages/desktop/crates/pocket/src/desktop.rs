@@ -796,11 +796,10 @@ impl Render for Desktop {
         }
         self.sync_drawer(cx);
         self.sync_lights(window, cx);
-        let lead = shown.then(|| self.lead(!settings, window, cx));
-        let column = (shown && settings).then(|| {
-            let width = self.width(crate::desktop::chrome::Column::Projects, 272.);
-            self.settings.update(cx, |s, cx| s.nav(width, cx)).into_any_element()
-        });
+        self.sync_inbox(cx);
+        let lead = (shown && !settings).then(|| self.lead(window, cx));
+        let nav_width = self.width(crate::desktop::chrome::Column::Projects, 272.);
+        let column = (shown && settings).then(|| self.settings.update(cx, |s, cx| s.nav(nav_width, cx)).into_any_element());
         let wash = shown.then(|| self.wash_layer(window)).flatten();
         let fading = shown.then(|| self.fading_wash(window, cx)).flatten();
         let page = shown.then(|| {
@@ -815,7 +814,7 @@ impl Render for Desktop {
         let lead_width = self.lead_width(cx);
         let (column, page, workspace, lifted) = match wash {
             Some(_) if !settings => (None, None, None, Some(crate::spaces::wash::lifted(column, page, workspace, lead_width))),
-            Some(_) => (column, None, None, Some(crate::spaces::wash::lifted(None, page, workspace, lead_width))),
+            Some(_) => (column, None, None, Some(crate::spaces::wash::lifted(None, page, workspace, nav_width))),
             None => (column, page, workspace, None),
         };
         // The finder opened from the new-session page has no overlay under it.

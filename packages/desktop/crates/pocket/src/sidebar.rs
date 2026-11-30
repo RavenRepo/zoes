@@ -16,7 +16,7 @@ pub(crate) mod sessions;
 mod tree_card;
 
 use crate::desktop::Desktop;
-use crate::desktop::chrome::{Column, Layout, Overlay, RAIL, RowMenu, Side, id, state};
+use crate::desktop::chrome::{Column, Layout, Overlay, RAIL, RowMenu, Screen, Side, id, state};
 use crate::desktop::project::Placement;
 use crate::git_ui::pull_requests;
 use crate::glide::Glide;
@@ -467,22 +467,22 @@ impl Desktop {
         self.width(Column::Projects, 272.)
     }
 
-    /// How wide the lead column is now, as it moves between layouts.
+    /// How wide the lead column is now, as it moves between layouts; Settings, a page of its own, has none.
     pub(crate) fn lead_width(&self, cx: &App) -> f32 {
+        if self.screen == Screen::Settings {
+            return 0.;
+        }
         lead_width(self.sidebar.read(cx).lead.at(), RAIL + self.aside_width())
     }
 
-    /// The lead column: the rail and the sidebar beside it (unless `aside` is false, as on Settings, whose own list
-    /// stands in its place), and nothing in Focus. They keep their width as it narrows, so the page slides over them.
-    pub(crate) fn lead(&self, aside: bool, window: &Window, cx: &mut Context<Self>) -> Div {
-        self.sync_inbox(cx);
+    /// The lead column: the rail and the sidebar beside it, and nothing in Focus. They keep their width as it narrows,
+    /// so the page slides over them.
+    pub(crate) fn lead(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let (at, wide) = (self.sidebar.read(cx).lead.at(), self.aside_width());
         let out = at > 0.;
         if out {
             self.sync_rail(cx);
-            if aside {
-                self.sync_aside(cx);
-            }
+            self.sync_aside(cx);
         }
         let rail = div().flex_none().h_full().child(region::cached(&self.sidebar.read(cx).rail, region::column(RAIL)));
         let side = div().flex_none().h_full().child(region::cached(&self.sidebar, region::column(wide)));
@@ -491,11 +491,10 @@ impl Desktop {
             .flex()
             .flex_none()
             .h_full()
-            .w(px(lead_width(at, RAIL + if aside { wide } else { 0. })))
+            .w(px(lead_width(at, RAIL + wide)))
             .overflow_hidden()
-            .when(out, |d| d.child(rail))
-            .when(out && aside, |d| d.child(side))
-            .when(out && aside && at < 1., |d| d.child(drawer::drawn_lights(self.store.appearance.zoom_factor(), window)))
+            .when(out, |d| d.child(rail).child(side))
+            .when(out && at < 1., |d| d.child(drawer::drawn_lights(self.store.appearance.zoom_factor(), window)))
     }
 
     /// `state` of a tree in `p`, as a row shows it: a host that can't be reached has nothing working, so its spinners stop.
@@ -537,7 +536,7 @@ impl Desktop {
             tools: self.tools_in_aside(cx).then(|| Tools {
                 search_keys: crate::settings::hint(&crate::actions::OpenPalette, cx).unwrap_or_default(),
                 unseen: crate::inbox::count(&self.agents),
-                inbox: Inbox::hung_from(&self.sidebar.read(cx).inbox, true, cx),
+                inbox: Inbox::hung_from(&self.sidebar.read(cx).inbox, cx),
             }),
             update: self.updates.update.clone(),
             star: self.star.read(cx).visible().then(|| self.star.clone()),

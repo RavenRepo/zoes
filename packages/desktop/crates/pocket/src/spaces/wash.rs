@@ -137,8 +137,8 @@ pub(crate) fn field_glass<E: Styled>(e: E, reduce_transparency: bool) -> E {
 }
 
 /// The page, and the column and workspace panel either side of it, lifted onto the wash as one card. It sits in from
-/// the left too once the lead column, `lead` wide, is put away, easing in as the column narrows past the rail.
-pub(crate) fn lifted(column: Option<AnyElement>, page: Option<AnyElement>, workspace: Option<Div>, lead: f32) -> Div {
+/// the left too once what's beside it, `beside` wide (the lead column, or Settings' nav), narrows past the rail.
+pub(crate) fn lifted(column: Option<AnyElement>, page: Option<AnyElement>, workspace: Option<Div>, beside: f32) -> Div {
     let card = div()
         .size_full()
         .flex()
@@ -148,7 +148,7 @@ pub(crate) fn lifted(column: Option<AnyElement>, page: Option<AnyElement>, works
         .children(column)
         .children(page)
         .children(workspace);
-    let left = INSET * (1. - (lead / crate::desktop::chrome::RAIL).clamp(0., 1.));
+    let left = INSET * (1. - (beside / crate::desktop::chrome::RAIL).clamp(0., 1.));
     div().flex_1().min_w_0().h_full().p(px(INSET)).pl(px(left)).flex().child(card)
 }
 

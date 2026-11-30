@@ -1304,6 +1304,7 @@ impl Settings {
             .children(advanced);
         let column = column.w_full().max_w(px(704.)).px(px(32.)).pt(px(22.)).pb(px(96.)).flex().flex_col().gap(px(22.));
         ui::page(div())
+            .when(self.side.washed, |d| d.rounded(px(crate::spaces::wash::CARD_RADIUS)))
             .relative()
             .flex_1()
             .min_w_0()
