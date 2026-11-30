@@ -83,6 +83,7 @@ fn tag_view(t: Tag) -> AnyElement {
         Tag::Ready => row.text_color(SUCCESS_TEXT).child(ui::seal(13.)).child("Ready"),
         Tag::NotReady => row.text_color(WAITING_TEXT).child("Not ready"),
         Tag::SummaryOnly => row.text_color(WAITING_TEXT).child("Summary only"),
+        Tag::Unsupported => row.text_color(TEXT_3).child("Not supported yet"),
     }
     .into_any_element()
 }
@@ -140,9 +141,9 @@ impl HandoffState {
     }
 
     fn pick_sheet(&mut self, cx: &mut Context<Self>) -> Div {
-        let online: Vec<&HostRow> = self.hosts.iter().filter(|h| h.online).collect();
         let h = self.open.as_ref().expect("open");
         let s = &h.source;
+        let online: Vec<&HostRow> = self.hosts.iter().filter(|row| row.online && row.id != s.machine()).collect();
         let title = header("Move to a host".into(), self.close_button(cx));
         if online.is_empty() {
             let empty = div()
@@ -209,7 +210,7 @@ impl HandoffState {
         let t = tag(h.probe(), conversation);
         let mut body = vec![title, sub(format!("“{}” · {}", s.title, s.agent_name)), label("Host".into()), boxed(rows)];
         if let Some(p) = h.probe().filter(|p| !p.problems.is_empty()) {
-            body.push(label(format!("Fix on {host_name}, then check again")));
+            body.push(label(if t == Tag::Unsupported { host_name.clone() } else { format!("Fix on {host_name}, then check again") }));
             body.push(boxed(p.problems.iter().enumerate().map(|(i, problem)| self.fix_row(i, problem, &picked, &host_name, &s.agent_name, cx)).collect()));
         } else if let Some(why) = &s.why_not {
             body.push(
@@ -278,7 +279,9 @@ impl HandoffState {
                     cx.notify();
                 }))
             }
-            Primary::Waiting => button("handoff-go", Variant::Primary, if conversation { "Move" } else { "Review summary…" }).opacity(0.4).cursor_default(),
+            Primary::Waiting | Primary::Unsupported => {
+                button("handoff-go", Variant::Primary, if conversation { "Move" } else { "Review summary…" }).opacity(0.4).cursor_default()
+            }
         };
         body.push(foot(vec![cancel, go]));
         sheet(body)
@@ -337,7 +340,7 @@ impl HandoffState {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(problem.title(host_name, agent)))
                     .children(problem.why().map(|w| div().mt(px(1.)).text_size(px(12.5)).text_color(TEXT_3).child(w)))
                     .children(command)
-                    .when(*problem != Problem::Offline, |d| d.child(div().mt(px(8.)).flex().child(terminal))),
+                    .when(!matches!(problem, Problem::Offline | Problem::Windows), |d| d.child(div().mt(px(8.)).flex().child(terminal))),
             )
             .into_any_element()
     }
@@ -473,14 +476,20 @@ impl HandoffState {
         let host = self.name(&id);
         let agent = h.source.agent_name.clone();
         let step = h.run.as_ref().and_then(|r| r.step());
-        let mac = if h.run.as_ref().is_some_and(Run::stopped_turn) { "This session is still here; its turn stopped." } else { "Nothing changed on this Mac." };
-        let online = self.online(&id);
-        let (title, body) = if !online {
-            (format!("{host} went offline"), format!("{mac} It retries when {host} is back."))
+        let source = h.source.machine();
+        let mac = if h.run.as_ref().is_some_and(Run::stopped_turn) {
+            "This session is still here; its turn stopped.".to_string()
+        } else {
+            format!("Nothing changed on {}.", self.sentence_name(source))
+        };
+        let gone = super::gone(&id, h.run.as_ref().is_some_and(Run::uses_source).then_some(source), |m| self.online(m));
+        let online = gone.is_none();
+        let (title, body) = if let Some(gone) = gone.map(|m| self.name(m)) {
+            (format!("{gone} went offline"), format!("{mac} It retries when {gone} is back."))
         } else if step == Some(Step::Check) {
             (format!("The conversation didn’t open on {host}"), format!("{agent} opened empty there. {mac}"))
         } else {
-            (format!("The move to {host} stopped"), mac.to_string())
+            (format!("The move to {host} stopped"), mac)
         };
         sheet([
             header(title, self.close_button(cx)),
@@ -499,7 +508,10 @@ impl HandoffState {
         let host = self.name(h.host.as_deref().unwrap_or_default());
         let agent = h.source.agent_name.clone();
         let (title, lede) = if h.source.conversation() {
-            (format!("{agent} made it to {host}!"), "It picks up where you left off. You can close this Mac.".to_string())
+            (
+                format!("{agent} made it to {host}!"),
+                format!("It picks up where you left off. {}", super::free_to_close(&self.name(h.source.machine()), h.source.machine())),
+            )
         } else {
             (format!("A fresh {agent} is up on {host}"), "It starts from your summary and all the code. This session stays open here.".to_string())
         };

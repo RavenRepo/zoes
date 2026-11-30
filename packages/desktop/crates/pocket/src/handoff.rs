@@ -1,4 +1,5 @@
-//! Handing a session on this Mac off to a connected host: the code, and the conversation where it can move.
+//! Handing a session off from the machine it runs on, this Mac or a host, to another: the code, and the conversation
+//! where it can move.
 
 mod cheer;
 mod view;
@@ -45,7 +46,7 @@ pub(crate) struct Source {
     pub model: String,
     pub effort: String,
     pub working: bool,
-    /// The project's folder name on this Mac.
+    /// The project's folder name on its machine.
     pub repo: String,
     pub branch: String,
     pub files: usize,
@@ -62,6 +63,10 @@ impl Source {
         self.why_not.is_none()
     }
 
+    pub fn machine(&self) -> &str {
+        machine_of(&self.cwd).0
+    }
+
     /// Whether the host's session is checked for this one's messages. Only a pocketd with `caps` naming fork history
     /// shows it before the first prompt, and Codex forks in its TUI.
     pub fn awaits_history(&self, caps: &[String]) -> bool {
@@ -76,11 +81,14 @@ pub(crate) enum Tag {
     Ready,
     NotReady,
     SummaryOnly,
+    /// It runs Windows: nothing to fix there, nothing to move to yet.
+    Unsupported,
 }
 
 pub(crate) fn tag(probe: Option<&Probe>, conversation: bool) -> Tag {
     match probe {
         None => Tag::Checking,
+        Some(p) if p.problems.contains(&Problem::Windows) => Tag::Unsupported,
         Some(p) if !p.ready() => Tag::NotReady,
         Some(_) if conversation => Tag::Ready,
         Some(_) => Tag::SummaryOnly,
@@ -121,9 +129,10 @@ pub(crate) enum Primary {
     WriteSummary,
     /// The host is still being checked.
     Waiting,
+    Unsupported,
 }
 
-/// `drafted`: this Mac had a conversation to draft the summary from.
+/// `drafted`: the desktop had a conversation to draft the summary from.
 pub(crate) fn primary(tag: Tag, drafted: bool) -> Primary {
     match tag {
         Tag::Checking => Primary::Waiting,
@@ -131,7 +140,18 @@ pub(crate) fn primary(tag: Tag, drafted: bool) -> Primary {
         Tag::Ready => Primary::HandOff,
         Tag::SummaryOnly if drafted => Primary::ReviewSummary,
         Tag::SummaryOnly => Primary::WriteSummary,
+        Tag::Unsupported => Primary::Unsupported,
     }
+}
+
+/// Of a run's destination and, when its step runs there, its source, the first that `online` says isn't connected.
+pub(crate) fn gone<'a>(destination: &'a str, source: Option<&'a str>, online: impl Fn(&str) -> bool) -> Option<&'a str> {
+    std::iter::once(destination).chain(source).find(|m| !online(m))
+}
+
+/// Whether a machine whose pocketd reports `os` can take part in a handoff.
+fn takes_part(os: Option<&str>) -> bool {
+    os != Some("windows")
 }
 
 /// A step's result.
@@ -190,9 +210,14 @@ impl Run {
         }
     }
 
-    /// Whether the run already stopped the agent's turn on this Mac.
+    /// Whether the run already stopped the agent's turn on the source.
     pub fn stopped_turn(&self) -> bool {
         self.steps.first() == Some(&Step::Stop) && self.at > 0
+    }
+
+    /// Whether the step it's at runs on the source, so the source going offline stops it.
+    pub fn uses_source(&self) -> bool {
+        matches!(self.step(), Some(Step::Stop | Step::Pack | Step::Conversation))
     }
 
     /// Cancelling is offered until the host's agent starts.
@@ -238,9 +263,10 @@ impl Handoff {
         self.probes.get(self.host.as_deref()?)
     }
 
-    /// Whether the run stopped while handing off to `host`, so it goes on once that host is back.
+    /// Whether the run stopped while handing off from or to `host`, so it goes on once that host is back.
     pub fn stopped_on(&self, host: &str) -> bool {
-        self.host.as_deref() == Some(host) && self.run.as_ref().is_some_and(|r| r.failed.is_some())
+        let Some(run) = self.run.as_ref().filter(|r| r.failed.is_some()) else { return false };
+        self.host.as_deref() == Some(host) || (self.source.machine() == host && run.uses_source())
     }
 
     /// Picks the first host in `online` unless the picked one still is.
@@ -256,10 +282,10 @@ pub(crate) fn menu_label(underway: bool) -> &'static str {
     if underway { "Show move" } else { "Move to a host…" }
 }
 
-/// How a session of this Mac reads while it's handed off, and after.
+/// How a session reads while it's handed off, and after.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Mark {
-    /// Underway to the host, by id.
+    /// Underway to a machine, by id.
     Moving(String),
     /// Stopped at a failed step; the session is still here.
     Stopped,
@@ -361,6 +387,15 @@ impl HandoffState {
     fn online(&self, id: &str) -> bool {
         self.hosts.iter().any(|h| h.id == id && h.online)
     }
+
+    /// Machine `id`'s name mid-sentence, where this Mac's reads in lower case.
+    fn sentence_name(&self, id: &str) -> String {
+        if id == THIS_MAC { "this Mac".into() } else { self.name(id) }
+    }
+}
+
+pub(crate) fn free_to_close(name: &str, machine: &str) -> String {
+    if machine == THIS_MAC { "You can close this Mac.".into() } else { format!("{name} can be shut down.") }
 }
 
 /// What `next_step` reads of the handoff before running its step, so the step runs with the sheet's `Entity` free.
@@ -377,9 +412,41 @@ struct Now {
     host: String,
 }
 
-/// This Mac, as the handoff's source.
-fn source_machine() -> Arc<dyn handoff::Host> {
-    Arc::new(handoff::Local { home: crate::modals::form::home(), shared: crate::modals::form::shared() })
+/// The id a handoff gives this Mac among the hosts, as a source or a destination. A host's id is a slug, never this.
+pub(crate) const THIS_MAC: &str = "@this-mac";
+
+/// A key is a path on this Mac, or a host's path under `//<id>`.
+pub(crate) fn machine_of(key: &str) -> (&str, &str) {
+    match hosts::split(key) {
+        (Some(id), path) => (id, path),
+        (None, path) => (THIS_MAC, path),
+    }
+}
+
+fn key_on(id: &str, path: &str) -> String {
+    if id == THIS_MAC { path.to_string() } else { hosts::place(id, path) }
+}
+
+pub(crate) fn host_of(id: &str) -> Option<&str> {
+    (id != THIS_MAC).then_some(id)
+}
+
+/// `None` while a host isn't connected.
+fn machine(id: &str) -> Option<Arc<dyn handoff::Host>> {
+    if id == THIS_MAC {
+        return Some(Arc::new(handoff::Local { home: crate::modals::form::home(), shared: crate::modals::form::shared() }));
+    }
+    hosts::remote::connected(id).map(|c| c as Arc<dyn handoff::Host>)
+}
+
+/// This Mac first, unless it runs Windows, then the hosts in `online`; never `source`, the machine the session is on.
+fn destinations(source: &str, online: Vec<String>, here: bool) -> Vec<String> {
+    here.then(|| THIS_MAC.to_string()).into_iter().chain(online).filter(|id| id != source).collect()
+}
+
+/// Whether a session in the desktop's `cwd` can move: Windows machines, whose paths don't start at `/`, can't yet.
+fn movable(cwd: &str) -> bool {
+    hosts::split(cwd).1.starts_with('/')
 }
 
 /// Whether the host's session shows the conversation: open under its id, and holding its messages when they're awaited.
@@ -388,35 +455,35 @@ fn shows_conversation(opened: bool, awaits: bool, items: usize) -> bool {
 }
 
 impl Desktop {
-    /// Whether agent `s` can be handed off: a session on this Mac, on a desktop that may start sessions.
+    /// Whether agent `s` can be handed off: a session not on Windows, on a desktop that may start sessions.
     pub(crate) fn can_hand_off(&self, s: &agents::Summary) -> bool {
-        !self.agents.observe_only() && hosts::split(&s.cwd).0.is_none() && s.cwd.starts_with('/')
+        !self.agents.observe_only() && movable(&s.cwd)
     }
 
-    /// The connected hosts, in the switcher's order.
-    fn online_hosts(&self) -> Vec<String> {
-        self.fleet.hosts.list.iter().filter(|h| self.fleet.hosts.links.online(&h.id)).map(|h| h.id.clone()).collect()
+    pub(crate) fn destinations(&self, source: &str) -> Vec<String> {
+        let online = self.fleet.hosts.list.iter().filter(|h| self.fleet.hosts.links.online(&h.id)).map(|h| h.id.clone()).collect();
+        destinations(source, online, !cfg!(windows))
+    }
+
+    pub(crate) fn machine_label(&self, id: &str) -> String {
+        self.space_name(&Space::on(host_of(id)))
     }
 
     pub(crate) fn handoff_view(&mut self, cx: &mut Context<Self>) -> Div {
         let order = self.space_order();
-        let hosts = self
-            .fleet
-            .hosts
-            .list
-            .iter()
-            .map(|h| {
-                let space = Space::on(Some(&h.id));
-                HostRow {
-                    id: h.id.clone(),
-                    name: self.host_name(&h.id),
-                    address: h.address(),
-                    glyph: self.space_glyph(&space),
-                    colour: self.space_colour(&space, &order),
-                    online: self.fleet.hosts.links.online(&h.id),
-                }
-            })
-            .collect();
+        let row = |id: &str, address: String, online: bool| {
+            let space = Space::on(host_of(id));
+            HostRow {
+                id: id.to_string(),
+                name: self.machine_label(id),
+                address,
+                glyph: self.space_glyph(&space),
+                colour: self.space_colour(&space, &order),
+                online,
+            }
+        };
+        let mut hosts: Vec<HostRow> = (!cfg!(windows)).then(|| row(THIS_MAC, String::new(), true)).into_iter().collect();
+        hosts.extend(self.fleet.hosts.list.iter().map(|h| row(&h.id, h.address(), self.fleet.hosts.links.online(&h.id))));
         let (names, capturing) = (self.store.sidebar.space_names.clone(), self.capturing);
         self.handoff.update(cx, |h, _| h.show(hosts, names, capturing));
         div().absolute().inset_0().child(self.handoff.clone())
@@ -503,26 +570,30 @@ impl Desktop {
         self.check_hosts(cx);
     }
 
-    /// Checks every connected host for what the handoff needs.
+    /// Checks every machine the session can move to for what the handoff needs.
     pub(crate) fn check_hosts(&mut self, cx: &mut Context<Self>) {
-        let online = self.online_hosts();
         let projects = self.projects(cx);
+        let Some(source) = self.handoff.read(cx).open.as_ref().map(|h| h.source.clone()) else { return };
+        let online = self.destinations(source.machine());
         let checking = self.handoff.update(cx, |h, _| {
             let h = h.open.as_mut()?;
             h.keep_host(&online);
             h.probes.clear();
             h.generation = next_generation();
-            Some((h.generation, h.source.clone()))
+            Some(h.generation)
         });
-        let Some((generation, source)) = checking else { return };
+        let Some(generation) = checking else { return };
         for id in online {
-            let on_host: Vec<String> = projects.iter().filter(|p| hosts::split(p).0 == Some(id.as_str())).map(|p| hosts::split(p).1.to_string()).collect();
+            let on_machine: Vec<String> = projects.iter().map(|p| machine_of(p)).filter(|(m, _)| *m == id).map(|(_, p)| p.to_string()).collect();
             let s = source.clone();
             let host = id.clone();
             let executor = cx.background_executor().clone();
             let task = cx.background_executor().spawn(async move {
                 // A host's link turns online before its pocketd is asked for status and registered.
-                let mut client = hosts::remote::connected(&host);
+                let mut client = match host.as_str() {
+                    THIS_MAC => Some(Arc::new(hosts::remote::Client::to(THIS_MAC, daemon::Endpoint::own()))),
+                    _ => hosts::remote::connected(&host),
+                };
                 for _ in 0..CONNECT_TRIES {
                     if client.is_some() {
                         break;
@@ -530,12 +601,20 @@ impl Desktop {
                     executor.timer(POLL).await;
                     client = hosts::remote::connected(&host);
                 }
-                let Some(client) = client else { return (Probe { project: None, problems: vec![Problem::Offline] }, vec![]) };
-                let source = source_machine();
-                let origin = handoff::pack::origin(&*source, &s.cwd);
+                let status = client.and_then(|c| c.status().ok());
+                if !takes_part(status.as_ref().map(|i| i.os.as_str())) {
+                    return (Probe { project: None, problems: vec![Problem::Windows] }, vec![]);
+                }
+                let caps = status.map(|i| i.caps).unwrap_or_default();
+                let Some(destination) = machine(&host) else { return (Probe { project: None, problems: vec![Problem::Offline] }, vec![]) };
+                let (from, path) = machine_of(&s.cwd);
+                let source = machine(from);
+                let origin = source.as_ref().and_then(|m| handoff::pack::origin(&**m, path));
                 let w = Wanted { origin: origin.as_deref(), repo: &s.repo, branch: &s.branch, agent: Some(&s.provider) };
-                let caps = client.status().map(|i| i.caps).unwrap_or_default();
-                (handoff::checks::probe(&*client, &on_host, &w, &|oid| handoff::pack::holds(&*source, &s.cwd, oid)), caps)
+                // A source out of reach can't say what its branch holds; Pack finds it offline rather than the probe calling
+                // the branch taken.
+                let holds = |oid: &str| source.as_ref().is_none_or(|m| handoff::pack::holds(&**m, path, oid));
+                (handoff::checks::probe(&*destination, &on_machine, &w, &holds), caps)
             });
             cx.spawn(async move |this, cx| {
                 let (probe, caps) = task.await;
@@ -602,10 +681,16 @@ impl Desktop {
             return cx.notify();
         };
         let id = format!("{}-{}", basename(&source.cwd), crate::util::now_ms());
-        let Some(client) = hosts::remote::connected(&host) else {
-            let name = self.host_name(&host);
+        let Some(client) = machine(&host) else {
+            let name = self.machine_label(&host);
             return self.step_failed(generation, format!("{name} went offline"), cx);
         };
+        let (from, path) = machine_of(&source.cwd);
+        let (origin, path) = (machine(from), path.to_string());
+        if origin.is_none() && matches!(step, Step::Stop | Step::Pack | Step::Conversation) {
+            let name = self.machine_label(from);
+            return self.step_failed(generation, format!("{name} went offline"), cx);
+        }
         match step {
             Step::Stop => {
                 self.outbox.interrupt(&source.agent);
@@ -618,7 +703,10 @@ impl Desktop {
                     cx,
                 );
             }
-            Step::Pack => self.in_background(generation, move || handoff::pack::pack(&*source_machine(), &source.cwd, &id).map(Landed::Packed), cx),
+            Step::Pack => {
+                let Some(origin) = origin else { return };
+                self.in_background(generation, move || handoff::pack::pack(&*origin, &path, &id).map(Landed::Packed), cx);
+            }
             Step::Send => {
                 let Some(pack) = pack else { return };
                 self.in_background(generation, move || handoff::place::send(&*client, &pack, &id).map(Landed::Sent), cx);
@@ -627,16 +715,18 @@ impl Desktop {
                 let (Some(pack), Some(bundle), Some(project)) = (pack, bundle, project) else { return };
                 let name = basename(&source.cwd);
                 let given = self.tree_of(&source.cwd, cx).and_then(|t| self.agents.given_name(&t).map(String::from));
+                // On this Mac it goes with the user's other worktrees; a host keeps its own in its shared home.
+                let root = (host == THIS_MAC).then(|| self.store.worktrees_dir(&project, &crate::modals::form::shared()));
                 let task = cx.background_executor().spawn({
                     let client = client.clone();
-                    async move { handoff::place::worktree(&*client, &project, &name, &bundle, &pack) }
+                    async move { handoff::place::worktree(&*client, &project, root.as_deref(), &name, &bundle, &pack) }
                 });
                 cx.spawn(async move |this, cx| {
                     let placed = task.await;
                     this.update(cx, |d, cx| match placed {
                         Ok(p) if d.handoff.read(cx).open.as_ref().is_some_and(|h| h.generation == generation) => {
                             if let Some(given) = &given {
-                                let tree = hosts::place(&host, &p.path);
+                                let tree = key_on(&host, &p.path);
                                 d.outbox.rename(&tree, given);
                                 d.agents.set_name(&tree, given);
                             }
@@ -651,8 +741,8 @@ impl Desktop {
                 .detach();
             }
             Step::Conversation => {
-                let (Some(placed), Some(session)) = (placed, source.session.clone()) else { return };
-                let machine = source_machine();
+                let (Some(placed), Some(session), Some(origin)) = (placed, source.session.clone(), origin) else { return };
+                let missing = format!("{} has no copy of the conversation", self.machine_label(from));
                 let framed = caps.iter().any(|c| c == APPEND_CAP);
                 let (tx, mut rx) = mpsc::unbounded();
                 cx.spawn(async move |this, cx| {
@@ -666,19 +756,18 @@ impl Desktop {
                 self.in_background(
                     generation,
                     move || {
-                        let t = handoff::transcript::find(&*machine, &source.provider, &session)
-                            .ok_or_else(|| "This Mac has no copy of the conversation".to_string())?;
-                        let from = handoff::transcript::paths(&*machine, &source.cwd);
+                        let t = handoff::transcript::find(&*origin, &source.provider, &session).ok_or(missing)?;
+                        let from = handoff::transcript::paths(&*origin, &path);
                         let from: Vec<&str> = from.iter().map(String::as_str).collect();
                         let mut sent = |done, of| _ = tx.unbounded_send((done, of));
-                        handoff::transcript::carry(&*machine, &*client, &t, &from, &placed.path, framed, &mut sent).map(|_| Landed::Carried)
+                        handoff::transcript::carry(&*origin, &*client, &t, &from, &placed.path, framed, &mut sent).map(|_| Landed::Carried)
                     },
                     cx,
                 );
             }
             Step::Start => {
                 let Some(placed) = placed else { return };
-                let cwd = hosts::place(&host, &placed.path);
+                let cwd = key_on(&host, &placed.path);
                 // A retry takes up the agent a slow first try started rather than starting a second.
                 if let Some(found) = self.agents.list.iter().find(|s| s.cwd == cwd).map(|s| s.id.clone()) {
                     return self.step_landed(generation, Landed::Started(found), cx);
@@ -691,7 +780,7 @@ impl Desktop {
                     account: crate::accounts::BUILT_IN.into(),
                     ..LaunchPick::default()
                 };
-                let mut spec = pick.spec(&hosts::place(&host, &placed.project), json!({"worktree": hosts::place(&host, &placed.path)}), &prompt);
+                let mut spec = pick.spec(&key_on(&host, &placed.project), json!({"worktree": cwd}), &prompt);
                 self.store.agents.launch(&mut spec, &self.agents, &self.efforts_on(&source.provider, &source.model));
                 if let Some(session) = source.session.clone().filter(|_| source.conversation()) {
                     spec["fork"] = session.into();
@@ -699,23 +788,23 @@ impl Desktop {
                     spec["plan"] = false.into();
                 }
                 // pocketd starts sessions only in projects it was told of; a clone made by following a fix isn't yet.
-                let project = hosts::place(&host, &placed.project);
+                let project = key_on(&host, &placed.project);
                 if !self.store.projects.contains(&project) {
                     self.store.projects.push(project);
                     self.store.save();
                     self.publish_registry(cx);
                 }
                 if self.send_create(spec, cx).is_none() {
-                    let name = self.host_name(&host);
+                    let name = self.machine_label(&host);
                     return self.step_failed(generation, format!("{name} went offline"), cx);
                 }
-                let failure = format!("{} didn’t start on {}", source.agent_name, self.host_name(&host));
+                let failure = format!("{} didn’t start on {}", source.agent_name, self.machine_label(&host));
                 self.wait_for(generation, START, &failure, move |d| d.agents.list.iter().find(|s| s.cwd == cwd).map(|s| Landed::Started(s.id.clone())), cx);
             }
             Step::Check => {
                 let Some(started) = started else { return };
                 let awaits = source.awaits_history(&caps);
-                let failure = format!("The conversation didn’t open on {}", self.host_name(&host));
+                let failure = format!("The conversation didn’t open on {}", self.machine_label(&host));
                 self.outbox.timeline(&started);
                 self.wait_for(
                     generation,
@@ -847,7 +936,7 @@ impl Desktop {
                 self.close_pane(&term, cx);
             }
         }
-        let Some(client) = hosts::remote::connected(&host) else { return };
+        let Some(client) = machine(&host) else { return };
         cx.background_executor().spawn(async move { handoff::place::undo(&*client, &placed) }).detach();
     }
 
@@ -891,13 +980,13 @@ impl Desktop {
     }
 
     fn mark_host(&self, m: &Mark) -> String {
-        m.host().map(|h| self.host_name(h)).unwrap_or_default()
+        m.host().map(|h| self.machine_label(h)).unwrap_or_default()
     }
 
     /// A shell on host `id` for fixing what the check found, in its checkout of the project, else any project there.
     pub(crate) fn open_host_shell(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let found = self.handoff.read(cx).open.as_ref().and_then(|h| h.probes.get(id)).and_then(|p| p.project.clone()).map(|p| hosts::place(id, &p));
-        let Some(project) = found.or_else(|| self.projects(cx).into_iter().find(|p| hosts::split(p).0 == Some(id))) else { return };
+        let found = self.handoff.read(cx).open.as_ref().and_then(|h| h.probes.get(id)).and_then(|p| p.project.clone()).map(|p| key_on(id, &p));
+        let Some(project) = found.or_else(|| self.projects(cx).into_iter().find(|p| machine_of(p).0 == id)) else { return };
         self.close_overlay(window, cx);
         self.select_tree(project, None, cx);
         self.new_shell(workspace::Place::Pane(None), cx);
@@ -906,7 +995,10 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Awaiting, FORK_HISTORY_CAP, Handoff, Landed, Mark, Primary, Run, Source, Stage, Tag, mark, primary, shows_conversation, tag};
+    use super::{
+        Awaiting, FORK_HISTORY_CAP, Handoff, Landed, Mark, Primary, Run, Source, Stage, THIS_MAC, Tag, destinations, free_to_close, gone, key_on, machine_of,
+        mark, movable, primary, shows_conversation, tag, takes_part,
+    };
     use handoff::Step;
     use handoff::checks::{Probe, Problem};
 
@@ -1081,5 +1173,69 @@ mod tests {
         run.land(Landed::Stopped);
         assert!(run.stopped_turn());
         assert!(!Run { at: 2, ..Run::new(false, true) }.stopped_turn());
+    }
+
+    #[test]
+    fn a_session_moves_to_this_mac_or_any_connected_host_but_never_to_its_own_machine() {
+        let online = || vec!["devbox".to_string(), "mini".to_string()];
+        assert_eq!(destinations(THIS_MAC, online(), true), vec!["devbox", "mini"]);
+        assert_eq!(destinations("devbox", online(), true), vec![THIS_MAC, "mini"]);
+        assert_eq!(destinations("devbox", vec!["devbox".into()], true), vec![THIS_MAC]);
+        assert_eq!(destinations("devbox", online(), false), vec!["mini"], "a desktop on Windows can't take one");
+    }
+
+    #[test]
+    fn a_key_names_its_machine_and_path_and_back() {
+        assert_eq!(machine_of("//devbox/home/dev/app"), ("devbox", "/home/dev/app"));
+        assert_eq!(machine_of("/Users/me/app"), (THIS_MAC, "/Users/me/app"));
+        assert_eq!(key_on("devbox", "/home/dev/app"), "//devbox/home/dev/app");
+        assert_eq!(key_on(THIS_MAC, "/Users/me/app"), "/Users/me/app");
+    }
+
+    #[test]
+    fn a_session_on_a_host_moves_but_one_on_windows_does_not() {
+        assert!(movable("/Users/me/app"));
+        assert!(movable("//devbox/home/dev/app"));
+        assert!(!movable("//winbox/C:/Users/me/app"));
+        assert!(!movable(r"C:\Users\me\app"));
+    }
+
+    #[test]
+    fn a_stopped_run_goes_on_when_its_destination_comes_back_and_its_source_too_while_at_a_source_step() {
+        let mut h = Handoff::new(Source { cwd: "//devbox/home/dev/app".into(), ..Source::default() }, Some("mini".into()));
+        h.run = Some(Run::new(false, true));
+        assert!(!h.stopped_on("devbox"), "a run still going waits for nothing");
+        h.run.as_mut().unwrap().failed = Some("devbox went offline".into());
+        assert!(h.stopped_on("devbox"), "Pack runs on the source");
+        assert!(h.stopped_on("mini"));
+        assert!(!h.stopped_on("other"));
+        h.run.as_mut().unwrap().at = 2;
+        assert_eq!(h.run.as_ref().unwrap().step(), Some(Step::Worktree));
+        assert!(!h.stopped_on("devbox"), "the worktree is made on the destination");
+        assert!(h.stopped_on("mini"));
+    }
+
+    #[test]
+    fn the_done_sheet_says_this_mac_can_close_or_the_host_left_can_shut_down() {
+        assert_eq!(free_to_close("This Mac", THIS_MAC), "You can close this Mac.");
+        assert_eq!(free_to_close("devbox", "devbox"), "devbox can be shut down.");
+    }
+
+    #[test]
+    fn a_windows_machine_reads_not_supported_with_nothing_to_press_while_others_take_part() {
+        let windows = Probe { project: None, problems: vec![Problem::Windows] };
+        assert_eq!(tag(Some(&windows), true), Tag::Unsupported);
+        assert_eq!(primary(Tag::Unsupported, true), Primary::Unsupported);
+        assert!(!takes_part(Some("windows")));
+        assert!(takes_part(Some("darwin")) && takes_part(Some("linux")));
+        assert!(takes_part(None), "a pocketd that didn't answer is found offline by the probe instead");
+    }
+
+    #[test]
+    fn a_stopped_run_names_whichever_machine_went_offline_the_destination_first() {
+        assert_eq!(gone("mini", Some("devbox"), |_| true), None);
+        assert_eq!(gone("mini", Some("devbox"), |m| m != "devbox"), Some("devbox"));
+        assert_eq!(gone("mini", Some("devbox"), |_| false), Some("mini"));
+        assert_eq!(gone("mini", None, |m| m != "devbox"), None, "a step on the destination doesn't wait for the source");
     }
 }

@@ -1,6 +1,6 @@
 //! The first prompt of a new session on the host, when the conversation itself can't move.
 
-/// What this Mac knows of the session, for its summary.
+/// What the desktop knows of the session, for its summary.
 pub struct Known<'a> {
     pub title: &'a str,
     pub branch: &'a str,
@@ -13,7 +13,7 @@ pub struct Known<'a> {
 
 const MAX_REPLY: usize = 1200;
 
-/// A summary the user reviews and edits before it's sent; empty when this Mac knows nothing of the conversation.
+/// A summary the user reviews and edits before it's sent; empty when the desktop knows nothing of the conversation.
 pub fn draft(k: &Known) -> String {
     let (Some(asked), replied) = (k.asked, k.replied) else { return String::new() };
     let mut out = format!("We're continuing “{}” on branch {}", k.title, k.branch);

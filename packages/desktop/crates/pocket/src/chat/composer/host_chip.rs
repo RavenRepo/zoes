@@ -43,26 +43,24 @@ impl Desktop {
             return None;
         }
         let order = self.space_order();
+        let source = crate::handoff::machine_of(&agent.cwd).0;
         let hosts = self
-            .fleet
-            .hosts
-            .list
-            .iter()
-            .filter(|h| self.fleet.hosts.links.online(&h.id))
-            .map(|h| {
-                let space = Space::on(Some(&h.id));
+            .destinations(source)
+            .into_iter()
+            .map(|id| {
+                let space = Space::on(crate::handoff::host_of(&id));
                 Dest {
-                    id: h.id.clone(),
-                    name: self.host_name(&h.id),
-                    address: h.address(),
+                    name: self.machine_label(&id),
+                    address: self.fleet.hosts.list.iter().find(|h| h.id == id).map(|h| h.address()).unwrap_or_default(),
                     glyph: self.space_glyph(&space),
                     colour: self.space_colour(&space, &order),
+                    id,
                 }
             })
             .collect();
         Some(HostChip {
             agent: agent.id.clone(),
-            here: self.space_name(&Space::Local),
+            here: self.machine_label(source),
             mode: mode(self.worktree_of(&agent.cwd)),
             status: self.handoff_notice(&agent.id, cx),
             hosts,

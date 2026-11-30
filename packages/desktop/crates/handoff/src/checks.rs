@@ -4,7 +4,7 @@ use crate::{Host, quoted, run};
 
 /// What the handoff needs the host to have.
 pub struct Wanted<'a> {
-    /// This Mac's checkout's origin; `None` matches the host's project by folder name.
+    /// The source checkout's origin; `None` matches the host's project by folder name.
     pub origin: Option<&'a str>,
     pub repo: &'a str,
     pub branch: &'a str,
@@ -22,12 +22,14 @@ pub enum Problem {
     NotSignedIn {
         provider: String,
     },
-    /// The branch is on the host with commits this Mac lacks, or checked out there.
+    /// The branch is on the host with commits the source lacks, or checked out there.
     BranchTaken {
         branch: String,
     },
     /// The host's pocketd didn't answer.
     Offline,
+    /// The host runs Windows, which a handoff doesn't reach yet.
+    Windows,
 }
 
 impl Problem {
@@ -38,11 +40,16 @@ impl Problem {
             Problem::NotSignedIn { .. } => format!("{agent} isn’t signed in on {host}"),
             Problem::BranchTaken { branch } => format!("{branch} is already on {host}"),
             Problem::Offline => format!("{host} isn’t answering"),
+            Problem::Windows => format!("Moving to {host} isn’t supported yet"),
         }
     }
 
     pub fn why(&self) -> Option<&'static str> {
-        matches!(self, Problem::BranchTaken { .. }).then_some("It has commits this Mac doesn’t.")
+        match self {
+            Problem::BranchTaken { .. } => Some("It has commits the session’s branch doesn’t."),
+            Problem::Windows => Some("It runs Windows, and a session can’t move to or from Windows yet."),
+            _ => None,
+        }
     }
 
     /// The command to run on the host; `None` when there's nothing to clone from.
@@ -51,7 +58,7 @@ impl Problem {
             Problem::NoProject { repo, origin } => origin.as_ref().map(|o| format!("git clone {} ~/code/{repo}", quoted(o))),
             Problem::NotSignedIn { provider } => Some(sign_in(provider).into()),
             Problem::BranchTaken { branch } => Some(format!("git branch -m {branch} {branch}-old")),
-            Problem::Offline => None,
+            Problem::Offline | Problem::Windows => None,
         }
     }
 }
@@ -120,7 +127,7 @@ fn branch_on(host: &dyn Host, project: &str, branch: &str) -> Option<(String, bo
     Some((oid, list.lines().any(|l| l == format!("branch refs/heads/{branch}"))))
 }
 
-/// Checks `host` for `w`. `holds` says whether this Mac's branch already has a commit, so the host's copy of the
+/// Checks `host` for `w`. `holds` says whether the source's branch already has a commit, so the host's copy of the
 /// branch can move up to it.
 pub fn probe(host: &dyn Host, projects: &[String], w: &Wanted, holds: &dyn Fn(&str) -> bool) -> Probe {
     let mut problems = Vec::new();

@@ -11,6 +11,7 @@ pub mod transcript;
 use std::io;
 use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 pub use git::Output;
@@ -105,6 +106,15 @@ fn read_in_parts(exec: &dyn Fn(&[&str]) -> io::Result<Output>, path: &str, size:
     Ok(data)
 }
 
+/// The `PATH` the user's login shell sets. An app opened from the Finder has only launchd's, which leaves out where
+/// `claude` and `codex` are installed.
+fn login_path() -> Option<&'static str> {
+    static PATH: OnceLock<Option<String>> = OnceLock::new();
+    // A profile that hangs leaves the app's own PATH, rather than every step on this Mac waiting on it.
+    let printed = || daemon::run_login_until(&["printenv", "PATH"], "/", "", |line| line.starts_with('/'), Duration::from_secs(10));
+    PATH.get_or_init(|| printed().ok().and_then(|out| out.lines().map(str::trim).rfind(|l| !l.is_empty()).map(String::from))).as_deref()
+}
+
 /// This Mac as a `Host`, with `home` as `HOME` for what it runs.
 pub struct Local {
     pub home: String,
@@ -125,7 +135,11 @@ impl Host for Local {
             Err(refused) => return Ok(refused),
         };
         let (program, args) = argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no command"))?;
-        let out = Command::new(program).args(args).env("HOME", &self.home).current_dir(cwd).output()?;
+        let mut cmd = Command::new(program);
+        if let Some(path) = login_path() {
+            cmd.env("PATH", path);
+        }
+        let out = cmd.args(args).env("HOME", &self.home).current_dir(cwd).output()?;
         Ok(Output { code: out.status.code().unwrap_or(-1), stdout: out.stdout, stderr: out.stderr })
     }
 

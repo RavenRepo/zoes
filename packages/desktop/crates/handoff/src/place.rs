@@ -35,9 +35,10 @@ pub struct Placed {
     pub made_branch: bool,
 }
 
-/// Makes the worktree on the host from the bundle at `bundle`, in `project`, named `name` like this Mac's. A host
-/// missing commits the bundle builds on fetches origin once and tries again. A failure takes back what it added.
-pub fn worktree(host: &dyn Host, project: &str, name: &str, bundle: &str, pack: &Pack) -> Result<Placed, String> {
+/// Makes the worktree on the host from the bundle at `bundle`, in `project`, named `name` like the source's. It goes
+/// in `root`, else in a folder for the project under the shared home's `worktrees`. A host missing commits the bundle
+/// builds on fetches origin once and tries again. A failure takes back what it added.
+pub fn worktree(host: &dyn Host, project: &str, root: Option<&str>, name: &str, bundle: &str, pack: &Pack) -> Result<Placed, String> {
     if run(host, project, &["git", "bundle", "verify", "-q", bundle]).is_err() {
         _ = run(host, project, &["git", "fetch", "-q", "origin"]);
         run(host, project, &["git", "bundle", "verify", "-q", bundle]).map_err(|e| format!("The host is missing commits this code builds on: {e}"))?;
@@ -46,7 +47,7 @@ pub fn worktree(host: &dyn Host, project: &str, name: &str, bundle: &str, pack: 
     let made_branch = run(host, project, &["git", "rev-parse", "-q", "--verify", &head]).is_err();
     let mut placed = Placed { path: String::new(), project: project.into(), branch: pack.branch.clone(), made_branch };
     let made = run(host, project, &["git", "fetch", "-q", bundle, &format!("{head}:{head}"), &format!("+{}:{}", pack.carry, pack.carry)])
-        .and_then(|_| add(host, name, pack, &mut placed));
+        .and_then(|_| add(host, root, name, pack, &mut placed));
     _ = run(host, project, &["git", "update-ref", "-d", &pack.carry]);
     _ = host.remove(bundle);
     match made {
@@ -59,9 +60,11 @@ pub fn worktree(host: &dyn Host, project: &str, name: &str, bundle: &str, pack: 
 }
 
 /// Adds the worktree, noting its path in `placed` as soon as it exists, and returns its real path.
-fn add(host: &dyn Host, name: &str, pack: &Pack, placed: &mut Placed) -> Result<String, String> {
-    let shared = host.shared().map_err(|e| e.to_string())?;
-    let root = format!("{shared}/worktrees/{}", basename(&placed.project));
+fn add(host: &dyn Host, root: Option<&str>, name: &str, pack: &Pack, placed: &mut Placed) -> Result<String, String> {
+    let root = match root {
+        Some(root) => root.to_string(),
+        None => format!("{}/worktrees/{}", host.shared().map_err(|e| e.to_string())?, basename(&placed.project)),
+    };
     host.mkdir(&root).map_err(|e| e.to_string())?;
     let path = free_path(host, &root, name)?;
     run(host, &placed.project, &["git", "worktree", "add", "-q", &path, &pack.branch])?;
@@ -104,7 +107,7 @@ mod tests {
         let host = folder(&home);
         let bundle = send(&host, &p, "h1").unwrap();
         let project = format!("{home}/code/app");
-        let placed = worktree(&host, &project, "feat", &bundle, &p).unwrap();
+        let placed = worktree(&host, &project, None, "feat", &bundle, &p).unwrap();
         let path = placed.path.clone();
         assert_eq!(path, format!("{home}/.zoes/worktrees/app/feat"));
         assert!(placed.made_branch);
@@ -126,7 +129,7 @@ mod tests {
         let p = pack(&mac_of(&mac), &mac, "t1").unwrap();
         let host = folder(&home);
         let bundle = send(&host, &p, "t1").unwrap();
-        let path = worktree(&host, &format!("{home}/code/app"), "feat", &bundle, &p).unwrap().path;
+        let path = worktree(&host, &format!("{home}/code/app"), None, "feat", &bundle, &p).unwrap().path;
         assert!(path.ends_with("/feat-2"), "{path}");
     }
 
@@ -147,7 +150,7 @@ mod tests {
         let p = pack(&mac_of(&mac), &mac, "b1").unwrap();
         let host = folder(&home);
         let bundle = send(&host, &p, "b1").unwrap();
-        let path = worktree(&host, &format!("{home}/code/app"), "late", &bundle, &p).unwrap().path;
+        let path = worktree(&host, &format!("{home}/code/app"), None, "late", &bundle, &p).unwrap().path;
         assert!(Path::new(&path).join("m.txt").exists());
         drop(root);
     }
@@ -160,7 +163,7 @@ mod tests {
         let host = folder(&home);
         let bundle = send(&host, &p, "u1").unwrap();
         let project = format!("{home}/code/app");
-        let placed = worktree(&host, &project, "feat", &bundle, &p).unwrap();
+        let placed = worktree(&host, &project, None, "feat", &bundle, &p).unwrap();
         undo(&host, &placed);
         assert!(!Path::new(&placed.path).exists());
         assert_eq!(git(Path::new(&project), &["branch", "--list", "feat"]), "");
@@ -174,7 +177,20 @@ mod tests {
         let bundle = send(&host, &p, "f1").unwrap();
         std::fs::write(format!("{home}/.zoes/worktrees"), "a file where the folder goes").unwrap();
         let project = format!("{home}/code/app");
-        assert!(worktree(&host, &project, "feat", &bundle, &p).is_err());
+        assert!(worktree(&host, &project, None, "feat", &bundle, &p).is_err());
         assert_eq!(git(Path::new(&project), &["branch", "--list", "feat"]), "");
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "the stand-in host runs Git Bash, whose paths are MSYS's, not a unix host's")]
+    fn a_worktree_given_a_folder_goes_there_instead_of_the_shared_home() {
+        let (root, mac, home) = repos("rooted", "feat");
+        let p = pack(&mac_of(&mac), &mac, "r1").unwrap();
+        let host = folder(&home);
+        let bundle = send(&host, &p, "r1").unwrap();
+        let chosen = root.join("chosen/app");
+        let placed = worktree(&host, &format!("{home}/code/app"), chosen.to_str(), "feat", &bundle, &p).unwrap();
+        assert_eq!(placed.path, chosen.join("feat").to_str().unwrap());
+        assert!(!Path::new(&format!("{home}/.zoes/worktrees")).exists());
     }
 }
