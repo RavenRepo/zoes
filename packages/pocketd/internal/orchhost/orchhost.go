@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,6 +20,7 @@ import (
 	"pocketd/internal/agent"
 	"pocketd/internal/broker"
 	"pocketd/internal/catalog"
+	"pocketd/internal/gitcmd"
 	"pocketd/internal/hosts"
 	"pocketd/internal/launch"
 	"pocketd/internal/mcp"
@@ -391,7 +391,7 @@ func (h *Host) head(cwd string) string {
 	if cwd == "" {
 		return ""
 	}
-	out, err := exec.Command("git", "-C", cwd, "rev-parse", "HEAD").Output()
+	out, err := gitcmd.Command("-C", cwd, "rev-parse", "HEAD").Output()
 	if err != nil {
 		return ""
 	}
@@ -516,7 +516,7 @@ func (h *Host) Dirty(cwd string) bool {
 	if cwd == "" {
 		return false
 	}
-	out, err := exec.Command("git", "-C", cwd, "status", "--porcelain", "--untracked-files=no").Output()
+	out, err := gitcmd.Command("-C", cwd, "status", "--porcelain", "--untracked-files=no").Output()
 	return err == nil && len(strings.TrimSpace(string(out))) > 0
 }
 

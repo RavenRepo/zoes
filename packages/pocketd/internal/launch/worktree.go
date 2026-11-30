@@ -1,13 +1,13 @@
 package launch
 
 import (
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
 	"pocketd/internal/daemon"
+	"pocketd/internal/gitcmd"
 	"pocketd/internal/proto"
 	"pocketd/internal/shellenv"
 	"pocketd/internal/terminal"
@@ -19,7 +19,8 @@ import (
 type NewWorktree struct {
 	Project, Name, Base, Branch string
 	PR                          int
-	// Setup runs the project's setup in a new Terminal of the Worktree; nil runs it.
+	// Setup runs the project's setup in a new Terminal of the Worktree; nil runs it, except for a non-owner on a Base,
+	// Branch or PR it picked.
 	Setup *bool
 }
 
@@ -34,6 +35,10 @@ type built struct {
 	made Made
 	fail *Failure
 }
+
+// setupOnlyForMac is why a phone's worktree on a base, branch or PR it picked gets no setup: the setup runs in the new
+// checkout, so whatever script it names would be the picked commit's.
+const setupOnlyForMac = "Setup runs only for checkouts your Mac picks"
 
 // Worktree makes a Worktree as agent.create's checkout.new does, with the
 // same steps, copy and setup, but no agent. The setup runs in a login shell
@@ -61,6 +66,10 @@ func (l *Launcher) worktree(w Who, n NewWorktree, progress func(step, note strin
 	if !slices.Contains(f.Projects, n.Project) {
 		return Made{}, fail("unknown_project", "This project isn't on your Mac anymore")
 	}
+	picked := !w.Owner && (n.Base != "" || n.Branch != "" || n.PR != 0)
+	if picked && n.Setup != nil && *n.Setup {
+		return Made{}, fail("access_not_allowed", setupOnlyForMac)
+	}
 	spec := proto.LaunchSpec{Project: n.Project, Checkout: proto.Checkout{New: &proto.NewWorktree{Name: n.Name, Base: n.Base, Branch: n.Branch, Setup: n.Setup}}}
 	if n.PR != 0 {
 		spec.Checkout.New.PR = strconv.Itoa(n.PR)
@@ -76,6 +85,10 @@ func (l *Launcher) worktree(w Who, n NewWorktree, progress func(step, note strin
 	}
 	m := Made{Path: path, Branch: currentBranch(path)}
 	if setup == "" {
+		return m, nil
+	}
+	if picked {
+		progress(proto.StepSetup, setupOnlyForMac)
 		return m, nil
 	}
 	progress(proto.StepSetup, "")
@@ -108,6 +121,6 @@ func SetupArgs(shell, setup string) []string {
 }
 
 func currentBranch(path string) string {
-	out, _ := exec.Command("git", "-C", path, "branch", "--show-current").Output()
+	out, _ := gitcmd.Command("-C", path, "branch", "--show-current").Output()
 	return strings.TrimSpace(string(out))
 }

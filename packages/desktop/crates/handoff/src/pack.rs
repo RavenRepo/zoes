@@ -22,8 +22,11 @@ pub fn carry_ref(id: &str) -> String {
 }
 
 fn git(cwd: &str, env: &[(&str, &str)], args: &[&str]) -> Result<String, String> {
-    let mut cmd = Command::new("git");
-    cmd.args(["-c", "user.name=Anywhere", "-c", "user.email=handoff@anywhere.local"]).args(args).current_dir(cwd);
+    let mut full = vec!["git", "-c", "user.name=Anywhere", "-c", "user.email=handoff@anywhere.local"];
+    full.extend_from_slice(args);
+    let full = git::guarded(cwd, &full).map_err(|out| String::from_utf8_lossy(&out.stderr).trim().to_string())?;
+    let mut cmd = Command::new(&full[0]);
+    cmd.args(&full[1..]).current_dir(cwd);
     for (k, v) in env {
         cmd.env(k, v);
     }

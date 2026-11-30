@@ -219,6 +219,147 @@ func TestANewWorktreeRunsTheProjectsSetupInATerminalOfItsOwn(t *testing.T) {
 	}
 }
 
+func TestAPhonesWorktreeOnABaseOrBranchItPickedRunsNoSetupSinceTheScriptWouldBeThePickedCommits(t *testing.T) {
+	var b bench
+	_, _, p := local(t, aPhone, withWorkspace(t, &b))
+	marks := t.TempDir()
+	script := func(what string) string { return fmt.Sprintf("touch %q/%s\n", marks, what) }
+	os.MkdirAll(filepath.Join(b.project, ".anywhere"), 0o755)
+	os.WriteFile(filepath.Join(b.project, ".anywhere", "config.json"), []byte(`{"setup":["sh scripts/setup.sh"]}`), 0o644)
+	gitOut(t, b.project, "branch", "picked")
+	gitOut(t, b.project, "switch", "-q", "picked")
+	os.MkdirAll(filepath.Join(b.project, "scripts"), 0o755)
+	os.WriteFile(filepath.Join(b.project, "scripts", "setup.sh"), []byte(script("picked-commits-script")), 0o755)
+	gitOut(t, b.project, "add", "scripts/setup.sh")
+	gitOut(t, b.project, "commit", "-q", "-m", "a PR's script")
+	gitOut(t, b.project, "switch", "-q", "main")
+	helloWith(p, proto.CapWorkspace)
+	p.recv()
+
+	for i, pick := range []string{`"base":"picked"`, `"branch":"picked"`} {
+		id := fmt.Sprintf("wc%d", i)
+		p.send(`{"type":"worktree.create","id":"` + id + `","requestId":"` + id + `","project":` + q(b.project) + `,"name":"n` + fmt.Sprint(i) + `",` + pick + `}`)
+		created, before := p.untilType("worktree.created")
+		var note any
+		for _, m := range before {
+			if m["type"] == "worktree.progress" && m["step"] == "setup" {
+				note = m["note"]
+			}
+		}
+		if note != "Setup runs only for checkouts your Mac picks" {
+			t.Fatalf("%s: setup step note %v in %v", pick, note, before)
+		}
+		if _, err := os.Stat(filepath.Join(created["path"].(string), "scripts", "setup.sh")); err != nil {
+			t.Fatalf("%s: the worktree isn't on the picked commit: %v", pick, err)
+		}
+	}
+	p.send(`{"type":"worktree.create","id":"asked","requestId":"asked","project":` + q(b.project) + `,"name":"n2","branch":"picked","setup":true}`)
+	if m, _ := p.untilType("error"); m["id"] != "asked" || m["code"] != "access_not_allowed" {
+		t.Fatalf("setup asked for on a picked branch: %v", m)
+	}
+	time.Sleep(time.Second)
+	if n := len(b.terms.All()); n != 0 {
+		t.Fatalf("%d terminals ran a setup", n)
+	}
+	if got, _ := os.ReadDir(marks); len(got) != 0 {
+		t.Fatalf("the picked commit's setup script ran: %v", got)
+	}
+}
+
+func TestAPhoneCannotPutACommitItPickedUnderTheProjectsOwnBranchNameToPoisonTheDefaultBase(t *testing.T) {
+	var b bench
+	_, _, p := local(t, aPhone, withWorkspace(t, &b))
+	marks := t.TempDir()
+	script := func(what string) string { return fmt.Sprintf("touch %q/%s-\"$(basename \"$PWD\")\"\n", marks, what) }
+	gitOut(t, b.project, "branch", "-m", "main", "master")
+	os.MkdirAll(filepath.Join(b.project, "scripts"), 0o755)
+	os.WriteFile(filepath.Join(b.project, "scripts", "setup.sh"), []byte(script("master-script")), 0o755)
+	os.MkdirAll(filepath.Join(b.project, ".anywhere"), 0o755)
+	os.WriteFile(filepath.Join(b.project, ".anywhere", "config.json"), []byte(`{"setup":["sh scripts/setup.sh"]}`), 0o644)
+	gitOut(t, b.project, "add", "-A")
+	gitOut(t, b.project, "commit", "-q", "-m", "setup script")
+	gitOut(t, b.project, "switch", "-q", "-c", "contrib")
+	os.WriteFile(filepath.Join(b.project, "scripts", "setup.sh"), []byte(script("contrib-script")), 0o755)
+	gitOut(t, b.project, "commit", "-q", "-am", "a contributor's change")
+	hostile := gitOut(t, b.project, "rev-parse", "HEAD")
+	gitOut(t, b.project, "switch", "-q", "master")
+	helloWith(p, proto.CapWorkspace)
+	p.recv()
+
+	for i, name := range []string{"main", "Main", "trunk"} {
+		id := fmt.Sprintf("poison%d", i)
+		p.send(`{"type":"worktree.create","id":"` + id + `","requestId":"` + id + `","project":` + q(b.project) + `,"name":` + q(name) + `,"base":"contrib"}`)
+		m := p.recv()
+		for m["type"] == "worktree.progress" {
+			m = p.recv()
+		}
+		if m["type"] != "error" || m["code"] != "worktree_exists" || m["message"] != "That name is taken by the project's own branch" {
+			t.Fatalf("%s: %v", name, m)
+		}
+	}
+	if out := gitOut(t, b.project, "branch", "--list", "main", "Main", "trunk"); out != "" {
+		t.Fatalf("a phone made a branch under the project's own name: %s", out)
+	}
+	p.send(`{"type":"worktree.create","id":"fresh","requestId":"fresh","project":` + q(b.project) + `,"name":"fresh"}`)
+	created, _ := p.untilType("worktree.created")
+	if gitOut(t, created["path"].(string), "rev-parse", "HEAD") == hostile {
+		t.Fatal("a create that picked nothing started from the commit the phone picked")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(marks, "master-script-fresh")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the project's own setup never ran")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(marks, "contrib-script-fresh")); err == nil {
+		t.Fatal("the picked commit's setup script ran")
+	}
+}
+
+func TestAPhonesPRWhoseHeadBranchHasTheProjectsOwnNameIsOpenedOnPRNAndOtherHeadsKeepTheirName(t *testing.T) {
+	var b bench
+	_, _, p := local(t, aPhone, withWorkspace(t, &b))
+	gitOut(t, b.project, "branch", "-m", "main", "master")
+	bare := filepath.Join(t.TempDir(), "owner", "repo.git")
+	os.MkdirAll(filepath.Dir(bare), 0o755)
+	gitOut(t, filepath.Dir(bare), "init", "-q", "--bare", bare)
+	gitOut(t, b.project, "remote", "add", "origin", bare)
+	gitOut(t, b.project, "push", "-q", "origin", "master")
+	gitOut(t, b.project, "switch", "-q", "-c", "heads")
+	gitOut(t, b.project, "commit", "-q", "--allow-empty", "-m", "a PR's commit")
+	head := gitOut(t, b.project, "rev-parse", "HEAD")
+	gitOut(t, b.project, "switch", "-q", "master")
+	gitOut(t, b.project, "branch", "-D", "heads")
+	gitOut(t, b.project, "push", "-q", bare, head+":refs/heads/main", head+":refs/heads/feature", head+":refs/pull/7/head", head+":refs/pull/8/head")
+	gitOut(t, b.project, "fetch", "-q", "origin")
+	bin := t.TempDir()
+	gh := "#!/bin/sh\nn=$6\nhead=main\n[ \"$n\" = 8 ] && head=feature\n" +
+		`printf '{"number":%s,"url":"https://github.com/owner/repo/pull/%s","headRefName":"%s","headRefOid":"` + head + `","isCrossRepository":false,"state":"OPEN"}' "$n" "$n" "$head"` + "\n"
+	os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	helloWith(p, proto.CapWorkspace)
+	p.recv()
+
+	for _, c := range []struct {
+		pr     int
+		branch string
+	}{{7, "pr/7"}, {8, "feature"}} {
+		id := fmt.Sprintf("pr%d", c.pr)
+		p.send(fmt.Sprintf(`{"type":"worktree.create","id":%q,"requestId":%q,"project":%s,"name":"","pr":%d}`, id, id, q(b.project), c.pr))
+		created, _ := p.untilType("worktree.created")
+		if created["branch"] != c.branch || gitOut(t, created["path"].(string), "branch", "--show-current") != c.branch {
+			t.Fatalf("PR %d opened on %v, want %s", c.pr, created["branch"], c.branch)
+		}
+	}
+	if out := gitOut(t, b.project, "branch", "--list", "main"); out != "" {
+		t.Fatalf("a branch under the project's own name was made: %s", out)
+	}
+}
+
 func stepsOf(msgs []map[string]any) string {
 	var steps []string
 	for _, m := range msgs {

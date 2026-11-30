@@ -75,7 +75,7 @@ func (c *conn) automate(m proto.ClientMessage) error {
 		a := *m.Automation
 		// The desktop's form doesn't carry what an agent set, so an edit keeps it and a new one has none.
 		old, _ := store.Automation(a.ID)
-		a.CreatedBy, a.Bound, a.Webhook, a.WebhookSecret = old.CreatedBy, old.Bound, old.Webhook, old.WebhookSecret
+		a.CreatedBy, a.Bound, a.Webhook, a.WebhookSecret, a.WebhookToken = old.CreatedBy, old.Bound, old.Webhook, old.WebhookSecret, old.WebhookToken
 		_, err := store.Save(a, now)
 		return err
 	case "automation.enable":

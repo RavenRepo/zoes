@@ -500,7 +500,7 @@ func TestAForkMergesBackOnlyWhatItSaidSinceTheSplit(t *testing.T) {
 	}
 }
 
-func TestAWebhookOnlyTaskGetsTheWebhookScheduleAndIsListedWithItsURLButNotItsSecret(t *testing.T) {
+func TestAWebhookOnlyTaskGetsTheWebhookScheduleAndIsListedWithoutItsURLOrSecret(t *testing.T) {
 	HookBase = "http://127.0.0.1:7123"
 	t.Cleanup(func() { HookBase = "" })
 	sched := &fakeSchedules{autos: map[string]proto.Automation{}}
@@ -515,7 +515,7 @@ func TestAWebhookOnlyTaskGetsTheWebhookScheduleAndIsListedWithItsURLButNotItsSec
 	}
 	out, _ := k.Call(context.Background(), g, "list_scheduled_tasks", json.RawMessage(`{}`))
 	raw, _ := json.Marshal(out)
-	if !strings.Contains(string(raw), `"webhookUrl":"http://127.0.0.1:7123/hooks/new"`) || strings.Contains(string(raw), "mine") {
+	if strings.Contains(string(raw), "webhookUrl") || strings.Contains(string(raw), "/hooks/") || strings.Contains(string(raw), "mine") {
 		t.Fatalf("listed: %s", raw)
 	}
 }

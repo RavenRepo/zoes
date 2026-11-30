@@ -442,6 +442,42 @@ func TestAWebhookSecretSurvivesARestartButNotOnTheWire(t *testing.T) {
 	}
 }
 
+func TestAWebhookGetsItsOwnTokenThatSurvivesEditsAndARestartButNotOnTheWire(t *testing.T) {
+	db := newDB(t)
+	s := open(t, db)
+	hook := morning
+	hook.Schedule, hook.Webhook = proto.Schedule{Kind: "webhook"}, true
+	a, err := s.Save(hook, at(9, 8, 0))
+	if err != nil || a.WebhookToken == "" || strings.Contains(a.WebhookToken, a.ID) {
+		t.Fatalf("%+v %v", a, err)
+	}
+	a.Name = "Renamed"
+	if edited, err := s.Save(a, at(9, 8, 0)); err != nil || edited.WebhookToken != a.WebhookToken {
+		t.Fatalf("an edit changed the token: %+v %v", edited, err)
+	}
+	reopened, ok := open(t, db).Automation(a.ID)
+	if !ok || reopened.WebhookToken != a.WebhookToken {
+		t.Fatalf("the token did not survive: %+v", reopened)
+	}
+	if raw, _ := json.Marshal(proto.NewAutomations([]proto.Automation{reopened}, nil)); strings.Contains(string(raw), a.WebhookToken) {
+		t.Fatalf("the token is on the wire: %s", raw)
+	}
+}
+
+func TestAWebhookFromBeforeTokensGetsOneWhenTheStoreOpens(t *testing.T) {
+	db := newDB(t)
+	s := open(t, db)
+	hook := morning
+	hook.Schedule, hook.Webhook = proto.Schedule{Kind: "webhook"}, true
+	a, _ := s.Save(hook, at(9, 8, 0))
+	if _, err := db.Exec(`UPDATE automations SET webhook_token = '' WHERE id = ?`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := open(t, db).Automation(a.ID); got.WebhookToken == "" {
+		t.Fatal("a webhook is left with no token, so it would answer to nothing")
+	}
+}
+
 func TestAnAutomationInAWorktreeKeepsItsFolderAcrossARestart(t *testing.T) {
 	home := t.TempDir()
 	repo, tree := filepath.Join(home, "repo"), filepath.Join(home, "repo-wt")

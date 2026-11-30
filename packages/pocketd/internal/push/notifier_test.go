@@ -125,7 +125,9 @@ func newRig(t *testing.T, timing Timing, restore ...agent.Restored) *rig {
 	h := hub.New()
 	r.agents = agent.NewRegistry(h)
 	r.broker = broker.New(h)
-	store, err := Open(dbtest.Open(t, filepath.Join(t.TempDir(), "pocketd.db")))
+	db := dbtest.Open(t, filepath.Join(t.TempDir(), "pocketd.db"))
+	dbtest.Devices(t, db, "d1", "d2")
+	store, err := Open(db)
 	if err != nil {
 		t.Fatal(err)
 	}

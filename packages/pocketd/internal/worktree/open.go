@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"pocketd/internal/gitcmd"
 	"pocketd/internal/registry"
 )
 
@@ -79,7 +80,7 @@ func prepare(f registry.File, project, name, branch string, env []string) (*Open
 	if _, err := o.git("worktree", "prune"); err != nil {
 		return nil, err
 	}
-	if strings.HasPrefix(branch, "-") || exec.Command("git", "check-ref-format", "refs/heads/"+branch).Run() != nil {
+	if strings.HasPrefix(branch, "-") || gitcmd.Command("check-ref-format", "refs/heads/"+branch).Run() != nil {
 		return nil, failed("No branch %s", branch)
 	}
 	dir := Dir(f, project)
@@ -170,7 +171,7 @@ func (o *Open) at(ref string) string {
 func (o *Open) git(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", o.Project}, args...)...)
+	cmd := gitcmd.CommandContext(ctx, append([]string{"-C", o.Project}, args...)...)
 	cmd.Env = append(slices.Clip(o.env), "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {

@@ -14,6 +14,7 @@ import (
 	"pocketd/internal/push"
 	"pocketd/internal/registry"
 	"pocketd/internal/statedb"
+	"pocketd/internal/statedb/dbtest"
 )
 
 // seedDaemon is what a daemon in home has saved: a project, a push registration and an owner port.
@@ -31,6 +32,7 @@ func seedDaemon(t *testing.T, home, project string) {
 	if err := reg.AddProject(project, nil); err != nil {
 		t.Fatal(err)
 	}
+	dbtest.Devices(t, db, "phone-1")
 	store, _ := push.Open(db)
 	store.Register("phone-1", push.Registration{Key: bytes.Repeat([]byte{1}, 32), Env: "production"}, time.Unix(1761300000, 0))
 	if _, err := db.Exec(`INSERT INTO config (key, value) VALUES ('ownerListen', '"127.0.0.1:4519"')`); err != nil {

@@ -52,6 +52,41 @@ func TestTakenNamesAreBranchesRemoteBranchesAndFolders(t *testing.T) {
 	}
 }
 
+func TestTheProjectsOwnBranchNamesAreReservedInAnyCase(t *testing.T) {
+	p := repo(t)
+	git(t, p, "branch", "-m", "main", "work")
+	git(t, p, "update-ref", "refs/remotes/origin/release-7", "HEAD")
+	for _, name := range []string{"main", "Master", "TRUNK", "develop", "dev", "work", "release-7"} {
+		if !Reserved(p, name) {
+			t.Errorf("%q isn't reserved", name)
+		}
+	}
+	for _, name := range []string{"calm-otter", "pr/7", "maintain"} {
+		if Reserved(p, name) {
+			t.Errorf("%q is reserved", name)
+		}
+	}
+}
+
+func TestTheDefaultBaseIsMainThenMasterThenTheCurrentBranchThenHEADNeverTheNewestBranch(t *testing.T) {
+	p := repo(t)
+	git(t, p, "branch", "-m", "main", "master")
+	if got := defaultBase(p); got != "master" {
+		t.Fatalf("master: %s", got)
+	}
+	git(t, p, "branch", "-m", "master", "work")
+	if got := defaultBase(p); got != "work" {
+		t.Fatalf("the current branch: %s", got)
+	}
+	git(t, p, "branch", "later")
+	git(t, p, "checkout", "-q", "--detach")
+	git(t, p, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "ahead", "--date", "2099-01-01T00:00:00", "--allow-empty")
+	git(t, p, "branch", "forged", "HEAD")
+	if got := defaultBase(p); got != "HEAD" {
+		t.Fatalf("detached, with only branches that aren't the usual: %s", got)
+	}
+}
+
 func TestWorktreesGoUnderTheRootElseUnderTheReleaseHome(t *testing.T) {
 	home := t.TempDir()
 	setHome(t, home)

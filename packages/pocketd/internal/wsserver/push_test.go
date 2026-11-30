@@ -3,6 +3,7 @@ package wsserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -45,7 +46,9 @@ func withPush(t *testing.T, sends *relaySends, s **Server) func(*Server) {
 	}))
 	t.Cleanup(relay.Close)
 	return func(srv *Server) {
-		store, _ := push.Open(dbtest.Open(t, filepath.Join(t.TempDir(), "pocketd.db")))
+		db := dbtest.Open(t, filepath.Join(t.TempDir(), "pocketd.db"))
+		srv.Devices, _ = devices.Open(db, "tok")
+		store, _ := push.Open(db)
 		timing := push.DefaultTiming
 		timing.NeedsYou, timing.Done = 20*time.Millisecond, 20*time.Millisecond
 		n := &push.Notifier{Store: store, Relay: &push.Client{URL: func() string { return relay.URL }}, Agents: srv.Agents, Broker: srv.Broker,
@@ -214,4 +217,30 @@ func alerts(r *relaySends) []push.Send {
 		}
 	}
 	return out
+}
+
+func TestARevokedPhoneCannotRegisterForPushesOnASocketThatIsntClosedYet(t *testing.T) {
+	var s *Server
+	_, _, p := setup(t, withPush(t, &relaySends{}, &s))
+	n := s.Push.(*push.Notifier)
+	d, token, err := s.Devices.Add("Stolen iPhone", "ios", devices.PhoneScopes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.send(fmt.Sprintf(`{"type":"hello","id":"h","token":%q,"clientId":"c","protocolVersion":3,"caps":["push.v1"]}`, token))
+	for m := p.recv(); m["type"] != "agent.list"; m = p.recv() {
+	}
+	// Revoke closes sockets in the background, so frames queued before the close still run after it.
+	if _, err := s.Devices.Revoke(d.ID); err != nil {
+		t.Fatal(err)
+	}
+	n.Forget(d.ID)
+	p.send(`{"type":"push.register","id":"late","key":"q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA=","env":"production",` +
+		`"alert":{"handle":"c3RvbGVu","secret":"c2VjcmV0","expiresAt":1800000000},"prefs":{"needsYou":true,"done":true,"failed":true,"automations":true,"details":true}}`)
+	if m := p.recv(); m["id"] != "late" || m["type"] != "error" {
+		t.Fatalf("a revoked phone's registration was answered with %v", m)
+	}
+	if _, ok := n.Store.Get(d.ID); ok {
+		t.Fatal("a revoked phone's registration was kept")
+	}
 }

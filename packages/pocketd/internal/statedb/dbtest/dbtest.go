@@ -30,3 +30,13 @@ func Open(t testing.TB, path string) *sql.DB {
 	}
 	return db
 }
+
+// Devices adds a paired device row for each id, which a push registration needs to exist.
+func Devices(t testing.TB, db *sql.DB, ids ...string) {
+	t.Helper()
+	for i, id := range ids {
+		if _, err := db.Exec(`INSERT OR IGNORE INTO devices (id, name, position) VALUES (?, ?, ?)`, id, id, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

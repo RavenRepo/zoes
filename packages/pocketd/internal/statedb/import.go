@@ -339,8 +339,9 @@ func importPush(tx *sql.Tx, home string) error {
 		if r == nil {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT INTO push_records (device, key, env, alert, start, activity, prefs, frequent, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			device, r.Key, r.Env, nullJSON(r.Alert), nullJSON(r.Start), nullJSON(r.Activity), marshal(r.Prefs), r.Frequent, r.UpdatedAt); err != nil {
+		if _, err := tx.Exec(`INSERT INTO push_records (device, key, env, alert, start, activity, prefs, frequent, updated_at)
+			SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?)`,
+			device, r.Key, r.Env, nullJSON(r.Alert), nullJSON(r.Start), nullJSON(r.Activity), marshal(r.Prefs), r.Frequent, r.UpdatedAt, device); err != nil {
 			return err
 		}
 	}

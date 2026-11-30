@@ -310,7 +310,7 @@ func (l *Launcher) checkout(w Who, f registry.File, s proto.LaunchSpec, env []st
 	}
 	if n.PR != "" {
 		progress(proto.StepFetch, "")
-		o, err := openPR(f, s, env)
+		o, err := openPR(w, f, s, env)
 		return l.opened(w, f, s, o, err, progress)
 	}
 	if n.AutoName {
@@ -323,6 +323,9 @@ func (l *Launcher) checkout(w Who, f registry.File, s proto.LaunchSpec, env []st
 	plan, err := worktree.Prepare(f, s.Project, n.Name, n.Base)
 	if err != nil {
 		return "", "", gitFailure(err)
+	}
+	if !w.Owner && worktree.Reserved(s.Project, plan.Branch) {
+		return "", "", gitFailure(worktree.ErrReserved)
 	}
 	progress(proto.StepFetch, "")
 	if note := plan.Fetch(env); note != "" {
@@ -355,7 +358,7 @@ func (l *Launcher) hold(f registry.File, project string, n *proto.NewWorktree) (
 	}, nil
 }
 
-func openPR(f registry.File, s proto.LaunchSpec, env []string) (*worktree.Open, error) {
+func openPR(w Who, f registry.File, s proto.LaunchSpec, env []string) (*worktree.Open, error) {
 	gh, err := terminal.LookPath("gh", env)
 	if err != nil {
 		return nil, worktree.ErrNoGh
@@ -363,6 +366,14 @@ func openPR(f registry.File, s proto.LaunchSpec, env []string) (*worktree.Open, 
 	pr, err := worktree.View(gh, s.Project, s.Checkout.New.PR, env)
 	if err != nil {
 		return nil, err
+	}
+	// A PR from this repo opens on its head, at the commit the remote has under that name, so only the project's
+	// own names are refused; a fork's PR opens on pr/<n>.
+	if !w.Owner && worktree.OwnName(s.Project, pr.Branch()) {
+		pr.Fork = true
+		if worktree.Reserved(s.Project, pr.Branch()) {
+			return nil, worktree.ErrReserved
+		}
 	}
 	return worktree.PreparePR(f, s.Project, s.Checkout.New.Name, pr, env)
 }

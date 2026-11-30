@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -339,9 +340,9 @@ func hooks(s mcp.Schedules) http.Handler {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
 			return
 		}
-		id := strings.TrimPrefix(r.URL.Path, "/hooks/")
+		id, token, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/hooks/"), "/")
 		a, ok := s.Get(id)
-		if !ok || !a.Webhook || !a.Enabled {
+		if !ok || !a.Webhook || !a.Enabled || a.WebhookToken == "" || subtle.ConstantTimeCompare([]byte(token), []byte(a.WebhookToken)) != 1 {
 			http.NotFound(w, r)
 			return
 		}

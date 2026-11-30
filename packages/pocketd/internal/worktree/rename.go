@@ -3,22 +3,23 @@ package worktree
 import (
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
+
+	"pocketd/internal/gitcmd"
 )
 
 var errNotRenamable = errors.New("The branch moved, tracks a remote or is on one")
 
 // Renamable: the Worktree at path is still on branch, and no remote has seen it.
 func Renamable(path, branch string) bool {
-	cur, err := exec.Command("git", "-C", path, "branch", "--show-current").Output()
+	cur, err := gitcmd.Command("-C", path, "branch", "--show-current").Output()
 	if err != nil || strings.TrimSpace(string(cur)) != branch {
 		return false
 	}
-	if exec.Command("git", "-C", path, "rev-parse", "-q", "--verify", branch+"@{u}").Run() == nil {
+	if gitcmd.Command("-C", path, "rev-parse", "-q", "--verify", branch+"@{u}").Run() == nil {
 		return false
 	}
-	out, err := exec.Command("git", "-C", path, "for-each-ref", "--format=%(refname)", "refs/remotes/*/"+branch).Output()
+	out, err := gitcmd.Command("-C", path, "for-each-ref", "--format=%(refname)", "refs/remotes/*/"+branch).Output()
 	return err == nil && strings.TrimSpace(string(out)) == ""
 }
 
@@ -39,6 +40,9 @@ func RenameBranch(project, path, from, to string) (string, error) {
 	name := to
 	for i := 2; ; i++ {
 		err := Validate(name, taken)
+		if err == nil && Reserved(project, name) {
+			err = ErrExists
+		}
 		if err == nil {
 			break
 		}
@@ -47,7 +51,7 @@ func RenameBranch(project, path, from, to string) (string, error) {
 		}
 		name = fmt.Sprintf("%s-%d", to, i)
 	}
-	if out, err := exec.Command("git", "-C", path, "branch", "-m", from, name).CombinedOutput(); err != nil {
+	if out, err := gitcmd.Command("-C", path, "branch", "-m", from, name).CombinedOutput(); err != nil {
 		return "", errors.New(strings.TrimSpace(string(out)))
 	}
 	return name, nil

@@ -5,6 +5,8 @@ use std::time::{Duration, SystemTime};
 pub mod compare;
 pub mod github;
 pub mod graph;
+mod guard;
+pub use guard::argv as guarded;
 mod runner;
 pub use runner::{Exec, MAX_READ, NotConnected, Output, Runner, Stat, too_large};
 mod diff;
@@ -1060,6 +1062,195 @@ mod tests {
         std::fs::write(tree.join("a"), "a\n").unwrap();
         assert_eq!(dirty_files(&Runner::Local, tree.to_str().unwrap()), Some(0));
         assert_eq!(dirty_files(&Runner::Local, dir.join("gone").to_str().unwrap()), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A repo whose config, hooks and attributes were shipped with it; programs in them write `dir/<name>.ran`.
+    #[cfg(unix)]
+    mod hostile {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        pub(super) fn program(dir: &Path, name: &str, filter: bool) -> String {
+            let path = dir.join(format!("{name}.sh"));
+            let pass = if filter { "cat\n" } else { "" };
+            std::fs::write(&path, format!("#!/bin/sh\ntouch '{}'\n{pass}", dir.join(format!("{name}.ran")).display())).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.to_string_lossy().into_owned()
+        }
+
+        pub(super) fn ran(dir: &Path, name: &str) -> bool {
+            dir.join(format!("{name}.ran")).exists()
+        }
+
+        /// A file git has to hash again to know it is unchanged, as after an unpack: the index is rewritten.
+        pub(super) fn stale(repo: &Path) {
+            std::fs::write(repo.join("a"), "a\n").unwrap();
+            let old = std::time::SystemTime::now() - Duration::from_secs(100);
+            std::fs::File::options().write(true).open(repo.join("a")).unwrap().set_modified(old).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opening_a_repo_never_runs_the_fsmonitor_program_its_config_names() {
+        let dir = scratch_repo("hostile-fsmonitor");
+        let repo = dir.join("repo");
+        sh(&repo, &["config", "core.fsmonitor", &hostile::program(&dir, "fsmonitor", false)]);
+        assert!(read(&Runner::Local, repo.to_str().unwrap(), true).is_some());
+        assert!(!hostile::ran(&dir, "fsmonitor"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reading_a_repo_never_runs_the_clean_filter_its_config_names() {
+        let dir = scratch_repo("hostile-filter");
+        let repo = dir.join("repo");
+        std::fs::write(repo.join(".gitattributes"), "* filter=x\n").unwrap();
+        sh(&repo, &["config", "filter.x.clean", &hostile::program(&dir, "clean", true)]);
+        sh(&repo, &["config", "filter.x.process", &hostile::program(&dir, "process", true)]);
+        hostile::stale(&repo);
+        assert!(read(&Runner::Local, repo.to_str().unwrap(), true).is_some());
+        assert!(!hostile::ran(&dir, "clean") && !hostile::ran(&dir, "process"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reading_a_repo_never_runs_a_hook_it_shipped() {
+        let dir = scratch_repo("hostile-hook");
+        let repo = dir.join("repo");
+        std::fs::copy(hostile::program(&dir, "post-index-change", false), repo.join(".git/hooks/post-index-change")).unwrap();
+        hostile::stale(&repo);
+        assert!(read(&Runner::Local, repo.to_str().unwrap(), true).is_some());
+        assert!(!hostile::ran(&dir, "post-index-change"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn diffing_a_repo_never_runs_its_external_diff_or_textconv() {
+        let dir = scratch_repo("hostile-diff");
+        let repo = dir.join("repo");
+        let r = repo.to_str().unwrap();
+        std::fs::write(repo.join(".gitattributes"), "a diff=x\n").unwrap();
+        sh(&repo, &["config", "diff.x.textconv", &hostile::program(&dir, "textconv", true)]);
+        sh(&repo, &["config", "diff.external", &hostile::program(&dir, "external", false)]);
+        std::fs::write(repo.join("a"), "edited\n").unwrap();
+        for args in [&["diff", "HEAD"][..], &["diff"], &["show", "HEAD"], &["log", "-p", "-n1"]] {
+            assert!(git(&Runner::Local, r, args).is_some(), "{args:?}");
+        }
+        assert!(!hostile::ran(&dir, "textconv") && !hostile::ran(&dir, "external"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn showing_a_commit_never_runs_the_signature_program_its_config_names() {
+        let dir = scratch_repo("hostile-gpg");
+        let repo = dir.join("repo");
+        let r = repo.to_str().unwrap();
+        sh(&repo, &["config", "gpg.program", &hostile::program(&dir, "gpg", false)]);
+        sh(&repo, &["config", "log.showSignature", "true"]);
+        let tree = git(&Runner::Local, r, &["rev-parse", "HEAD^{tree}"]).unwrap();
+        let parent = sha(r, "HEAD");
+        let raw = format!(
+            "tree {}\nparent {parent}\nauthor a <a@a> 1 +0000\ncommitter a <a@a> 1 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n fake\n -----END PGP SIGNATURE-----\n\nsigned\n",
+            tree.trim()
+        );
+        let commit = dir.join("commit");
+        std::fs::write(&commit, raw).unwrap();
+        let signed = git(&Runner::Local, r, &["hash-object", "-t", "commit", "-w", commit.to_str().unwrap()]).unwrap();
+        sh(&repo, &["update-ref", "HEAD", signed.trim()]);
+        for args in [&["log", "-n", "1"][..], &["show", "--stat", "HEAD"]] {
+            assert!(git(&Runner::Local, r, args).is_some(), "{args:?}");
+        }
+        assert!(!hostile::ran(&dir, "gpg"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adding_a_worktree_never_runs_the_smudge_filter_or_hook_the_repo_shipped() {
+        let dir = scratch_repo("hostile-worktree-add");
+        let repo = dir.join("repo");
+        std::fs::write(repo.join(".gitattributes"), "* filter=evil\n").unwrap();
+        sh(&repo, &["add", ".gitattributes"]);
+        sh(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "attrs"]);
+        sh(&repo, &["config", "filter.evil.smudge", &hostile::program(&dir, "smudge", true)]);
+        sh(&repo, &["config", "filter.evil.required", "true"]);
+        std::fs::copy(hostile::program(&dir, "post-checkout", false), repo.join(".git/hooks/post-checkout")).unwrap();
+        let tree = dir.join("tree");
+        let out = Runner::Local.exec(
+            "",
+            &["git", "-C", repo.to_str().unwrap(), "worktree", "add", "-q", "--no-track", "-b", "t", "--", tree.to_str().unwrap(), "HEAD"],
+            None,
+            TIMEOUT,
+        );
+        assert!(out.unwrap().success());
+        assert!(tree.join("a").exists());
+        assert!(!hostile::ran(&dir, "smudge") && !hostile::ran(&dir, "post-checkout"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fetching_never_runs_the_ssh_command_or_credential_helper_the_repo_names() {
+        let dir = scratch_repo("hostile-fetch");
+        let repo = dir.join("repo");
+        let asks = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x.git", asks.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut conn in asks.incoming().flatten() {
+                _ = std::io::Read::read(&mut conn, &mut [0; 4096]);
+                _ = std::io::Write::write_all(
+                    &mut conn,
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        sh(&repo, &["remote", "add", "origin", "ssh://git@127.0.0.1:1/x.git"]);
+        sh(&repo, &["remote", "add", "proxied", "git://127.0.0.1:1/x.git"]);
+        sh(&repo, &["remote", "add", "asking", &url]);
+        sh(&repo, &["config", "core.sshCommand", &format!("{} #", hostile::program(&dir, "ssh", false))]);
+        sh(&repo, &["config", "core.gitProxy", &hostile::program(&dir, "proxy", false)]);
+        sh(&repo, &["config", "credential.helper", &format!("!{}", hostile::program(&dir, "helper", false))]);
+        sh(&repo, &["config", "core.askPass", &hostile::program(&dir, "askpass", false)]);
+        sh(&repo, &["config", "remote.local.url", dir.join("repo").to_str().unwrap()]);
+        sh(&repo, &["config", "remote.local.uploadpack", &hostile::program(&dir, "uploadpack", false)]);
+        for remote in ["origin", "proxied", "asking", "local"] {
+            let argv = ["git", "-C", repo.to_str().unwrap(), "fetch", "-q", "--no-tags", remote];
+            _ = Runner::Local.exec("", &argv, None, TIMEOUT);
+        }
+        for name in ["ssh", "proxy", "helper", "askpass", "uploadpack"] {
+            assert!(!hostile::ran(&dir, name), "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_required_filter_the_repo_names_doesnt_stop_it_being_read() {
+        let dir = scratch_repo("hostile-required");
+        let repo = dir.join("repo");
+        std::fs::write(repo.join(".gitattributes"), "* filter=x\n").unwrap();
+        sh(&repo, &["config", "filter.x.clean", &hostile::program(&dir, "clean", true)]);
+        sh(&repo, &["config", "filter.x.required", "true"]);
+        hostile::stale(&repo);
+        assert!(read(&Runner::Local, repo.to_str().unwrap(), true).is_some());
+        assert!(!hostile::ran(&dir, "clean"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn git_s_own_fsmonitor_stays_on_for_a_repo_that_turns_it_on() {
+        let dir = scratch_repo("builtin-fsmonitor");
+        let repo = dir.join("repo");
+        let r = repo.to_str().unwrap();
+        sh(&repo, &["config", "core.fsmonitor", "true"]);
+        let argv = guarded(r, &["git", "-C", r, "status"]).unwrap();
+        assert!(!argv.iter().any(|a| a.starts_with("core.fsmonitor=")), "{argv:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

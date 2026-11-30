@@ -10,6 +10,7 @@ import (
 	"pocketd/internal/proto"
 	"pocketd/internal/push"
 	"pocketd/internal/statedb"
+	"pocketd/internal/statedb/dbtest"
 )
 
 func TestPushStatusListsPhonesAndLastSendsWithoutSecrets(t *testing.T) {
@@ -19,6 +20,7 @@ func TestPushStatusListsPhonesAndLastSendsWithoutSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	dbtest.Devices(t, db, "dev-1234567890")
 	store, _ := push.Open(db)
 	now := time.Unix(1761300000, 0)
 	store.Register("dev-1234567890", push.Registration{Key: bytes.Repeat([]byte{7}, 32), Env: "production",

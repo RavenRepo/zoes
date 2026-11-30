@@ -4,9 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"pocketd/internal/gitcmd"
 )
 
 // RepairMoved points each repository with a worktree in root's project folders back at it, where the repository
@@ -20,7 +21,7 @@ func RepairMoved(root, from string) error {
 		if !namesUnder(dotgit, from) {
 			continue
 		}
-		if out, err := exec.Command("git", "-C", tree, "worktree", "repair").CombinedOutput(); err != nil {
+		if out, err := gitcmd.Command("-C", tree, "worktree", "repair").CombinedOutput(); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %s", tree, strings.TrimSpace(string(out))))
 		}
 	}

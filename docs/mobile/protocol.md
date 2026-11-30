@@ -79,9 +79,14 @@ Each attach has its own bounded queue (512 KiB) drained by a writer goroutine th
    // at most one of base, branch, pr; name may be "" only with branch or pr
    // the same checkout as agent.create's checkout.new: copy set, then the project's setup unless setup:false
    // a phone's setup is the project settings' or the one in the project's own checkout, never one the new branch or PR carries
+   // setup runs in the new checkout, so on a base, branch or pr a phone picked it doesn't run: the setup step's note says
+   //   "Setup runs only for checkouts your Mac picks", and an explicit setup:true there is refused, code "access_not_allowed"
 ← {type:"worktree.progress", id, requestId, step, note?}*   // steps as agent.progress: prepare, verify, fetch, worktree, copy, setup
 ← {type:"worktree.created", id, requestId, path, branch}
    // errors as agent.create's: unknown_project, worktree_exists, invalid_name, spawn_failed…
+   // a phone's new branch can't have the project's own name (main, master, trunk, develop, dev, its current branch or one a remote has,
+   //   in any case): worktree_exists, "That name is taken by the project's own branch"
+   //   a pr whose head branch has such a name is opened on pr/<n>, as a fork's is
    // as with agent.create, the same requestId from the same device joins the create in flight, or for 10 minutes
    //   after it ends gets its reply again (without its progress); another request under that id is code "duplicate"
    // a branch already checked out returns that worktree as it is

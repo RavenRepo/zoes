@@ -3,10 +3,11 @@ package launch
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"pocketd/internal/gitcmd"
 )
 
 // Trusted mirrors claude 2.1.285's folder trust: the canonical git root
@@ -63,7 +64,7 @@ func trustedAt(env []string, cwd string) bool {
 }
 
 func revParse(cwd, flag string) string {
-	out, err := exec.Command("git", "-C", cwd, "rev-parse", "--path-format=absolute", flag).Output()
+	out, err := gitcmd.Command("-C", cwd, "rev-parse", "--path-format=absolute", flag).Output()
 	if err != nil {
 		return ""
 	}

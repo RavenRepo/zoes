@@ -3,6 +3,7 @@ package hostop
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -86,5 +87,28 @@ func TestCappedKeepsTheFirstBytesAndSwallowsTheRest(t *testing.T) {
 	}
 	if string(c.b) != "abcde" {
 		t.Fatalf("%q", c.b)
+	}
+}
+
+func TestRunOfGitNeverRunsTheFsmonitorProgramARepoConfigNames(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the program here is a shell script")
+	}
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	repo, marker := filepath.Join(dir, "repo"), filepath.Join(dir, "ran")
+	os.Mkdir(repo, 0o755)
+	hook := filepath.Join(dir, "hook.sh")
+	os.WriteFile(hook, []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0o755)
+	env := append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	for _, args := range [][]string{{"init", "-q"}, {"config", "core.fsmonitor", hook}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %v %s", args, err, out)
+		}
+	}
+	if code, _, errOut, err := Run(context.Background(), env, "", []string{"git", "-C", repo, "status", "--porcelain"}, nil, 0); err != nil || code != 0 {
+		t.Fatalf("%d %s %v", code, errOut, err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the repo's fsmonitor ran")
 	}
 }

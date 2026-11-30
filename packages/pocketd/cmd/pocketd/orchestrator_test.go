@@ -46,8 +46,8 @@ func post(h http.Handler, path, body, sig string) int {
 
 func TestAWebhookWithABadSignatureIsSkipped(t *testing.T) {
 	s := &fakeSchedules{autos: map[string]proto.Automation{
-		"signed": {ID: "signed", Webhook: true, WebhookSecret: "s3cret", Enabled: true},
-		"open":   {ID: "open", Webhook: true, Enabled: true},
+		"signed": {ID: "signed", Webhook: true, WebhookSecret: "s3cret", WebhookToken: "t-signed", Enabled: true},
+		"open":   {ID: "open", Webhook: true, WebhookToken: "t-open", Enabled: true},
 		"timed":  {ID: "timed"},
 	}}
 	h := hooks(s)
@@ -59,10 +59,10 @@ func TestAWebhookWithABadSignatureIsSkipped(t *testing.T) {
 		path, sig string
 		want      int
 	}{
-		{"/hooks/signed", "", http.StatusUnauthorized},
-		{"/hooks/signed", "00" + good[2:], http.StatusUnauthorized},
-		{"/hooks/signed", good, http.StatusAccepted},
-		{"/hooks/open", "", http.StatusAccepted},
+		{"/hooks/signed/t-signed", "", http.StatusUnauthorized},
+		{"/hooks/signed/t-signed", "00" + good[2:], http.StatusUnauthorized},
+		{"/hooks/signed/t-signed", good, http.StatusAccepted},
+		{"/hooks/open/t-open", "", http.StatusAccepted},
 		{"/hooks/timed", "", http.StatusNotFound},
 		{"/hooks/missing", "", http.StatusNotFound},
 	} {
@@ -76,8 +76,8 @@ func TestAWebhookWithABadSignatureIsSkipped(t *testing.T) {
 }
 
 func TestAPausedAutomationsWebhookRunsNothing(t *testing.T) {
-	s := &fakeSchedules{autos: map[string]proto.Automation{"paused": {ID: "paused", Webhook: true}}}
-	if got := post(hooks(s), "/hooks/paused", `{}`, ""); got != http.StatusNotFound {
+	s := &fakeSchedules{autos: map[string]proto.Automation{"paused": {ID: "paused", Webhook: true, WebhookToken: "t"}}}
+	if got := post(hooks(s), "/hooks/paused/t", `{}`, ""); got != http.StatusNotFound {
 		t.Errorf("status %d, want %d", got, http.StatusNotFound)
 	}
 	if len(s.ran) > 0 {

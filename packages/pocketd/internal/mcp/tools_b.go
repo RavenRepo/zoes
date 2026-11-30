@@ -311,11 +311,6 @@ func schedules(c *Call) (Schedules, error) {
 	return s, nil
 }
 
-func viewSchedule(a proto.Automation) proto.Automation {
-	a.WebhookURL = WebhookURL(a)
-	return a
-}
-
 // schedule is the Automation id names, if the caller may change it: one
 // running with no broader access than the caller's own.
 func schedule(c *Call, s Schedules, id string) (proto.Automation, error) {
@@ -394,17 +389,19 @@ func scheduleTask(ctx context.Context, c *Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return viewSchedule(saved), nil
+	return saved, nil
 }
 
 // HookBase is the webhook address prefix; serve sets it once the listener is up.
 var HookBase string
 
+// WebhookURL is the address that runs a; only the owner's clients get it, never a session, whose transcript
+// another session can read.
 func WebhookURL(a proto.Automation) string {
-	if !a.Webhook || HookBase == "" {
+	if !a.Webhook || a.WebhookToken == "" || HookBase == "" {
 		return ""
 	}
-	return HookBase + "/hooks/" + a.ID
+	return HookBase + "/hooks/" + a.ID + "/" + a.WebhookToken
 }
 
 func firstLine(s string) string {
@@ -428,7 +425,7 @@ func listSchedules(ctx context.Context, c *Call) (any, error) {
 		if p.Mine && a.CreatedBy != c.Caller.ID {
 			continue
 		}
-		out = append(out, viewSchedule(a))
+		out = append(out, a)
 	}
 	return map[string]any{"schedules": out}, nil
 }

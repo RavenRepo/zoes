@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"pocketd/internal/config"
+	"pocketd/internal/gitcmd"
 	"pocketd/internal/proto"
 	"pocketd/internal/registry"
 )
@@ -28,6 +29,7 @@ var (
 	ErrUnknownWorktree = coded("unknown_worktree", "Not a worktree of this project")
 	ErrExists          = coded("worktree_exists", "A worktree or branch with this name already exists")
 	ErrInvalidName     = coded("invalid_name", "Use letters, digits, - _ or .")
+	ErrReserved        = coded("worktree_exists", "That name is taken by the project's own branch")
 	ErrMain            = coded(proto.CodeMainWorktree, "The main worktree can't be removed")
 	ErrInUse           = coded("worktree_in_use", "Someone else works in this worktree")
 )
@@ -60,6 +62,23 @@ func Validate(name string, taken []string) error {
 	return nil
 }
 
+// ownBranches are the names a project's real branch usually has, besides the ones its remotes and checkout show.
+var ownBranches = []string{"main", "master", "trunk", "develop", "dev"}
+
+// Reserved is whether name is one the project's own branch has or could be taken for: the usual names, the branch
+// its checkout is on, and any branch its remotes have. defaultBase and the owner's own picks resolve these, so a
+// branch a phone makes under one of them would pass for the project's code. Case is ignored, as APFS does.
+func Reserved(project, name string) bool {
+	return OwnName(project, name) || slices.ContainsFunc(remoteBranches(project), func(b string) bool { return strings.EqualFold(b, name) })
+}
+
+// OwnName is Reserved without the remotes' branches: a usual name, or the branch the project's checkout is on.
+func OwnName(project, name string) bool {
+	current, _ := gitcmd.Command("-C", project, "branch", "--show-current").Output()
+	own := append(slices.Clone(ownBranches), strings.TrimSpace(string(current)))
+	return slices.ContainsFunc(own, func(b string) bool { return b != "" && strings.EqualFold(b, name) })
+}
+
 // Free is name, or name-2, name-3… the first that no name in taken has.
 func Free(name string, taken []string) string {
 	try := name
@@ -87,13 +106,13 @@ func Taken(project, dir string) ([]string, error) {
 
 // remoteBranches is the branches project's remotes have, without the remote's name.
 func remoteBranches(project string) []string {
-	out, _ := exec.Command("git", "-C", project, "for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes").Output()
+	out, _ := gitcmd.Command("-C", project, "for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes").Output()
 	return strings.Fields(string(out))
 }
 
 // branches is project's local branches, most recently committed first.
 func branches(project string) ([]string, error) {
-	out, err := exec.Command("git", "-C", project, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads").Output()
+	out, err := gitcmd.Command("-C", project, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads").Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		return nil, errors.New(strings.TrimSpace(string(exit.Stderr)))
 	}
@@ -204,15 +223,15 @@ func (p *Plan) Fetch(env []string) (note string) {
 	}
 	local := "using local " + p.Base
 	remote := "origin/" + p.Base
-	if exec.Command("git", "-C", p.Project, "remote", "get-url", "origin").Run() != nil {
+	if gitcmd.Command("-C", p.Project, "remote", "get-url", "origin").Run() != nil {
 		return "No remote, " + local
 	}
-	if exec.Command("git", "-C", p.Project, "rev-parse", "-q", "--verify", "refs/remotes/"+remote).Run() != nil {
+	if gitcmd.Command("-C", p.Project, "rev-parse", "-q", "--verify", "refs/remotes/"+remote).Run() != nil {
 		return "No " + remote + ", " + local
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	fetch := exec.CommandContext(ctx, "git", "-C", p.Project, "fetch", "-q", "--no-tags", "origin", "+refs/heads/"+p.Base+":refs/remotes/origin/"+p.Base)
+	fetch := gitcmd.CommandContext(ctx, "-C", p.Project, "fetch", "-q", "--no-tags", "origin", "+refs/heads/"+p.Base+":refs/remotes/origin/"+p.Base)
 	fetch.Env = append(slices.Clip(env), "GIT_TERMINAL_PROMPT=0")
 	if fetch.Run() != nil {
 		return "Couldn't fetch, " + local
@@ -228,13 +247,13 @@ func (p *Plan) Fetch(env []string) (note string) {
 }
 
 func ancestor(project, a, b string) bool {
-	return exec.Command("git", "-C", project, "merge-base", "--is-ancestor", a, b).Run() == nil
+	return gitcmd.Command("-C", project, "merge-base", "--is-ancestor", a, b).Run() == nil
 }
 
 // Add makes the Worktree on its new branch. The branch tracks nothing, even
 // when it starts from origin. Its Path is the real one, as List reports it.
 func (p Plan) Add() (Created, error) {
-	if out, err := exec.Command("git", "-C", p.Project, "worktree", "add", "-q", "--no-track", "-b", p.Branch, "--", p.Path, p.from).CombinedOutput(); err != nil {
+	if out, err := gitcmd.Command("-C", p.Project, "worktree", "add", "-q", "--no-track", "-b", p.Branch, "--", p.Path, p.from).CombinedOutput(); err != nil {
 		return Created{}, errors.New(strings.TrimSpace(string(out)))
 	}
 	mark(p.Path)
@@ -245,19 +264,16 @@ func (p Plan) Add() (Created, error) {
 	return Created{Path: path, Branch: p.Branch, Base: p.Base}, nil
 }
 
-// defaultBase is the desktop's pick (default_base in pocket/src/modals/form.rs):
-// main, master, the current branch, the newest branch, else HEAD when the repo
-// has no branch at all.
+// defaultBase is main, master, the current branch, else HEAD. Unlike the desktop's
+// default_base (pocket/src/modals/form.rs) it never falls back to the newest branch,
+// which a branch a phone made could win.
 func defaultBase(project string) string {
 	all, _ := branches(project)
-	current, _ := exec.Command("git", "-C", project, "branch", "--show-current").Output()
+	current, _ := gitcmd.Command("-C", project, "branch", "--show-current").Output()
 	for _, b := range []string{"main", "master", strings.TrimSpace(string(current))} {
 		if b != "" && slices.Contains(all, b) {
 			return b
 		}
-	}
-	if len(all) > 0 {
-		return all[0]
 	}
 	return "HEAD"
 }
@@ -268,7 +284,7 @@ func defaultBase(project string) string {
 func LostCommits(project string, branches ...string) int {
 	// A branch already gone loses nothing, and would fail the count for the rest.
 	branches = slices.DeleteFunc(slices.Clone(branches), func(b string) bool {
-		return exec.Command("git", "-C", project, "show-ref", "--verify", "--quiet", "refs/heads/"+b).Run() != nil
+		return gitcmd.Command("-C", project, "show-ref", "--verify", "--quiet", "refs/heads/"+b).Run() != nil
 	})
 	if len(branches) == 0 {
 		return 0
@@ -282,7 +298,7 @@ func LostCommits(project string, branches ...string) int {
 	for _, b := range branches {
 		args = append(args, "--exclude="+b)
 	}
-	out, err := exec.Command("git", append(args, "--branches", "--remotes", "--tags")...).Output()
+	out, err := gitcmd.Command(append(args, "--branches", "--remotes", "--tags")...).Output()
 	if err != nil {
 		return 0
 	}
@@ -293,7 +309,7 @@ func LostCommits(project string, branches ...string) int {
 // DetachedCommits is how many commits deleting the detached Worktree at tree
 // would lose: those on its HEAD no branch, remote or tag holds.
 func DetachedCommits(tree string) int {
-	out, err := exec.Command("git", "-C", tree, "rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags").Output()
+	out, err := gitcmd.Command("-C", tree, "rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags").Output()
 	if err != nil {
 		return 0
 	}
@@ -303,7 +319,7 @@ func DetachedCommits(tree string) int {
 
 // DirtyFiles is how many files in the Worktree at tree have uncommitted changes, untracked ones included.
 func DirtyFiles(tree string) (int, error) {
-	out, err := exec.Command("git", "-C", tree, "status", "--porcelain", "--untracked-files=all").Output()
+	out, err := gitcmd.Command("-C", tree, "status", "--porcelain", "--untracked-files=all").Output()
 	if err != nil {
 		return 0, err
 	}
@@ -331,7 +347,7 @@ func Remove(f registry.File, project, path string) error {
 	case ws[i].Main:
 		return ErrMain
 	}
-	if out, err := exec.Command("git", "-C", project, "worktree", "remove", "--force", abs).CombinedOutput(); err != nil {
+	if out, err := gitcmd.Command("-C", project, "worktree", "remove", "--force", abs).CombinedOutput(); err != nil {
 		return errors.New(strings.TrimSpace(string(out)))
 	}
 	return nil

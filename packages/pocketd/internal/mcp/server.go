@@ -24,7 +24,7 @@ type Server struct {
 	Tokens  *Tokens
 	Tools   *Toolkit
 	Version string
-	// Hooks takes /hooks/<id> on the same listener; nil answers 404.
+	// Hooks takes /hooks/<id>/<token> on the same listener; nil answers 404.
 	Hooks http.Handler
 
 	mu      sync.Mutex

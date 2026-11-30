@@ -75,15 +75,19 @@ func ghFailure(ref, stderr string) error {
 	return failed("%s", line)
 }
 
+// Branch is the local branch pr's Worktree is on.
+func (p PR) Branch() string {
+	if p.Fork {
+		return fmt.Sprintf("pr/%d", p.Number)
+	}
+	return p.Head
+}
+
 // PreparePR readies pr's head for a new Worktree named name, or after its
 // branch when name is empty: the head branch for a PR from this repo, pr/<n>
 // for one from a fork.
 func PreparePR(f registry.File, project, name string, pr PR, env []string) (*Open, error) {
-	branch := pr.Head
-	if pr.Fork {
-		branch = fmt.Sprintf("pr/%d", pr.Number)
-	}
-	o, err := prepare(f, project, name, branch, env)
+	o, err := prepare(f, project, name, pr.Branch(), env)
 	if err != nil {
 		return nil, err
 	}

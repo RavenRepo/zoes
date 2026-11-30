@@ -95,7 +95,7 @@ type Automation struct {
 	CreatedBy string `json:"createdBy,omitempty"`
 	// Bound is the session a run posts into; one that closed gets a new session.
 	Bound string `json:"bound,omitempty"`
-	// Webhook runs it on a POST to /hooks/<id> on the loopback MCP port, signed with
+	// Webhook runs it on a POST to /hooks/<id>/<WebhookToken> on the loopback MCP port, signed with
 	// WebhookSecret (HMAC-SHA256 of the body, hex, in X-Anywhere-Signature) when one is set.
 	// A webhook-only automation has the schedule {"kind": "webhook"} and no next run.
 	Webhook bool `json:"webhook,omitempty"`
@@ -103,6 +103,9 @@ type Automation struct {
 	WebhookURL string `json:"webhookUrl,omitempty"`
 	// Never sent to clients.
 	WebhookSecret string `json:"-"`
+	// WebhookToken is the capability in the URL, minted by pocketd. The id isn't one: sessions list it and
+	// read each other's transcripts. Never sent to clients; only WebhookURL carries it, to the owner.
+	WebhookToken string `json:"-"`
 }
 
 // Valid is what a client's automation.save must satisfy.

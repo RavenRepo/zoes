@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"time"
 
+	"pocketd/internal/gitcmd"
 	"pocketd/internal/terminal"
 )
 
@@ -25,6 +26,11 @@ func Run(ctx context.Context, env []string, cwd string, argv []string, stdin []b
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	guarded, refused := gitcmd.Guard(path, env, cwd, argv)
+	if refused != nil {
+		return refused.Code, nil, refused.Stderr, nil
+	}
+	argv = guarded
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)

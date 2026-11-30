@@ -12,7 +12,9 @@ import (
 
 func openAt(t *testing.T, path string) (*Store, error) {
 	t.Helper()
-	return Open(dbtest.Open(t, path))
+	db := dbtest.Open(t, path)
+	dbtest.Devices(t, db, "d1", "d2")
+	return Open(db)
 }
 
 func newStore(t *testing.T) *Store {
@@ -118,5 +120,30 @@ func TestARecordWithoutHandlesKeepsThemAbsentAfterARestart(t *testing.T) {
 	r, ok := again.Get("d1")
 	if !ok || r.Alert != nil || r.Start != nil || r.Activity != nil || !reflect.DeepEqual(r.Key, []byte{1, 2, 3}) || r.Env != "sandbox" {
 		t.Fatalf("%+v %v", r, ok)
+	}
+}
+
+func TestAPhoneThatIsntPairedCannotRegister(t *testing.T) {
+	s := newStore(t)
+	if err := s.Register("stranger", Registration{Key: make([]byte, 32), Alert: handle("a")}, time.Now()); err == nil {
+		t.Fatal("registered a device that isn't paired")
+	}
+	if _, ok := s.Get("stranger"); ok {
+		t.Fatal("kept the registration of a device that isn't paired")
+	}
+}
+
+func TestRevokingAPhoneDeletesItsRegistration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pocketd.db")
+	db := dbtest.Open(t, path)
+	dbtest.Devices(t, db, "d1")
+	s, _ := Open(db)
+	s.Register("d1", Registration{Key: make([]byte, 32), Alert: handle("a")}, time.Now())
+	if _, err := db.Exec(`DELETE FROM devices WHERE id = 'd1'`); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(db)
+	if err != nil || len(again.Records()) != 0 {
+		t.Fatalf("%+v %v", again.Records(), err)
 	}
 }

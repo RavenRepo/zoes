@@ -5,12 +5,12 @@ import (
 	"cmp"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"pocketd/internal/gitcmd"
 	"pocketd/internal/proto"
 	"pocketd/internal/registry"
 )
@@ -108,7 +108,7 @@ func List(project string) ([]Worktree, error) {
 	if _, err := os.Stat(project); err != nil {
 		return nil, err
 	}
-	out, err := exec.Command("git", "-C", project, "worktree", "list", "--porcelain").Output()
+	out, err := gitcmd.Command("-C", project, "worktree", "list", "--porcelain").Output()
 	if err != nil {
 		return []Worktree{{Name: filepath.Base(project), Path: project, Main: true}}, nil
 	}

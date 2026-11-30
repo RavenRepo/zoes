@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"pocketd/internal/accounts"
+	"pocketd/internal/gitcmd"
 	"pocketd/internal/hostop"
 	"pocketd/internal/hosts"
 	"pocketd/internal/launch"
@@ -658,15 +658,15 @@ func (c *conn) removeTree(f registry.File, t linkedTree, deleteBranch, force, tr
 // dropBranch deletes branch, or what naming its worktree from its prompt
 // renamed it to since it was checked, which may land after its worktree went.
 func dropBranch(project, branch string, force bool) error {
-	out, err := exec.Command("git", "-C", project, "branch", "-D", "--", branch).CombinedOutput()
+	out, err := gitcmd.Command("-C", project, "branch", "-D", "--", branch).CombinedOutput()
 	if err == nil {
 		return nil
 	}
 	failed := branchFailed{strings.TrimSpace(string(out))}
-	if exec.Command("git", "-C", project, "show-ref", "--verify", "--quiet", "refs/heads/"+branch).Run() == nil {
+	if gitcmd.Command("-C", project, "show-ref", "--verify", "--quiet", "refs/heads/"+branch).Run() == nil {
 		return failed
 	}
-	refs, _ := exec.Command("git", "-C", project, "for-each-ref", "--format=%(refname:short)", "refs/heads").Output()
+	refs, _ := gitcmd.Command("-C", project, "for-each-ref", "--format=%(refname:short)", "refs/heads").Output()
 	for _, b := range strings.Fields(string(refs)) {
 		if !renamedFrom(project, b, branch) {
 			continue
@@ -674,7 +674,7 @@ func dropBranch(project, branch string, force bool) error {
 		if !force && worktree.LostCommits(project, b) > 0 {
 			return nil
 		}
-		if out, err := exec.Command("git", "-C", project, "branch", "-D", "--", b).CombinedOutput(); err != nil {
+		if out, err := gitcmd.Command("-C", project, "branch", "-D", "--", b).CombinedOutput(); err != nil {
 			return branchFailed{strings.TrimSpace(string(out))}
 		}
 		return nil
@@ -687,7 +687,7 @@ func dropBranch(project, branch string, force bool) error {
 // branch, maybe since: follow the rename, unless forced only when it loses
 // nothing unchecked.
 func branchToDelete(project, path, checked string, force bool) string {
-	if checked == "" || exec.Command("git", "-C", project, "show-ref", "--verify", "--quiet", "refs/heads/"+checked).Run() == nil {
+	if checked == "" || gitcmd.Command("-C", project, "show-ref", "--verify", "--quiet", "refs/heads/"+checked).Run() == nil {
 		return checked
 	}
 	trees, err := worktree.List(project)
@@ -704,7 +704,7 @@ func branchToDelete(project, path, checked string, force bool) string {
 // renamedFrom is whether branch was once named old, per the entry `git branch -m` leaves in its reflog
 // (renamed_from in crates/git/src/git.rs).
 func renamedFrom(project, branch, old string) bool {
-	out, _ := exec.Command("git", "-C", project, "log", "-g", "--format=%gs", "refs/heads/"+branch, "--").Output()
+	out, _ := gitcmd.Command("-C", project, "log", "-g", "--format=%gs", "refs/heads/"+branch, "--").Output()
 	return branch != "" && slices.ContainsFunc(strings.Split(string(out), "\n"), func(l string) bool {
 		return strings.HasPrefix(l, "Branch: renamed refs/heads/"+old+" to ")
 	})

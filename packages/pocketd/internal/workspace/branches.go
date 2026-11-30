@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"pocketd/internal/gitcmd"
 	"pocketd/internal/proto"
 )
 
@@ -17,7 +18,7 @@ const MaxBranches = 200
 // for-each-ref; current is the branch checked out in tree, "" when detached.
 // Remote names keep their remote ("origin/main"); remotes' HEAD links are left out.
 func Branches(tree string) (current string, local, remote []proto.Branch, err error) {
-	out, err := exec.Command("git", "-C", tree, "for-each-ref", "--sort=-committerdate",
+	out, err := gitcmd.Command("-C", tree, "for-each-ref", "--sort=-committerdate",
 		"--format=%(HEAD)%00%(refname)%00%(committerdate:unix)%00%(symref)", "refs/heads", "refs/remotes").Output()
 	if err != nil {
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok {

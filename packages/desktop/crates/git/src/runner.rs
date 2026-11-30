@@ -48,7 +48,10 @@ impl Runner {
     /// Locally `timeout` is ignored: git here has always run to the end.
     pub fn exec(&self, cwd: &str, argv: &[&str], stdin: Option<&[u8]>, timeout: Duration) -> io::Result<Output> {
         match self {
-            Runner::Local => local_exec(cwd, argv, stdin),
+            Runner::Local => match crate::guard::argv(cwd, argv) {
+                Ok(guarded) => local_exec(cwd, &guarded.iter().map(String::as_str).collect::<Vec<_>>(), stdin),
+                Err(refused) => Ok(refused),
+            },
             Runner::Remote(host) => host.exec(cwd, argv, stdin, timeout),
         }
     }
@@ -87,7 +90,7 @@ impl Runner {
     }
 }
 
-fn local_exec(cwd: &str, argv: &[&str], stdin: Option<&[u8]>) -> io::Result<Output> {
+pub(crate) fn local_exec(cwd: &str, argv: &[&str], stdin: Option<&[u8]>) -> io::Result<Output> {
     let (program, args) = argv.split_first().ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "no command"))?;
     let mut cmd = Command::new(program);
     cmd.args(args);

@@ -2,6 +2,7 @@ package automation
 
 import (
 	"cmp"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -107,13 +108,31 @@ func Open(db *sql.DB, files func() registry.File) (*Store, error) {
 	if s.f, s.nextAuto, s.nextRun, err = load(db); err != nil {
 		return nil, fmt.Errorf("automations: %w", err)
 	}
+	if err := s.mintTokens(); err != nil {
+		return nil, fmt.Errorf("automations: %w", err)
+	}
 	return s, nil
+}
+
+// mintTokens gives a webhook that has none, one from before tokens or from the import, its own.
+func (s *Store) mintTokens() error {
+	for i, a := range s.f.Automations {
+		if !a.Webhook || a.WebhookToken != "" {
+			continue
+		}
+		token := rand.Text()
+		if _, err := s.db.Exec(`UPDATE automations SET webhook_token = ? WHERE id = ?`, token, a.ID); err != nil {
+			return err
+		}
+		s.f.Automations[i].WebhookToken = token
+	}
+	return nil
 }
 
 func load(db *sql.DB) (f File, nextAuto, nextRun int64, err error) {
 	f.Version = Version
 	rows, err := db.Query(`SELECT a.id, COALESCE(a.tree, p.path), a.name, a.prompt, a.provider, a.schedule, a.enabled, a.next_run_at, a.access, a.new_worktree,
-		a.base, a.model, a.effort, a.created_by, a.bound, a.webhook, a.webhook_secret, a.position
+		a.base, a.model, a.effort, a.created_by, a.bound, a.webhook, a.webhook_secret, a.webhook_token, a.position
 		FROM automations a JOIN projects p ON p.id = a.project_id ORDER BY a.position`)
 	if err != nil {
 		return f, 0, 0, err
@@ -124,7 +143,7 @@ func load(db *sql.DB) (f File, nextAuto, nextRun int64, err error) {
 		var schedule string
 		var pos int64
 		if err := rows.Scan(&a.ID, &a.Folder, &a.Name, &a.Prompt, &a.Provider, &schedule, &a.Enabled, &a.NextRunAt, &a.Access, &a.NewWorktree,
-			&a.Base, &a.Model, &a.Effort, &a.CreatedBy, &a.Bound, &a.Webhook, &a.WebhookSecret, &pos); err != nil {
+			&a.Base, &a.Model, &a.Effort, &a.CreatedBy, &a.Bound, &a.Webhook, &a.WebhookSecret, &a.WebhookToken, &pos); err != nil {
 			return f, 0, 0, err
 		}
 		if err := json.Unmarshal([]byte(schedule), &a.Schedule); err != nil {
@@ -334,9 +353,9 @@ func insert(tx *sql.Tx, files registry.File, a proto.Automation, pos int64) erro
 		return err
 	}
 	_, err = tx.Exec(`INSERT INTO automations (id, project_id, tree, name, prompt, provider, schedule, enabled, next_run_at, access, new_worktree,
-		base, model, effort, created_by, bound, webhook, webhook_secret, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		base, model, effort, created_by, bound, webhook, webhook_secret, webhook_token, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, id, tree, a.Name, a.Prompt, a.Provider, scheduleJSON(a.Schedule), a.Enabled, a.NextRunAt, a.Access, a.NewWorktree,
-		a.Base, a.Model, a.Effort, a.CreatedBy, a.Bound, a.Webhook, a.WebhookSecret, pos)
+		a.Base, a.Model, a.Effort, a.CreatedBy, a.Bound, a.Webhook, a.WebhookSecret, a.WebhookToken, pos)
 	return err
 }
 
@@ -352,9 +371,9 @@ func update(tx *sql.Tx, files registry.File, a proto.Automation, was string) err
 		}
 	}
 	_, err := tx.Exec(`UPDATE automations SET name = ?, prompt = ?, provider = ?, schedule = ?, enabled = ?, next_run_at = ?, access = ?, new_worktree = ?,
-		base = ?, model = ?, effort = ?, created_by = ?, bound = ?, webhook = ?, webhook_secret = ? WHERE id = ?`,
+		base = ?, model = ?, effort = ?, created_by = ?, bound = ?, webhook = ?, webhook_secret = ?, webhook_token = ? WHERE id = ?`,
 		a.Name, a.Prompt, a.Provider, scheduleJSON(a.Schedule), a.Enabled, a.NextRunAt, a.Access, a.NewWorktree,
-		a.Base, a.Model, a.Effort, a.CreatedBy, a.Bound, a.Webhook, a.WebhookSecret, a.ID)
+		a.Base, a.Model, a.Effort, a.CreatedBy, a.Bound, a.Webhook, a.WebhookSecret, a.WebhookToken, a.ID)
 	return err
 }
 
@@ -378,6 +397,9 @@ func (s *Store) Save(a proto.Automation, now time.Time) (proto.Automation, error
 		return a, ErrInvalid
 	}
 	a.NextRunAt = nextRunAt(a, now)
+	if a.Webhook && a.WebhookToken == "" {
+		a.WebhookToken = rand.Text()
+	}
 	err := s.commit(func(f *File) error {
 		i := f.find(a.ID)
 		switch {

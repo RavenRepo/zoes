@@ -41,3 +41,13 @@ func TestAMovedOrPushedBranchKeepsItsName(t *testing.T) {
 		t.Fatal("renamed after the worktree moved")
 	}
 }
+
+func TestABranchNamedFromThePromptNeverTakesAReservedNameSoItCantPassForTheProjectsCode(t *testing.T) {
+	for _, to := range []string{"master", "Trunk"} {
+		p, w := placeholder(t)
+		got, err := RenameBranch(p, w, "calm-otter", to)
+		if err != nil || got != to+"-2" {
+			t.Fatalf("%s: %q %v", to, got, err)
+		}
+	}
+}
