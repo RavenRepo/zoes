@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.72
+
+- feat(desktop): hand a session off from any machine to any other (#490): (8b995401)
+- fix(pocketd): end the turn Claude ends past a Stop hook's cap (#486): (cdfa4d3a)
+- docs: add a trademark notice for the Zoes name and icon (#487): (96c48bdf)
+- feat(desktop): show an automation's runs on its own page (#484): (34f19094)
+- feat(desktop): draw a chat edit's diff as a card (#483): (645f0faa)
+- feat(desktop): play videos and preview files up to 50 MB (#480): (3e14ef0c)
+- fix(security): stop repo config and phone-picked refs from running code (#481): (51654186)
+- fix(desktop): show the Enter label beside the sign-in code field (#479): (bd638269)
+- fix(desktop): drop the chevron from the composer's host chip (#478): (d6940ca4)
+- feat(desktop): open Settings as its own page, without the global rail (#477): (5fa0644c)
+- fix(desktop): match the gap under a group's last row to its sides (#476): (dc7bf030)
+- fix(desktop): match the drawer's stand-in traffic lights to the window's own (#475): (b0e74362)
+
 ## 0.1.71
 
 - fix(desktop): let Stop free a chat whose prompt never echoed (#473): (77edcee4)
