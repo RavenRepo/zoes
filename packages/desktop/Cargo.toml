@@ -152,9 +152,9 @@ opt-level = 2
 opt-level = 2
 
 # What scripts/release-mac.sh ships: smaller and slower to build than release, which stays quick for local measuring.
-# Thin, not fat, LTO: fat linked pocket 2.4× slower for a 10% smaller binary.
+# Fat, not thin, LTO: a 10% smaller binary for a link 2.4× slower, about +25 min on a release, well inside its 120 min timeout.
 [profile.dist]
 inherits = "release"
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = true

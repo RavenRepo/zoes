@@ -35,6 +35,8 @@ build() {
   set -- -c release --arch arm64 --arch x86_64 --package-path "$DESKTOP/notch"
   swift build "$@"
   cp "$(swift build "$@" --show-bin-path)/anywhere-notch" "$OUT/anywhere-notch"
+  # SwiftPM leaves local symbols and a debug map pointing at this machine's .o files.
+  strip -Sx "$OUT/anywhere-notch"
   for arch in arm64 amd64; do
     (cd "$ROOT/packages/pocketd" && CGO_ENABLED=1 GOARCH="$arch" go build -trimpath \
       -ldflags "-s -w -X main.version=$VERSION -X pocketd/internal/config.channel=release -X pocketd/internal/crashreport.dsn=${ZOES_SENTRY_DSN:-}" -o "$OUT/pocketd-$arch" ./cmd/pocketd)
