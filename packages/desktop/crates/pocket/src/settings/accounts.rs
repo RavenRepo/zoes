@@ -332,7 +332,7 @@ impl Settings {
                     .tab_index(0)
                     .text_size(px(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(PAGE)
+                    .text_color(ON_TEXT)
                     .whitespace_nowrap()
                     .child("\u{21a9} Enter")
                     .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Send the code (\u{21a9})").build(window, cx))
