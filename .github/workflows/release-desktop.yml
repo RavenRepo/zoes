@@ -1,5 +1,5 @@
 # Adds the Linux and Windows desktops to a tagged release: scripts/release-desktop.sh, which waits for release-mac.yml to create it.
-# Runs on a v* tag push, or dispatched on a tag by release.yml. Unsigned, so no secrets.
+# Runs on a v* tag push, or dispatched on a tag by release.yml. Unsigned.
 # Dispatched on a branch, it only builds, as version 0.0.0, and keeps the archives as the run's artifacts.
 name: Release Linux and Windows
 
@@ -19,6 +19,7 @@ jobs:
   linux:
     # The oldest supported runner: its glibc is the oldest the binaries run on.
     runs-on: ubuntu-22.04
+    environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,6 +56,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ZOES_SENTRY_DSN: ${{ vars.ZOES_SENTRY_DSN }}
           ZOES_POSTHOG_KEY: ${{ vars.ZOES_POSTHOG_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.ZOES_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.ZOES_R2_SECRET_ACCESS_KEY }}
         run: scripts/release-desktop.sh "${GITHUB_REF_NAME#v}" linux-amd64 --publish
 
       - name: Build
@@ -70,6 +73,7 @@ jobs:
 
   windows:
     runs-on: windows-2025
+    environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
     timeout-minutes: 240
     defaults:
       run:
@@ -103,6 +107,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ZOES_SENTRY_DSN: ${{ vars.ZOES_SENTRY_DSN }}
           ZOES_POSTHOG_KEY: ${{ vars.ZOES_POSTHOG_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.ZOES_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.ZOES_R2_SECRET_ACCESS_KEY }}
         run: scripts/release-desktop.sh "${GITHUB_REF_NAME#v}" windows-amd64 --publish
 
       - name: Build

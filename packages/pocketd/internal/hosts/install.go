@@ -24,7 +24,7 @@ var bootstrapSh string
 var bootstrapPs1 string
 
 const (
-	releases  = "https://github.com/mingo023/zoes/releases/download"
+	releases  = "https://dl.zoes.dev"
 	upload    = "upload.tar.gz"
 	uploadZip = "upload.zip"
 )

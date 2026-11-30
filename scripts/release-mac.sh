@@ -2,8 +2,8 @@
 # Builds a signed, notarized and stapled Zoes.dmg in packages/desktop/target/release-mac (ADR 0004).
 # --publish also builds the standalone pocketd archives for hosts (scripts/package-pocketd.sh, package-pocketd-windows.sh) and uploads them with it.
 # Usage: scripts/release-mac.sh <version> [--publish]    e.g. 0.1.0
-# --publish needs CHANGELOG.md's section for the version, tag v<version> at HEAD, a clean tree, gh logged in
-# and the Sparkle private key (ANYWHERE_SPARKLE_KEY, or the login Keychain).
+# --publish needs CHANGELOG.md's section for the version, tag v<version> at HEAD, a clean tree, gh logged in,
+# the Sparkle private key (ANYWHERE_SPARKLE_KEY, or the login Keychain) and the R2 keys scripts/upload-r2.sh needs.
 # Signs with ANYWHERE_SIGN_ID, default the keychain's first "Developer ID Application" identity.
 # Notarizes with the notarytool keychain profile ANYWHERE_NOTARY_PROFILE (default "anywhere"),
 # or, when ANYWHERE_NOTARY_KEY (path to a .p8) is set, with that App Store Connect API key,
@@ -17,6 +17,7 @@ OUT="$DESKTOP/target/release-mac"
 APP="$OUT/Anywhere.app"
 DMG="$OUT/Zoes.dmg"
 REPO=mingo023/anywhere
+DOWNLOADS=https://dl.zoes.dev
 # Sparkle's EdDSA public key (generate_keys -p). Every shipped build trusts it, so it never changes.
 SPARKLE_PUBLIC_KEY=/NXXAgxXzG2c2Z1qs9ZuJ4g+xu/qRV7JzAJeFWIp+GA=
 
@@ -178,6 +179,10 @@ check_tag() {
 # Sparkle signs the stapled DMG, so this runs after notarize.
 publish() {
   tag="v$VERSION"
+  # A rerun would replace on R2 the DMG its published appcast signed.
+  if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+    fail "release $tag already exists; to finish latest/, run gh release download $tag --repo $REPO --pattern 'Zoes.dmg*' && scripts/upload-r2.sh latest Zoes.dmg Zoes.dmg.sha256"
+  fi
   # The standalone pocketd archives a desktop installs on hosts.
   rm -rf "$ROOT/packages/pocketd/dist"
   "$ROOT/scripts/package-pocketd.sh" "$VERSION"
@@ -185,6 +190,9 @@ publish() {
   hosts=$(find "$ROOT/packages/pocketd/dist" -name 'pocketd-*.tar.gz*' -o -name 'pocketd-windows-*.zip*')
   # A desktop updating a Mac host whose pocketd the app there runs checks the DMG against this (bootstrap.sh).
   (cd "$OUT" && shasum -a 256 Zoes.dmg > Zoes.dmg.sha256)
+  # Before gh release create: the release publishes an appcast, and builds, that download these files.
+  # shellcheck disable=SC2086
+  "$ROOT/scripts/upload-r2.sh" "v$VERSION" "$DMG" "$DMG.sha256" $hosts
   case "$VERSION" in
     *-*)
       # shellcheck disable=SC2086
@@ -201,7 +209,7 @@ publish() {
   fi
   cp "$DMG" "$feed/Zoes.dmg"
   cp "$OUT/Zoes.md" "$feed/Zoes.md"
-  set -- --download-url-prefix "https://github.com/$REPO/releases/download/$tag/" --embed-release-notes --maximum-deltas 0 --link "https://github.com/$REPO/releases"
+  set -- --download-url-prefix "$DOWNLOADS/$tag/" --embed-release-notes --maximum-deltas 0 --link "https://github.com/$REPO/releases"
   # CI passes the private key in the environment; on the maintainer's Mac it's in the login Keychain.
   if [ -n "${ANYWHERE_SPARKLE_KEY:-}" ]; then
     printf '%s' "$ANYWHERE_SPARKLE_KEY" | "$ROOT/third_party/sparkle/bin/generate_appcast" --ed-key-file - "$@" "$feed"
@@ -210,6 +218,7 @@ publish() {
   fi
   # shellcheck disable=SC2086
   gh release create "$tag" "$DMG" "$DMG.sha256" "$feed/appcast.xml" $hosts --repo "$REPO" --verify-tag --latest --title "Anywhere $VERSION" --notes-file "$OUT/Zoes.md"
+  "$ROOT/scripts/upload-r2.sh" latest "$DMG" "$DMG.sha256"
 }
 
 main() {

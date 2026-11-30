@@ -91,6 +91,8 @@ jobs:
           ANYWHERE_NOTARY_KEY_ID: ${{ secrets.ANYWHERE_NOTARY_KEY_ID }}
           ANYWHERE_NOTARY_ISSUER: ${{ secrets.ANYWHERE_NOTARY_ISSUER }}
           ANYWHERE_SPARKLE_KEY: ${{ secrets.ANYWHERE_SPARKLE_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.ZOES_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.ZOES_R2_SECRET_ACCESS_KEY }}
         run: scripts/release-mac.sh "${GITHUB_REF_NAME#v}" --publish
 
       - name: Remove keys

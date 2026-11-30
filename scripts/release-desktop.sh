@@ -5,8 +5,8 @@
 # Usage: scripts/release-desktop.sh <version> <linux-amd64|linux-arm64|windows-amd64> [--publish]    e.g. 0.1.0 linux-amd64
 # Linux builds for the machine it runs on.
 # Windows builds on Windows: gpui compiles its release shaders with the SDK's fxc.exe. It needs cargo-zigbuild.
-# --publish needs tag v<version> at HEAD, a clean tree and gh logged in, and adds the archive to the release
-# scripts/release-mac.sh creates, waiting up to two hours for it.
+# --publish needs tag v<version> at HEAD, a clean tree, gh logged in and the R2 keys scripts/upload-r2.sh needs, and adds the
+# archive to dl.zoes.dev and to the release scripts/release-mac.sh creates, waiting up to two hours for it.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DESKTOP="$ROOT/packages/desktop"
@@ -67,7 +67,12 @@ publish() {
     [ "$tries" -le 120 ] || fail "release v$VERSION never appeared; release-mac.sh creates it"
     sleep 60
   done
+  "$ROOT/scripts/upload-r2.sh" "v$VERSION" "$ARCHIVE"
   gh release upload "v$VERSION" "$ARCHIVE" --repo "$REPO" --clobber
+  # An older tag's run that ends last mustn't replace a newer archive.
+  if [ "$(gh release view --repo "$REPO" --json tagName -q .tagName)" = "v$VERSION" ]; then
+    "$ROOT/scripts/upload-r2.sh" latest "$ARCHIVE"
+  fi
 }
 
 main() {

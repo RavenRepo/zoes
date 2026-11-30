@@ -6,7 +6,7 @@ Watch and drive many coding agents (Claude Code, Codex, Cursor, Grok Build, Open
 
 <p>
   <a href="https://getanywhere.dev">Website</a> ·
-  <a href="https://github.com/mingo023/anywhere/releases/latest/download/Zoes.dmg">Download</a> ·
+  <a href="https://zoes.dev/download/mac">Download</a> ·
   <a href="https://getanywhere.dev/docs">Docs</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
@@ -28,9 +28,9 @@ Supported agents and how to install them: [getanywhere.dev/docs/agents](https://
 
 ## Install
 
-**macOS** (13 or later): download [Zoes.dmg](https://github.com/mingo023/anywhere/releases/latest/download/Zoes.dmg) and drag Anywhere to Applications.
+**macOS** (13 or later): download [Zoes.dmg](https://zoes.dev/download/mac) and drag Anywhere to Applications.
 
-**Linux** (x86_64): download [Zoes-linux-amd64.tar.gz](https://github.com/mingo023/anywhere/releases/latest/download/Zoes-linux-amd64.tar.gz).
+**Linux** (x86_64): download [Zoes-linux-amd64.tar.gz](https://zoes.dev/download/linux).
 
 See the [install docs](https://getanywhere.dev/docs/install) to unpack the Linux archive and to install the `zoes` command.
 
