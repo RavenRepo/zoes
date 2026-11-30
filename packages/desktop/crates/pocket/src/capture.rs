@@ -42,7 +42,7 @@ const RICH: &str = "Plan for the **parser** fix, see https://docs.rs/nom and [th
 const RICH_SENT: &str = "Fix the **parser**, see [the notes](https://example.com/notes)\n- [x] read `lexer.rs`\n```rust\nfn quiet() {}\n```";
 const RICH_FILE: &str = "/repo/docs/Parser notes.pdf";
 
-const STEPS: [(&str, Step); 354] = [
+const STEPS: [(&str, Step); 355] = [
     ("session", session),
     ("chat", chat_session),
     ("delegate", |d, window, cx| {
@@ -104,6 +104,11 @@ const STEPS: [(&str, Step); 354] = [
     }),
     ("chat-detail-open", |d, _, cx| {
         if let Some((tools, Block::Tool(call))) = open_phase(d, opens, cx) {
+            tools.update(cx, |t, cx| t.toggle(&call.id, false, tool_row::colour(&call), cx));
+        }
+    }),
+    ("chat-edit-open", |d, _, cx| {
+        if let Some((tools, Block::Tool(call))) = open_phase(d, |b| matches!(b, Block::Tool(c) if tool_row::colour(c).is_some()), cx) {
             tools.update(cx, |t, cx| t.toggle(&call.id, false, tool_row::colour(&call), cx));
         }
     }),

@@ -22,8 +22,8 @@ use ui::{self, Segment};
 use workspace::Doc;
 use workspace::tree::PaneId;
 
-const NUM: f32 = 44.;
-const SIGN: f32 = 18.;
+pub(crate) const NUM: f32 = 44.;
+pub(crate) const SIGN: f32 = 18.;
 pub(crate) const ROW: f32 = 22.;
 
 /// Styles `d` as code in the chosen code font at `size` points, its lines never shorter than a row.

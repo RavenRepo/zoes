@@ -243,6 +243,7 @@ pub(crate) fn row(call: &ToolCall, settled: bool, tools: &Entity<Tools>, cx: &Ap
     let background = settled && call.status == ToolStatus::Running;
     let (running, failed) = (call.status == ToolStatus::Running && !background, call.status == ToolStatus::Failed);
     let (verb, arg) = line(call);
+    let verb = if verb == "Edit" && call.status == ToolStatus::Ok { "Edited" } else { verb };
     let lead = !verb.is_empty();
     let toggle = |default: bool, diff: Option<(String, String, Diff)>| {
         let (tools, key) = (tools.clone(), call.id.clone());
@@ -253,6 +254,10 @@ pub(crate) fn row(call: &ToolCall, settled: bool, tools: &Entity<Tools>, cx: &Ap
         let v = div().flex_none().text_color(base);
         if running { v.child(shimmer(SharedString::from(format!("verb-{}", call.id)), verb, base)) } else { v.child(verb) }
     });
+    let open = state.details.open(&call.id, false);
+    let chevron = |colour: Token| icon(if open { "chevron-down" } else { "chevron-right" }, 14., colour);
+    let command = matches!(call.kind, ToolKind::Shell { .. });
+    let error = call.output.as_deref().filter(|o| failed && !o.trim().is_empty() && !command);
     let arg = match arg {
         Arg::File(path) => {
             let chip = file_chip(&path, failed);
@@ -261,10 +266,14 @@ pub(crate) fn row(call: &ToolCall, settled: bool, tools: &Entity<Tools>, cx: &Ap
                     .id(SharedString::from(format!("edit-{}", call.id)))
                     .min_w_0()
                     .flex()
+                    .items_center()
+                    .gap(px(8.))
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.8))
-                    .on_click(toggle(false, Some(diff)))
                     .child(chip)
+                    .child(ui::meta_diff(diff.2.additions as usize, diff.2.deletions as usize, 12.5))
+                    .when(error.is_none(), |d| d.child(chevron(TEXT_3)))
+                    .on_click(toggle(false, Some(diff)))
                     .into_any_element(),
                 None => chip.into_any_element(),
             }
@@ -286,10 +295,6 @@ pub(crate) fn row(call: &ToolCall, settled: bool, tools: &Entity<Tools>, cx: &Ap
             }
         }
     };
-    let command = matches!(call.kind, ToolKind::Shell { .. });
-    let error = call.output.as_deref().filter(|o| failed && !o.trim().is_empty() && !command);
-    let open = state.details.open(&call.id, false);
-    let chevron = |colour: Token| icon(if open { "chevron-down" } else { "chevron-right" }, 14., colour);
     let caret = error.map(|_| {
         div()
             .id(SharedString::from(format!("err-{}", call.id)))
