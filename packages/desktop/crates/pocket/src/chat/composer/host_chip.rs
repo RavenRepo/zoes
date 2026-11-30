@@ -100,8 +100,7 @@ impl ComposerState {
                 .hover(|d| d.bg(FILL_2))
                 .when(open, |d| d.bg(FILL_2))
                 .child(lead)
-                .child(div().max_w(px(220.)).truncate().text_color(ink).child(label))
-                .child(icon(if open { "chevron-down" } else { "chevron-up" }, 11., TEXT_4)),
+                .child(div().max_w(px(220.)).truncate().text_color(ink).child(label)),
             open,
             cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.draft.toggle(Menu::Host);
