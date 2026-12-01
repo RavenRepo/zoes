@@ -245,10 +245,11 @@ impl Settings {
                     let row = host_row(n + usize::from(show_here), tile(glyph, *colour, 28.), shown.clone(), line, link_color(link))
                         .children(self.row_meters(&h.id, online, running(&h.id)))
                         .child(actions_column().child(actions));
-                    let row = self.pickable(&h.id, row, cx);
                     let panel = list.filter(|_| editing.is_none()).cloned().map(|list| self.checklist_panel(i, &h.id, &shown_name, &list, cx));
                     let form = editing.map(|e| edit_form(e, &h.target, &shown_name, cx));
-                    div().flex().flex_col().child(row).when(typing, |d| d.child(self.password_form(&h.name, cx))).children(form).children(panel)
+                    // A highlight on the row alone would end flush above the panel's card and fuse with it.
+                    let block = div().flex().flex_col().child(row).when(typing, |d| d.child(self.password_form(&h.name, cx))).children(form).children(panel);
+                    self.pickable(&h.id, block, cx)
                 },
             );
         let filter = filtering.then(|| filter_field(&self.projects.hosts_filter));
@@ -377,8 +378,7 @@ impl Settings {
             .items_center()
             .gap(px(6.))
             .child(div().flex_1().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(TEXT).child(title))
-            .children(open)
-            .children(button);
+            .child(div().flex().items_center().gap(px(6.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(open).children(button));
         div()
             .ml(px(54.))
             .mr(px(14.))
@@ -419,6 +419,8 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(px(8.))
+            .cursor_default()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().flex().items_center().gap(px(8.)).child(input).child(div().flex_1()).child(cancel).child(sign_in))
             .children(error)
             .child(div().text_size(px(12.)).text_color(TEXT_3).child(note))
@@ -553,6 +555,8 @@ fn edit_form(form: &EditSide, target: &agents::hosts::Target, name: &str, cx: &m
         .flex()
         .flex_col()
         .gap(px(10.))
+        .cursor_default()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(TEXT).child(format!("Edit {name}")))
         .map(|d| match alias {
             true => d
