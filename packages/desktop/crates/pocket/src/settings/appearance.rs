@@ -33,6 +33,11 @@ const BACKGROUND: Setting = Setting::custom("background-image", "Theme", "Backgr
     .resets(background_name, |s, d| s.appearance.background = d.appearance.background.clone())
     .effect(apply_background);
 
+const BACKGROUND_DIM: Setting = Setting::custom("background-dim", "Theme", "Dim under chats", background_dim_row)
+    .hint("Higher hides more of the image behind a chat's text")
+    .under(|s| s.appearance.background.is_some())
+    .resets(|s| format!("{}%", s.appearance.background_dim()), |s, d| s.appearance.background_dim = d.appearance.background_dim);
+
 pub(super) const ROWS: &[Setting] = &[
     themes::THEME,
     themes::DAY,
@@ -44,6 +49,7 @@ pub(super) const ROWS: &[Setting] = &[
         .effect(apply_accent),
     GLASS,
     BACKGROUND,
+    BACKGROUND_DIM,
     Setting::choice(
         "reduce-motion",
         "Theme",
@@ -208,21 +214,43 @@ fn apply_glass(d: &mut Desktop, cx: &mut Context<Desktop>) {
 
 /// The opacity slider, saving and repainting as it's dragged.
 pub(super) fn glass_slider(store: &Store, window: &mut Window, cx: &mut Context<Settings>) -> (Entity<SliderState>, Subscription) {
-    let (min, max) = Appearance::GLASS;
-    let slider = cx.new(|_| SliderState::new().min(min as f32).max(max as f32).step(1.).default_value(store.appearance.glass() as f32));
-    let setting: &'static Setting = &GLASS;
+    percent_slider(&GLASS, Appearance::GLASS, store.appearance.glass(), |s, v| s.appearance.glass = Some(v), window, cx)
+}
+
+/// The background dim slider, saving and repainting as it's dragged.
+pub(super) fn background_dim_slider(store: &Store, window: &mut Window, cx: &mut Context<Settings>) -> (Entity<SliderState>, Subscription) {
+    percent_slider(&BACKGROUND_DIM, Appearance::BACKGROUND_DIM, store.appearance.background_dim(), |s, v| s.appearance.background_dim = Some(v), window, cx)
+}
+
+fn percent_slider(
+    setting: &'static Setting,
+    (min, max): (u32, u32),
+    value: u32,
+    set: fn(&mut Store, u32),
+    window: &mut Window,
+    cx: &mut Context<Settings>,
+) -> (Entity<SliderState>, Subscription) {
+    let slider = cx.new(|_| SliderState::new().min(min as f32).max(max as f32).step(1.).default_value(value as f32));
     let sub = cx.subscribe_in(&slider, window, move |this, _, ev: &SliderEvent, _, cx| {
         let SliderEvent::Change(v) = ev else { return };
-        let glass = v.start().round() as u32;
-        this.set(setting, cx, move |s| s.appearance.glass = Some(glass));
+        let v = v.start().round() as u32;
+        this.set(setting, cx, move |s| set(s, v));
     });
     (slider, sub)
 }
 
-fn glass_row(d: &mut Settings, setting: &'static Setting, _: &mut Context<Settings>) -> Div {
-    let percent = div().w(px(40.)).text_right().text_size(px(13.)).text_color(TEXT_2).child(format!("{}%", d.store.appearance.glass()));
-    let slider = Slider::new(&d.glass).disabled(!theme::is_dark()).w(px(180.));
+fn percent_row(setting: &'static Setting, slider: &Entity<SliderState>, value: u32, disabled: bool) -> Div {
+    let percent = div().w(px(40.)).text_right().text_size(px(13.)).text_color(TEXT_2).child(format!("{value}%"));
+    let slider = Slider::new(slider).disabled(disabled).w(px(180.));
     row(setting.label, setting.hint, div().flex().items_center().gap(px(10.)).child(slider).child(percent))
+}
+
+fn glass_row(d: &mut Settings, setting: &'static Setting, _: &mut Context<Settings>) -> Div {
+    percent_row(setting, &d.glass, d.store.appearance.glass(), !theme::is_dark())
+}
+
+fn background_dim_row(d: &mut Settings, setting: &'static Setting, _: &mut Context<Settings>) -> Div {
+    percent_row(setting, &d.background_dim, d.store.appearance.background_dim(), false)
 }
 
 fn apply_background(d: &mut Desktop, cx: &mut Context<Desktop>) {

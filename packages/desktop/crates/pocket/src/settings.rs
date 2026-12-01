@@ -384,6 +384,7 @@ pub struct Settings {
     /// When Start service was clicked.
     pub(crate) starting: Option<std::time::Instant>,
     pub(crate) glass: Entity<SliderState>,
+    pub(crate) background_dim: Entity<SliderState>,
     /// What `logs/telemetry.jsonl` last held, newest first, read when the Privacy page opens.
     pub(crate) sent: Vec<telemetry::Record>,
     pub(crate) store: Arc<Store>,
@@ -442,6 +443,8 @@ impl Settings {
         subs.extend(launch_subs);
         let (glass, glass_sub) = appearance::glass_slider(store, window, cx);
         subs.push(glass_sub);
+        let (background_dim, background_dim_sub) = appearance::background_dim_slider(store, window, cx);
+        subs.push(background_dim_sub);
         let (every, every_sub) = automations::every_field(store, window, cx);
         subs.push(every_sub);
         appearance::load_fonts(cx);
@@ -471,6 +474,7 @@ impl Settings {
             agents_view: Default::default(),
             starting: None,
             glass,
+            background_dim,
             sent: Vec::new(),
             store: Arc::new(store.settings_view()),
             live: Arc::default(),
@@ -563,6 +567,8 @@ impl Settings {
         self.launch.sync(store, window, cx);
         let glass = store.appearance.glass() as f32;
         self.glass.update(cx, |s, cx| s.set_value(glass, window, cx));
+        let background_dim = store.appearance.background_dim() as f32;
+        self.background_dim.update(cx, |s, cx| s.set_value(background_dim, window, cx));
         let port = host::port_field(store.phone.port);
         if self.host.port.read(cx).value() != port {
             self.host.port.update(cx, |f, cx| f.set_value(port, window, cx));
