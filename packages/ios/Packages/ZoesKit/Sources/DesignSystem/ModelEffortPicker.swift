@@ -18,8 +18,10 @@ public struct PopoverCard<Content: View>: View {
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.popover, style: .continuous)
         content
+            .scrollsPastPopoverRoom()
             .frame(width: width)
             .background(Palette.popover.color, in: shape)
+            .clipShape(shape)
             .overlay(shape.strokeBorder(Palette.line.color, lineWidth: Border.width))
             .overlay(alignment: tailUp ? .topLeading : .bottomLeading) {
                 if let tail {
@@ -38,6 +40,27 @@ public struct PopoverCard<Content: View>: View {
                 }
             }
             .floatingShadow()
+    }
+}
+
+extension EnvironmentValues {
+    /// The most a popover may take up where it opens; past it, its content scrolls.
+    @Entry public var popoverRoom: CGFloat?
+}
+
+extension View {
+    public func scrollsPastPopoverRoom() -> some View { modifier(PopoverRoom()) }
+}
+
+private struct PopoverRoom: ViewModifier {
+    @Environment(\.popoverRoom) private var room
+
+    func body(content: Content) -> some View {
+        if let room {
+            ScrollView { content }.scrollIndicators(.never).scrollBounceBehavior(.basedOnSize).frame(maxHeight: max(room, 120))
+        } else {
+            content
+        }
     }
 }
 

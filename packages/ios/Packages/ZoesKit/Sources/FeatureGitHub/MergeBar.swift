@@ -71,20 +71,35 @@ struct MergeBar: View {
             .buttonStyle(.action(.primary, fullWidth: true))
             .disabled(resolve.progress != nil || offline)
         } else {
-            Button { choosing.toggle() } label: {
-                ComposerPill(method.label, icon: nil, state: choosing ? .open : .closed)
+            let ready = pr.gate == .ready && model.busy == nil && !offline
+            HStack(spacing: 0) {
+                Button { merging = true } label: {
+                    HStack(spacing: Space.s) {
+                        Icon.branch.image(size: 16)
+                        Text(method.label)
+                    }
+                    .padding(.horizontal, Space.l)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .opacity(ready ? 1 : 0.45)
+                }
+                .disabled(!ready)
+                Button { choosing.toggle() } label: {
+                    Icon.chevronDown.image(size: 14)
+                        .frame(width: 48, height: 44)
+                        .background(Palette.textInverse.color.opacity(0.12))
+                        .overlay(alignment: .leading) { Palette.textInverse.color.opacity(0.2).frame(width: Border.width) }
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Merge method")
+                .accessibilityValue(method.label)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Merge method")
-            .accessibilityValue(method.label)
-            Button { merging = true } label: {
-                HStack(spacing: Space.s) {
-                    Icon.branch.image(size: 16)
-                    Text("Merge")
-                }
-            }
-            .buttonStyle(.action(.primary, fullWidth: true))
-            .disabled(pr.gate != .ready || model.busy != nil || offline)
+            .font(.system(size: 15, weight: .semibold))
+            .lineLimit(1)
+            .foregroundStyle(Palette.textInverse.color)
+            .background(Palette.text.color)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         }
     }
 
@@ -96,6 +111,7 @@ struct MergeBar: View {
         HStack(spacing: Space.s) {
             Toggle("Delete the worktree after merging", isOn: $deleteAfter)
                 .labelsHidden()
+                .toggleStyle(.switch)
                 .tint(Palette.greenBar.color)
                 .fixedSize()
                 .scaleEffect(0.7, anchor: .leading)

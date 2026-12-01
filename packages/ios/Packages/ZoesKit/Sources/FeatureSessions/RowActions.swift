@@ -216,12 +216,8 @@ struct SessionActions: ViewModifier {
     func body(content: Content) -> some View {
         let pinned = session.summary.pinned == true
         content
+            // No long-press menu: holding a row before a drag would open it instead of scrolling the list.
             .swipe(leading: .pin(pinned) { pin(!pinned) }, trailing: .close { close() }, open: open)
-            .contextMenu { ChoiceButtons(Self.menu(pinned: pinned, pin: { pin(!pinned) }, close: close)) }
-    }
-
-    static func menu(pinned: Bool, pin: @escaping @MainActor () -> Void, close: @escaping @MainActor () -> Void) -> [Choice] {
-        [Choice(title: pinned ? "Unpin" : "Pin", icon: .pin, action: pin), Choice(title: "Close Session", icon: .close, destructive: true, action: close)]
     }
 
     private func pin(_ on: Bool) {

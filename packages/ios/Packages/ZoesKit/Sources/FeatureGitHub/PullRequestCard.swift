@@ -58,10 +58,10 @@ struct PullRequestCard: View {
         .refreshable { await store.recheck(model.tree) }
         .safeAreaInset(edge: .bottom, spacing: 0) { bar }
         .overlay { scrim }
-        .overlay(alignment: .bottomLeading) {
+        .overlay(alignment: .bottomTrailing) {
             if choosing {
                 MergeMethodMenu(method: $method, open: $choosing)
-                    .padding(.leading, Space.l)
+                    .padding(.trailing, Space.l)
                     .padding(.bottom, barHeight + 6)
                     .transition(.opacity)
             }

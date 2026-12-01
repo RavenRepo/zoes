@@ -31,13 +31,13 @@ public final class SessionModel: Identifiable {
     /// Takes a newer summary; true when its place in the lists may have moved.
     func update(_ new: AgentSummary) -> Bool {
         guard new != summary else { return false }
-        let before = ranked
+        let before = ranked, parent = listing.parent
         summary = new
         let status = Self.status(new)
         if status != self.status { self.status = status }
         let listing = Self.listing(new, status)
         if listing != self.listing { self.listing = listing }
-        return ranked != before
+        return ranked != before || listing.parent != parent
     }
 
     static func listing(_ s: AgentSummary, _ status: Status) -> HomeList.Session {

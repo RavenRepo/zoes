@@ -2,10 +2,6 @@ import DesignSystem
 import Observation
 import SwiftUI
 
-#if os(iOS)
-    import UIKit
-#endif
-
 /// A button a row shows when swiped from one edge, as `swipeActions` does in a `List`.
 struct SwipeAction {
     let title: String
@@ -158,45 +154,3 @@ private struct Swipe: ViewModifier {
         withAnimation(Self.spring(reduceMotion: reduceMotion), change)
     }
 }
-
-#if os(iOS)
-    /// A pan that starts only when the finger moves more sideways than up or down, and reports how far across. A SwiftUI
-    /// drag on a row of a scroll view holds up the scroll and leaves the row's link pressed, so a vertical drag that
-    /// starts on a row opens it instead of scrolling.
-    private struct SidewaysPan: UIGestureRecognizerRepresentable {
-        let began: () -> Void
-        let moved: (CGFloat) -> Void
-        let ended: (CGFloat) -> Void
-        /// The system took the touch (a multitasking gesture, a call); nothing is run.
-        let cancelled: () -> Void
-
-        func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
-
-        func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-            let pan = UIPanGestureRecognizer()
-            pan.delegate = context.coordinator
-            return pan
-        }
-
-        func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
-            let x = recognizer.translation(in: recognizer.view).x
-            switch recognizer.state {
-            case .began:
-                began()
-                moved(x)
-            case .changed: moved(x)
-            case .ended: ended(x)
-            case .cancelled, .failed: cancelled()
-            default: break
-            }
-        }
-
-        final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-            func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-                guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
-                let v = pan.velocity(in: pan.view)
-                return abs(v.x) > abs(v.y)
-            }
-        }
-    }
-#endif

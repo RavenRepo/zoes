@@ -13,7 +13,7 @@ enum StartProject: Hashable {
     @MainActor
     func path(in workspace: WorkspaceStore) -> String {
         switch self {
-        case .first: workspace.projects.first?.path ?? ""
+        case .first: workspace.ownProjects.first?.path ?? ""
         case .none: ""
         case .path(let path): path
         }
@@ -35,6 +35,8 @@ struct NewSessionView: View {
     @State var open: NewSessionOpen?
     @State var modelTail: CGFloat = 140
     @State var agentTail: CGFloat = 49
+    @State var composerTop: CGFloat?
+    @State var placeRowTop: CGFloat?
     @FocusState var focused: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -112,6 +114,8 @@ struct NewSessionView: View {
 
     // MARK: Compose
 
+    static let screenSpace = "screen"
+
     private var compose: some View {
         ZStack {
             if open != nil { Color.clear.contentShape(Rectangle()).onTapGesture { open = nil } }
@@ -139,6 +143,7 @@ struct NewSessionView: View {
                 .frame(maxWidth: .infinity)
             }
         }
+        .coordinateSpace(.named(Self.screenSpace))
         .ditherBackground(Dither.newSession(draft.provider.rawValue, dark: scheme == .dark), height: 470)
         .background {
             Color.clear.overlay(alignment: .bottom) {

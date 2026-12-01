@@ -67,6 +67,18 @@ struct HomeListTests {
         #expect(built.elsewhere == ["lost"])
     }
 
+    @Test("a Scratch folder isn't a project, so its sessions are threads; a folder deeper or elsewhere still is")
+    func scratch() {
+        let folder = "/Users/mingo/.zoes/sessions/smooth-ridgeback"
+        let extra = [(folder, "smooth-ridgeback"), ("/Users/mingo/.anywhere/sessions/calm-otter", "calm-otter"),
+                     ("/Users/mingo/.zoes/sessions/calm-otter/sub", "sub"), ("/Users/mingo/dev/sessions/kept", "kept")]
+        let projects = Sample.projects + extra.map { Project(path: $0.0, name: $0.1, worktrees: [], projectId: "p-\($0.1)") }
+        let built = HomeList.build(projects: projects, names: [:], locals: [], localOfTerminal: [:],
+                                   sessions: [session("s", folder, projectId: "p-smooth-ridgeback"), session("z", zoes)])
+        #expect(built.sections.map(\.name) == ["zoes", "website", "notes", "sub", "kept"])
+        #expect(built.elsewhere == ["s"])
+    }
+
     @Test("a delegated session shows only in its chat, and every worktree pocketd lists stays listed")
     func delegated() {
         let login = "/Users/mingo/.worktrees/zoes/fix-login"

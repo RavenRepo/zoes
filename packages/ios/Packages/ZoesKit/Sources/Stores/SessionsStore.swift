@@ -12,7 +12,7 @@ public final class SessionsStore: HostStore {
     public private(set) var upNext: [String] = []
     /// How many of Up next are asking the user something.
     public var needsYouCount: Int { upNext.count { sessions[$0]?.status == .needsYou } }
-    /// Every session, newest first.
+    /// Every session, newest first, except those delegated to by a listed chat (`status::listed`).
     public private(set) var recent: [String] = []
     /// Open asks by request id.
     public private(set) var requests: [String: PermissionRequest] = [:]
@@ -135,14 +135,23 @@ public final class SessionsStore: HostStore {
         return true
     }
 
+    private func inListedChat(_ s: SessionModel) -> Bool {
+        s.listing.parent.map { sessions[$0] != nil } ?? false
+    }
+
+    /// Only a question or a failure brings a delegated session to Up next; its Done shows in its chat (`status::alert_status`).
+    private func askingFromChat(_ s: SessionModel) -> Bool {
+        inListedChat(s) && s.status < .done
+    }
+
     private func dropOrphanedRequests() {
         for (id, request) in requests where sessions[request.agentId] == nil { requests[id] = nil }
     }
 
     private func reorder() {
-        let ranked = sessions.values.map(\.ranked)
-        let upNext = Order.upNext(ranked)
-        let recent = Order.recent(ranked)
+        let listed = sessions.values.filter { !inListedChat($0) }.map(\.ranked)
+        let upNext = Order.upNext(listed + sessions.values.filter(askingFromChat).map(\.ranked))
+        let recent = Order.recent(listed)
         if upNext != self.upNext { self.upNext = upNext }
         if recent != self.recent { self.recent = recent }
     }

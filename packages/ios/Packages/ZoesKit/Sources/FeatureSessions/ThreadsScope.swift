@@ -23,11 +23,6 @@ struct ThreadsScope: View {
                     if let session = host.sessions.session(id) {
                         PushRow(value: Route.chat(mac: mac, agentId: id)) { ThreadRow(session: session) }
                             .swipe(trailing: .close { action = .close(sessionId: id, title: SessionText.title(session.summary)) }, open: swiped[id])
-                            .contextMenu {
-                                ChoiceButtons([Choice(title: "Close Session", icon: .close, destructive: true) {
-                                    action = .close(sessionId: id, title: SessionText.title(session.summary))
-                                }])
-                            }
                     }
                 }
             }

@@ -86,11 +86,13 @@ public enum HomeList {
     /// Trees in `hiding`, worktrees and Locals being deleted, aren't listed.
     /// A delegated session shows only in the chat that delegated it, when that chat is listed (`status::hidden_children`).
     /// The worktrees are pocketd's `project.list`, which already leaves out those made for an agent's sessions.
+    /// Scratch folders aren't listed as projects; their sessions are threads.
     public static func build(
         projects: [Project], names: [String: String], locals: [Local], localOfTerminal: [String: String], sessions: [Session],
         terminalCwds: [String] = [], open: String? = nil, query: String = "", sort: Sidebar.SessionSort = .newest, projectSort: ProjectSort = .manual,
         hiding: Set<String> = []
     ) -> Built {
+        let projects = projects.filter { !isScratch($0.path) }
         let index = Index(projects)
         let localIds = Set(locals.map(\.id))
         var byTree: [String: [Sidebar.Card]] = [:]
@@ -152,6 +154,13 @@ public enum HomeList {
         let rest = Sidebar.matching(elsewhere, q).sorted { $0.createdAt != $1.createdAt ? $0.createdAt > $1.createdAt : $0.id < $1.id }
         let found = matches.sorted { a, b in a.createdAt != b.createdAt ? a.createdAt > b.createdAt : a.match.id < b.match.id }.map(\.match)
         return Built(sections: sections, elsewhere: rest.map(\.id), matches: found)
+    }
+
+    /// Mirrors `project::scratch::made`: a folder directly in `<home>/{.anywhere,.zoes}/sessions`.
+    public static func isScratch(_ path: String) -> Bool {
+        guard let slash = path.lastIndex(of: "/") else { return false }
+        let parent = path[..<slash]
+        return path.index(after: slash) < path.endIndex && [".anywhere", ".zoes"].contains { parent.hasSuffix("/\($0)/sessions") }
     }
 
     static func stable(_ sections: [Section], _ before: (Section, Section) -> Bool) -> [Section] {

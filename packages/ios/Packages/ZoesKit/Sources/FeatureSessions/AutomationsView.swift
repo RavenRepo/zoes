@@ -136,18 +136,9 @@ struct RunNowSwipe<Content: View>: View {
     var body: some View {
         content
             .offset(x: offset)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 16)
-                    .onChanged { value in
-                        guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                        drag = value.translation.width
-                    }
-                    .onEnded { value in
-                        let end = (open ? -Self.width : 0) + value.predictedEndTranslation.width / 4 + drag
-                        drag = 0
-                        settle(open: end < -Self.width / 2)
-                    }
-            )
+            #if os(iOS)
+                .gesture(SidewaysPan(moved: { drag = $0 }, ended: { end($0) }, cancelled: { end(0) }))
+            #endif
             .background(alignment: .trailing) {
                 if offset < 0 {
                 HStack(spacing: 6) {
@@ -171,6 +162,11 @@ struct RunNowSwipe<Content: View>: View {
 
     private var offset: CGFloat {
         min(0, max(-Self.width, (open ? -Self.width : 0) + drag))
+    }
+
+    private func end(_ translation: CGFloat) {
+        drag = 0
+        settle(open: (open ? -Self.width : 0) + translation < -Self.width / 2)
     }
 
     private func settle(open: Bool) {

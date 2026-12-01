@@ -119,6 +119,8 @@ public struct Removal: Hashable, Sendable {
 @Observable
 public final class WorkspaceStore: HostStore {
     public private(set) var projects: [Project] = []
+    /// The projects a session can start in by choice; Scratch folders are threads.
+    public var ownProjects: [Project] { projects.filter { !HomeList.isScratch($0.path) } }
     /// A project list has come since the store was made.
     public private(set) var loaded = false
     /// Display names by worktree path.

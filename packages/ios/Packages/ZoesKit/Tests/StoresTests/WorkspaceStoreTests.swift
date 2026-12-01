@@ -26,6 +26,13 @@ struct WorkspaceStoreTests {
         #expect(!Sample.snapshot.contains { s.apply($0) })
     }
 
+    @Test("a Scratch folder isn't a project to start a session in")
+    func ownProjects() {
+        let scratch = Project(path: "/Users/mingo/.zoes/sessions/smooth-ridgeback", name: "smooth-ridgeback", worktrees: [])
+        let s = store([.projectList(.init(projects: Sample.projects + [scratch]))])
+        #expect(s.ownProjects == Sample.projects)
+    }
+
     @Test("a terminal list tells which Local each terminal was opened in")
     func terminals() {
         let s = store([.terminalList(.init(terminals: Sample.terminals))])

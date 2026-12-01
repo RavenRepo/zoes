@@ -19,10 +19,10 @@ public enum NewSessionGallery {
 
         func sheet(
             _ id: String, dark: Bool = false, project: StartProject = .path(Ferry.projects[0].path), place: NewSessionDraft.Place? = nil, prompt: String = typed,
-            images: Bool = true, preview: NewSessionPreview
+            images: Bool = true, preview: NewSessionPreview, keyboard: CGFloat = 0
         ) -> GalleryScene {
             scene(id, dark: dark) {
-                SheetFrame(dark: dark) {
+                SheetFrame(dark: dark, keyboard: keyboard) {
                     NewSessionView(
                         host: host, mac: Sample.mac, project: project, place: place, prompt: prompt, images: images ? Ferry.images() : nil, preview: preview.with(Ferry.branches))
                 }
@@ -56,6 +56,7 @@ public enum NewSessionGallery {
             sheet("d4.22", project: .none, prompt: "Compare SQLite and Realm for an offline cache and write up the trade-offs.", images: false, preview: noProject),
             sheet("d4.23", project: .none, prompt: "", images: false, preview: projectMenu),
             sheet("d4.17", prompt: "", images: false, preview: agent),
+            sheet("d4.24", prompt: "", images: false, preview: agent, keyboard: 336),
             scene("d4.9") { ChatPicker(kind: .claude, dark: false) },
             scene("d4.10", dark: true) { ChatPicker(kind: .claude, dark: true) },
             sheet("d4.11", preview: codexMedium),
@@ -195,6 +196,7 @@ private enum Ferry {
 @MainActor
 private struct SheetFrame<Content: View>: View {
     let dark: Bool
+    var keyboard: CGFloat = 0
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -203,7 +205,7 @@ private struct SheetFrame<Content: View>: View {
             Color.black.ignoresSafeArea()
             DitherBackground(Dither.home(dark: dark)).frame(height: 420).frame(maxHeight: .infinity, alignment: .top).opacity(0.9)
             content
-                .safeAreaPadding(.bottom, 26)
+                .safeAreaPadding(.bottom, 26 + keyboard)
                 .frame(height: 796)
                 .background(Palette.bg.color)
                 .clipShape(shape)

@@ -37,26 +37,15 @@ struct Swipe: ViewModifier {
             .overlay {
                 if shown != 0 { Color.clear.contentShape(Rectangle()).onTapGesture { settle(0) } }
             }
-            // A simultaneous drag doesn't cancel the row's link, which then opens its chat when the finger lifts.
+            // The row's link must not open its chat when a swipe's finger lifts.
             .disabled(dragging)
             .offset(x: shown)
             .background { band(shown) }
             .clipped()
             .contentShape(Rectangle())
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 16)
-                    .onChanged { value in
-                        guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                        dragging = true
-                        drag = value.translation.width
-                    }
-                    .onEnded { value in
-                        let horizontal = abs(value.translation.width) > abs(value.translation.height)
-                        drag = 0
-                        settle(Self.resting(rest: rest, translation: horizontal ? value.translation.width : 0, leading: leading?.width ?? 0, trailing: trailing?.width ?? 0))
-                        Task { dragging = false }
-                    }
-            )
+            #if os(iOS)
+                .gesture(SidewaysPan(moved: { dragging = true; drag = $0 }, ended: { end($0, rest: rest) }, cancelled: { end(0, rest: rest) }))
+            #endif
             .accessibilityActions {
                 if let leading { Button(leading.title) { leading.action() } }
                 if let trailing { Button(trailing.title) { trailing.action() } }
@@ -105,6 +94,12 @@ struct Swipe: ViewModifier {
         if end > leading / 2 { return leading }
         if -end > trailing / 2 { return -trailing }
         return 0
+    }
+
+    private func end(_ translation: CGFloat, rest: CGFloat) {
+        drag = 0
+        settle(Self.resting(rest: rest, translation: translation, leading: leading?.width ?? 0, trailing: trailing?.width ?? 0))
+        Task { dragging = false }
     }
 
     private func settle(_ x: CGFloat) {
