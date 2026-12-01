@@ -30,7 +30,7 @@ fn dot_color(level: Level) -> Token {
 
 fn card(title: &'static str, aside: String, level: Level, body: Vec<AnyElement>) -> Div {
     let edge = match level {
-        Level::Normal => Hsla::from(SEPARATOR),
+        Level::Normal => Hsla::transparent_black(),
         Level::Busy => Hsla::from(WAITING_DOT).opacity(0.45),
         Level::Critical => Hsla::from(FAILED).opacity(0.5),
     };
@@ -40,17 +40,20 @@ fn card(title: &'static str, aside: String, level: Level, body: Vec<AnyElement>)
         .justify_between()
         .text_size(px(12.))
         .child(div().font_weight(FontWeight::MEDIUM).text_color(TEXT_2).child(title))
-        .child(div().text_color(TEXT_4).child(aside));
+        .child(div().text_color(TEXT_3).child(aside));
     div()
         .flex_1()
         .min_w(px(260.))
-        .p(px(16.))
+        .p(px(15.))
         .flex()
         .flex_col()
         .gap(px(8.))
         .rounded(px(10.))
         .bg(SURFACE)
-        .shadow(vec![ui::ring(edge, if level == Level::Normal { 0.5 } else { 1. }), ui::shadow(rgba(0x00000009), 1., 2.)])
+        // A ring is a shadow painted beneath the card; a coloured one would show through the translucent SURFACE.
+        .border_1()
+        .border_color(edge)
+        .shadow(vec![ui::ring(SEPARATOR, 0.5), ui::shadow(rgba(0x00000009), 1., 2.)])
         .child(head)
         .children(body)
 }
@@ -61,7 +64,7 @@ fn figure(value: String, unit: &'static str, color: Token) -> Div {
         .items_baseline()
         .gap(px(4.))
         .child(div().text_size(px(26.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(value))
-        .child(div().text_size(px(12.5)).text_color(TEXT_3).child(unit))
+        .child(div().text_size(px(12.5)).text_color(TEXT_2).child(unit))
 }
 
 fn status(text: String, level: Level) -> Div {
@@ -83,11 +86,11 @@ fn timed(chart: impl IntoElement, height: f32, live: bool) -> Div {
         .flex_col()
         .gap(px(4.))
         .child(div().h(px(height)).w_full().child(chart))
-        .child(div().flex().justify_between().text_size(px(11.)).text_color(TEXT_4).child(from).child(to))
+        .child(div().flex().justify_between().text_size(px(11.)).text_color(TEXT_3).child(from).child(to))
 }
 
 fn scale_label(text: String) -> Div {
-    div().text_size(px(11.)).text_color(TEXT_4).child(text)
+    div().text_size(px(11.)).text_color(TEXT_3).child(text)
 }
 
 fn fact(label: &'static str, value: impl IntoElement) -> Div {
@@ -95,7 +98,7 @@ fn fact(label: &'static str, value: impl IntoElement) -> Div {
 }
 
 fn of(used: String, total: String) -> Div {
-    div().flex().items_baseline().gap(px(4.)).text_size(px(12.5)).text_color(TEXT).child(used).child(div().text_color(TEXT_3).child(format!("of {total} GB")))
+    div().flex().items_baseline().gap(px(4.)).text_size(px(12.5)).text_color(TEXT).child(used).child(div().text_color(TEXT_2).child(format!("of {total} GB")))
 }
 
 impl Settings {
@@ -261,7 +264,7 @@ fn memory_card(s: &Stats, now: &Sample, samples: &[Sample], running: usize, live
             .text_size(px(12.))
             .child(div().size(px(8.)).rounded(px(2.)).bg(tint(i, p.cache)))
             .child(div().flex_1().text_color(TEXT_2).child(p.name.clone()))
-            .child(div().flex().items_baseline().gap(px(3.)).text_color(TEXT).child(gb(p.bytes)).child(div().text_size(px(11.)).text_color(TEXT_4).child("GB")))
+            .child(div().flex().items_baseline().gap(px(3.)).text_color(TEXT).child(gb(p.bytes)).child(div().text_size(px(11.)).text_color(TEXT_3).child("GB")))
     }));
     let values = samples.iter().map(|x| x.mem_pct).collect();
     let trace = Trace { values, color: level_color(level, TEXT_2).into(), fill: true };
@@ -283,7 +286,7 @@ fn memory_card(s: &Stats, now: &Sample, samples: &[Sample], running: usize, live
         .items_baseline()
         .gap(px(4.))
         .child(figure(gb(now.mem_used), "", level_color(level, TEXT)))
-        .child(div().text_size(px(12.5)).text_color(TEXT_3).child(format!("/ {} GB", gb(s.mem.total))));
+        .child(div().text_size(px(12.5)).text_color(TEXT_2).child(format!("/ {} GB", gb(s.mem.total))));
     card(
         "Memory",
         format!("{} GB", gb(s.mem.total)),
@@ -311,7 +314,7 @@ fn pair(first: (String, &'static str, &'static str), second: (String, &'static s
             .gap(px(5.))
             .child(div().self_center().child(mark))
             .child(div().text_size(px(26.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD).text_color(TEXT).child(value))
-            .child(div().text_size(px(12.5)).text_color(TEXT_3).child(if what.is_empty() { unit.to_string() } else { format!("{unit} {what}") }))
+            .child(div().text_size(px(12.5)).text_color(TEXT_2).child(if what.is_empty() { unit.to_string() } else { format!("{unit} {what}") }))
     };
     div().flex().flex_wrap().items_baseline().gap_x(px(16.)).child(one(first, a)).child(one(second, b))
 }
@@ -334,7 +337,7 @@ fn disk_card(s: &Stats, now: &Sample, samples: &[Sample], live: bool) -> Div {
                     .gap(px(6.))
                     .text_size(px(12.5))
                     .child(div().text_color(TEXT).font_weight(FontWeight::MEDIUM).child(v.name.clone()))
-                    .child(div().flex_1().truncate().text_color(TEXT_4).child(v.mount.clone()))
+                    .child(div().flex_1().truncate().text_color(TEXT_3).child(v.mount.clone()))
                     .child(div().text_color(level_color(l, TEXT)).child(format!("{:.0}%", v.pct()))),
             )
             .child(
@@ -345,7 +348,7 @@ fn disk_card(s: &Stats, now: &Sample, samples: &[Sample], live: bool) -> Div {
                     .bg(FILL_2)
                     .child(div().h_full().rounded(px(2.)).w(relative(v.pct() / 100.)).bg(level_color(l, TEXT_4))),
             )
-            .child(div().text_size(px(11.5)).text_color(TEXT_3).child(format!("{} used \u{b7} {} free", size(v.used), size(v.total.saturating_sub(v.used)))))
+            .child(div().text_size(px(11.5)).text_color(TEXT_2).child(format!("{} used \u{b7} {} free", size(v.used), size(v.total.saturating_sub(v.used)))))
     });
     let reads: Vec<f32> = samples.iter().map(|x| x.disk_read as f32).collect();
     let writes: Vec<f32> = samples.iter().map(|x| x.disk_write as f32).collect();
@@ -389,7 +392,7 @@ fn network_card(s: &Stats, now: &Sample, samples: &[Sample], live: bool) -> Div 
         Level::Normal,
         [
             Some(figures.into_any_element()),
-            Some(div().text_size(px(12.)).text_color(TEXT_3).child(net_line(s)).into_any_element()),
+            Some(div().text_size(px(12.)).text_color(TEXT_2).child(net_line(s)).into_any_element()),
             Some(scale_label(format!("{m} {mu}")).into_any_element()),
             Some(timed(chart(traces, ages(samples), max, false), 96., live).into_any_element()),
             tailnet.map(IntoElement::into_any_element),
@@ -414,7 +417,7 @@ fn meter(label: &'static str, w: f32, value: Div, pct: f32, level: Level) -> Div
         .flex()
         .flex_col()
         .gap(px(5.))
-        .child(div().flex().items_baseline().justify_between().child(div().text_size(px(11.)).text_color(TEXT_4).child(label)).child(value))
+        .child(div().flex().items_baseline().justify_between().child(div().text_size(px(11.)).text_color(TEXT_3).child(label)).child(value))
         .child(div().h(px(3.)).w_full().rounded(px(1.5)).bg(FILL_2).child(bar))
 }
 
@@ -429,14 +432,14 @@ impl Settings {
             .flex()
             .items_baseline()
             .child(div().text_color(level_color(mem, TEXT)).child(gb(now.mem_used)))
-            .child(div().text_size(px(11.)).text_color(TEXT_4).child(format!("/{} GB", gb(latest.mem.total))));
+            .child(div().text_size(px(11.)).text_color(TEXT_3).child(format!("/{} GB", gb(latest.mem.total))));
         let agents = div()
             .flex_none()
             .w(px(60.))
             .flex()
             .items_baseline()
             .gap(px(4.))
-            .child(div().text_size(px(11.)).text_color(TEXT_4).child("Agents"))
+            .child(div().text_size(px(11.)).text_color(TEXT_3).child("Agents"))
             .child(div().text_color(TEXT).child(running.to_string()));
         let meters = div()
             .flex_none()

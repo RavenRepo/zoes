@@ -52,7 +52,7 @@ impl Settings {
             .items_center()
             .justify_between()
             .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(TEXT).child("Processes"))
-            .child(div().text_size(px(12.)).text_color(TEXT_4).child(format!("{count} processes \u{b7} CPU% is per core, like htop")));
+            .child(div().text_size(px(12.)).text_color(TEXT_3).child(format!("{count} processes \u{b7} CPU% is per core, like htop")));
         let tree = m.tree;
         let tree_toggle = crate::settings::action(
             "monitor-tree",
@@ -151,7 +151,7 @@ fn process_row(r: &ProcRow, line: Line, picked: Option<(u32, i64)>, cx: &mut Con
         .min_w_0()
         .children(guide)
         .child(div().flex_none().text_color(dim).child(r.name.clone()))
-        .child(div().truncate().text_color(TEXT_4).child(r.cmd.clone()));
+        .child(div().truncate().text_color(TEXT_3).child(r.cmd.clone()));
     let bar_w = (r.cpu / 100.).clamp(0., 1.);
     let cpu = div()
         .flex()
@@ -190,7 +190,7 @@ fn process_row(r: &ProcRow, line: Line, picked: Option<(u32, i64)>, cx: &mut Con
                 cell(Some(72.), true)
                     .gap(px(3.))
                     .child(div().text_color(dim).child(rss_value))
-                    .child(div().text_size(px(10.5)).text_color(TEXT_4).child(rss_unit)),
+                    .child(div().text_size(px(10.5)).text_color(TEXT_3).child(rss_unit)),
             )
         })
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
