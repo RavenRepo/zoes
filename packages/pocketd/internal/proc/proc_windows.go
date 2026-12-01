@@ -95,43 +95,78 @@ func Members(root int) ([]int, error) {
 	return out, nil
 }
 
-// Read gets pid's command line from its PEB. Env stays nil: nothing on
-// Windows reads it.
+// Read gets pid's command line and environment from its PEB.
 func Read(pid int) (Proc, error) {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION|windows.PROCESS_VM_READ, false, uint32(pid))
 	if err != nil {
 		return Proc{}, err
 	}
 	defer windows.CloseHandle(h)
-	line, err := commandLine(h)
+	params, err := processParams(h)
 	if err != nil {
 		return Proc{}, err
 	}
-	return Proc{Pid: pid, Argv: SplitCommandLine(line)}, nil
+	line, err := commandLine(h, params)
+	if err != nil {
+		return Proc{}, err
+	}
+	return Proc{Pid: pid, Argv: SplitCommandLine(line), Env: environ(h, params)}, nil
 }
 
 // Offsets in the 64-bit PEB and RTL_USER_PROCESS_PARAMETERS. Reading them
 // into x/sys's structs would put another process's addresses in Go pointers.
 const (
-	pebParams         = 0x20
-	paramsCommandLine = 0x70
+	pebParams             = 0x20
+	paramsCommandLine     = 0x70
+	paramsEnvironment     = unsafe.Offsetof(windows.RTL_USER_PROCESS_PARAMETERS{}.Environment)
+	paramsEnvironmentSize = unsafe.Offsetof(windows.RTL_USER_PROCESS_PARAMETERS{}.EnvironmentSize)
 )
 
-func commandLine(h windows.Handle) (string, error) {
+func read(h windows.Handle, addr uintptr, buf []byte) error {
+	return windows.ReadProcessMemory(h, addr, &buf[0], uintptr(len(buf)), nil)
+}
+
+func readWord(h windows.Handle, addr uintptr) (uintptr, error) {
+	var word [8]byte
+	if err := read(h, addr, word[:]); err != nil {
+		return 0, err
+	}
+	return *(*uintptr)(unsafe.Pointer(&word)), nil
+}
+
+// processParams is the address of h's RTL_USER_PROCESS_PARAMETERS.
+func processParams(h windows.Handle) (uintptr, error) {
 	var info windows.PROCESS_BASIC_INFORMATION
 	if err := windows.NtQueryInformationProcess(h, windows.ProcessBasicInformation, unsafe.Pointer(&info), uint32(unsafe.Sizeof(info)), nil); err != nil {
-		return "", err
+		return 0, err
 	}
-	read := func(addr uintptr, buf []byte) error {
-		return windows.ReadProcessMemory(h, addr, &buf[0], uintptr(len(buf)), nil)
+	return readWord(h, uintptr(unsafe.Pointer(info.PebBaseAddress))+pebParams)
+}
+
+// maxEnvironment bounds the read: EnvironmentSize sits in the other process's
+// memory, which it can overwrite.
+const maxEnvironment = 1 << 20
+
+// environ is nil when h's environment can't be read.
+func environ(h windows.Handle, params uintptr) []string {
+	at, err := readWord(h, params+paramsEnvironment)
+	if err != nil {
+		return nil
 	}
-	var word [8]byte
-	if err := read(uintptr(unsafe.Pointer(info.PebBaseAddress))+pebParams, word[:]); err != nil {
-		return "", err
+	n, err := readWord(h, params+paramsEnvironmentSize)
+	if err != nil || at == 0 || n < 2 || n > maxEnvironment {
+		return nil
 	}
-	params := *(*uintptr)(unsafe.Pointer(&word))
+	raw := make([]uint16, n/2)
+	if read(h, at, unsafe.Slice((*byte)(unsafe.Pointer(&raw[0])), len(raw)*2)) != nil {
+		return nil
+	}
+	return envBlock(raw)
+}
+
+func commandLine(h windows.Handle, params uintptr) (string, error) {
 	var us [16]byte
-	if err := read(params+paramsCommandLine, us[:]); err != nil {
+	if err := read(h, params+paramsCommandLine, us[:]); err != nil {
 		return "", err
 	}
 	n := *(*uint16)(unsafe.Pointer(&us[0]))
@@ -140,7 +175,7 @@ func commandLine(h windows.Handle) (string, error) {
 		return "", nil
 	}
 	raw := make([]uint16, n/2)
-	if err := read(buf, unsafe.Slice((*byte)(unsafe.Pointer(&raw[0])), n)); err != nil {
+	if err := read(h, buf, unsafe.Slice((*byte)(unsafe.Pointer(&raw[0])), n)); err != nil {
 		return "", err
 	}
 	return windows.UTF16ToString(raw), nil
