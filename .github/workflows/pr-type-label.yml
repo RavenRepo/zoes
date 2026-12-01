@@ -5,16 +5,19 @@ on:
   pull_request:
     types: [opened, reopened, labeled, unlabeled, synchronize]
 
-permissions: {}
+permissions:
+  pull-requests: read
 
 jobs:
   type-label:
     runs-on: ubuntu-latest
     steps:
+      # Read the PR's labels now, not from the event: `gh pr create --label` opens the PR and labels it a moment later, so the `opened` payload has none.
       - env:
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
-          n=$(printf '%s' "$LABELS" | jq '[.[] | select(startswith("type: "))] | length')
+          n=$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json labels -q '[.labels[].name | select(startswith("type: "))] | length')
           if [ "$n" != 1 ]; then
             echo "::error::Add exactly one label of type: feature, type: fix, type: docs or type: internal (found $n)"
             exit 1
