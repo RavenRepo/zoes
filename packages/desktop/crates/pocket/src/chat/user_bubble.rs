@@ -231,9 +231,9 @@ pub(super) fn waiting(who: &str, count: usize, action: Option<AnyElement>) -> Di
     note(what).when_some(action, |d, action| d.child("·").child(action))
 }
 
-/// Under a command sent mid-turn, which the agent runs only once the turn ends.
-pub(super) fn after_turn(who: &str) -> Div {
-    note(format!("{who} runs this when its current turn ends"))
+/// Under a command sent mid-turn, which runs once the turn ends.
+pub(super) fn after_turn(who: &str, action: Option<AnyElement>) -> Div {
+    note(format!("{who} runs this when its current turn ends")).when_some(action, |d, action| d.child("·").child(action))
 }
 
 fn note(what: String) -> Div {
@@ -249,7 +249,7 @@ fn note(what: String) -> Div {
         .child(what)
 }
 
-pub(super) fn send_now(id: &str) -> Stateful<Div> {
+pub(super) fn send_now(id: &str, tip: &'static str) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!("send-now-{id}")))
         .px(px(4.))
@@ -261,7 +261,7 @@ pub(super) fn send_now(id: &str) -> Stateful<Div> {
         .cursor_pointer()
         .hover(|d| d.bg(FILL_3))
         .active(|d| d.bg(FILL_4))
-        .tooltip(|window, cx| Tooltip::new("Have it read them now, not after this step").build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         .child("Send now")
 }
 

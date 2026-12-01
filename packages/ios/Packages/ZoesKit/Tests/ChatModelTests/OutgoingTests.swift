@@ -545,6 +545,31 @@ func aSteerTheStopBeatGoesBackToTheQueuePaused() {
     #expect(deliveries(o) == [.queued], "never reads as not delivered")
 }
 
+@Test("a command the stop beat goes back to the queue, paused")
+func aCommandTheStopBeatGoesBackToTheQueuePaused() {
+    var o = Outgoing()
+    _ = o.steerText("/goal ship it", now: 1_000)
+    o.stop(now: 2_000)
+    o.settle(open(0), working: true, now: 2_500)
+    let ended = tx(stopped("u1", 0, "long job"))
+    o.settle(ended, working: false, now: 3_000)
+    #expect(texts(o) == ["/goal ship it"], "Claude drops the commands it queued when stopped")
+    #expect(deliveries(o) == [.queued])
+    #expect(o.paused(ended), "it waits for the user")
+    #expect(released(&o).isEmpty)
+}
+
+@Test("send now runs a command waiting for the turn to end")
+func sendNowRunsACommandWaitingForTheTurnToEnd() {
+    var o = Outgoing()
+    _ = o.steerText("/goal ship it", now: 1_000)
+    o.settle(open(0), working: true, now: 2_000)
+    let sent = o.sendNow(now: 2_500)
+    #expect(sent && o.sendingNow)
+    o.settle(tx(stopped("u1", 0, "long job"), turn("u2", 3_000, "/goal ship it", false)), working: true, now: 3_500)
+    #expect(o.list.isEmpty && !o.sendingNow, "Claude stops the turn and runs it")
+}
+
 @Test("a steer the stop beat waits for the user though the turn ended done")
 func aSteerTheStopBeatWaitsForTheUserThoughTheTurnEndedDone() {
     var o = Outgoing()

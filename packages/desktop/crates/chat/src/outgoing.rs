@@ -182,8 +182,8 @@ impl Outgoing {
         }
         // A command steered in waits in the agent's queue, however long the turn it came into runs, and goes as that turn
         // ends. One that takes a turn settles by its echo before then, should the agent start it before we see it idle.
-        let since = self.idle_since;
-        self.sends.retain(|s| !(s.delivery == Delivery::Steered && command(&s.text) && idle && s.sent_at <= since));
+        let (since, stopping) = (self.idle_since, self.stopping.is_some());
+        self.sends.retain(|s| !(s.delivery == Delivery::Steered && command(&s.text) && idle && s.sent_at <= since && !stopping));
         let (claimed, before) = (&mut self.claimed, self.sends.len());
         let mut settled = Vec::new();
         for send in &self.sends {
@@ -220,8 +220,10 @@ impl Outgoing {
         // The agent drops a steer it hadn't taken when stopped; it waits in the queue for the user rather than going on its own.
         // So does a send whose turn ran without echoing it, as when Claude couldn't write its transcript: none ever will.
         if self.stopping.is_some() && idle {
-            let unechoed = |s: &Pending| s.delivery == Delivery::Steered || (s.delivery == Delivery::Sending && s.worked && s.state != PromptState::Resending);
-            for send in self.sends.iter_mut().filter(|s| unechoed(s) && !command(&s.text)) {
+            let unechoed = |s: &Pending| {
+                s.delivery == Delivery::Steered || (s.delivery == Delivery::Sending && s.worked && s.state != PromptState::Resending && !command(&s.text))
+            };
+            for send in self.sends.iter_mut().filter(|s| unechoed(s)) {
                 (send.delivery, send.stopped) = (Delivery::Queued, true);
                 self.after_stop = false;
             }
@@ -230,7 +232,7 @@ impl Outgoing {
         if !busy(t, self, working) || self.stopping.is_some_and(|at| now_ms - at > STOP_MS) {
             self.stopping = None;
         }
-        if self.waiting().next().is_none() || self.sent_now.is_some_and(|at| now_ms - at > SEND_NOW_MS) {
+        if !self.steered() || self.sent_now.is_some_and(|at| now_ms - at > SEND_NOW_MS) {
             self.sent_now = None;
         }
         if self.after_stop && self.stopping.is_none() {
@@ -254,18 +256,23 @@ impl Outgoing {
         self.sends.iter().filter(|s| s.delivery == Delivery::Steered && !command(&s.text))
     }
 
-    /// The commands steered into the turn; the agent runs them only once it ends.
+    /// The commands steered into the turn; the agent runs them once it ends, or at Send now.
     pub fn after_turn(&self) -> impl Iterator<Item = &Pending> {
         self.sends.iter().filter(|s| s.delivery == Delivery::Steered && command(&s.text))
     }
 
-    /// Asks for every waiting send to go now; false when none waits or a Send now is already on its way.
+    /// Asks for every steered send to go now; a command stops the turn to run. False when none is steered or a Send now
+    /// is already on its way.
     pub fn send_now(&mut self, now_ms: i64) -> bool {
-        if self.waiting().next().is_none() || self.sending_now() {
+        if !self.steered() || self.sending_now() {
             return false;
         }
         self.sent_now = Some(now_ms);
         true
+    }
+
+    fn steered(&self) -> bool {
+        self.sends.iter().any(|s| s.delivery == Delivery::Steered)
     }
 
     /// Whether a Send now is on its way and what it was for hasn't shown yet.
@@ -1027,6 +1034,30 @@ mod tests {
         assert!(o.paused(&ended) && released(&mut o).is_empty(), "it waits for the user");
         o.settle(&ended, false, 300_000);
         assert_eq!(deliveries(&o), [Delivery::Queued], "never reads as not delivered");
+    }
+
+    #[test]
+    fn a_command_the_stop_beat_goes_back_to_the_queue_paused() {
+        let mut o = Outgoing::default();
+        o.steer_text("/goal ship it".into(), 1_000);
+        o.stop(2_000);
+        o.settle(&open(0), true, 2_500);
+        let ended = Transcript { turns: vec![stopped("u1", 0, "long job")] };
+        o.settle(&ended, false, 3_000);
+        assert_eq!(texts(&o), ["/goal ship it"], "Claude drops the commands it queued when stopped");
+        assert_eq!(deliveries(&o), [Delivery::Queued]);
+        assert!(o.paused(&ended) && released(&mut o).is_empty(), "it waits for the user");
+    }
+
+    #[test]
+    fn send_now_runs_a_command_waiting_for_the_turn_to_end() {
+        let mut o = Outgoing::default();
+        o.steer_text("/goal ship it".into(), 1_000);
+        o.settle(&open(0), true, 2_000);
+        assert!(o.send_now(2_500) && o.sending_now());
+        let ran = Transcript { turns: vec![stopped("u1", 0, "long job"), turn("u2", 3_000, "/goal ship it", false)] };
+        o.settle(&ran, true, 3_500);
+        assert!(o.list().is_empty() && !o.sending_now(), "Claude stops the turn and runs it");
     }
 
     #[test]

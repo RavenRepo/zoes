@@ -114,8 +114,8 @@ public struct Outgoing: Sendable {
         }
         // A command steered in waits in the agent's queue, however long the turn it came into runs, and goes as that turn
         // ends. One that takes a turn settles by its echo before then, should the agent start it before we see it idle.
-        let since = idleSince
-        sends.removeAll { $0.delivery == .steered && isCommand($0.text) && idle && $0.sentAt <= since }
+        let (since, stopping) = (idleSince, stoppingAt != nil)
+        sends.removeAll { $0.delivery == .steered && isCommand($0.text) && idle && $0.sentAt <= since && !stopping }
         let before = sends.count
         var settled: Set<Int> = []
         for send in sends {
@@ -138,7 +138,7 @@ public struct Outgoing: Sendable {
         if sends.count < before { refused = false }
         // The agent drops a steer it hadn't taken when stopped; it waits in the queue for the user rather than going on its own.
         if stoppingAt != nil && idle {
-            for ix in sends.indices where sends[ix].delivery == .steered && !isCommand(sends[ix].text) {
+            for ix in sends.indices where sends[ix].delivery == .steered {
                 sends[ix].delivery = .queued
                 sends[ix].stopped = true
                 afterStop = false
@@ -146,7 +146,7 @@ public struct Outgoing: Sendable {
         }
         // A stop sent before its prompt echoed leaves pocketd idle at once, though the agent has yet to take the prompt.
         if !busy(t, self, working: working) || stoppingAt.map({ now - $0 > stopMs }) ?? false { stoppingAt = nil }
-        if waiting.isEmpty || sentNow.map({ now - $0 > sendNowMs }) ?? false { sentNow = nil }
+        if !steered || sentNow.map({ now - $0 > sendNowMs }) ?? false { sentNow = nil }
         if afterStop && stoppingAt == nil {
             afterStop = false
             resume(t)
@@ -168,17 +168,20 @@ public struct Outgoing: Sendable {
         sends.filter { $0.delivery == .steered && !isCommand($0.text) }
     }
 
-    /// The commands steered into the turn; the agent runs them only once it ends.
+    /// The commands steered into the turn; the agent runs them once it ends, or at Send now.
     public var afterTurn: [Pending] {
         sends.filter { $0.delivery == .steered && isCommand($0.text) }
     }
 
-    /// Asks for every waiting send to go now; false when none waits or a Send now is already on its way.
+    /// Asks for every steered send to go now; a command stops the turn to run. False when none is steered or a Send now
+    /// is already on its way.
     public mutating func sendNow(now: Int) -> Bool {
-        if waiting.isEmpty || sendingNow { return false }
+        if !steered || sendingNow { return false }
         sentNow = now
         return true
     }
+
+    private var steered: Bool { sends.contains { $0.delivery == .steered } }
 
     /// Whether a Send now is on its way and what it was for hasn't shown yet.
     public var sendingNow: Bool { sentNow != nil }

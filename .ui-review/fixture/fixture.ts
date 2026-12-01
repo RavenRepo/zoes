@@ -988,6 +988,7 @@ const exit = (ws: Ws, agentId: string) => {
 const clear = (ws: Ws, agentId: string) => {
   clearInterval(streams.get(agentId));
   streams.delete(agentId);
+  commands.delete(agentId);
   const s = summaries.find((s) => s.id === agentId);
   if (s) s.resets += 1;
   update(ws, agentId, "idle");
@@ -1016,6 +1017,15 @@ const restart = (ws: Ws, agentId: string) => {
 const steers = new Map<string, string[]>();
 let userSeq = 0;
 const steerLater = (agentId: string, text: string) => steers.set(agentId, [...(steers.get(agentId) ?? []), text]);
+// As Claude: a command sent mid-turn waits for the turn to end.
+const commands = new Map<string, string[]>();
+const runCommands = (ws: Ws, agentId: string) => {
+  for (const text of commands.get(agentId) ?? []) {
+    item(ws, agentId, { id: `u-${Date.now()}-${++userSeq}`, kind: "user", text });
+    item(ws, agentId, { id: `r-${Date.now()}-${userSeq}`, kind: "result", ok: true, durationMs: 0 });
+  }
+  commands.delete(agentId);
+};
 // Claude takes the prompts steered together as one, joined by newlines.
 const takeSteers = (ws: Ws, agentId: string) => {
   const texts = steers.get(agentId);
@@ -1085,6 +1095,7 @@ const reply = (ws: Ws, agentId: string, text = REPLY, chunks = Number(process.en
     if (takeSteers(ws, agentId)) return;
     item(ws, agentId, { id: `r-${Date.now()}`, kind: "result", ok: true, durationMs: 1200, usage: { inputTokens: 12000, outputTokens: 180 } });
     update(ws, agentId, "idle");
+    runCommands(ws, agentId);
     if (task?.status === "working") {
       Object.assign(task, { status: "completed", summary: text, settledAt: Date.now() });
       ws.send(JSON.stringify({ type: "delegation.update", agentId: task.parentId, delegation: task }));
@@ -1286,6 +1297,7 @@ const prompted = (ws: Ws, f: any) => {
   // What pocketd sends when the agent left the foreground before the prompt reached it.
   else if (process.env.FIXTURE_REFUSE) ws.send(JSON.stringify({ type: "error", id: f.id, message: "Agent is no longer in the foreground" }));
   else if (f.text === "/compact") compact(ws, f.agentId);
+  else if (!process.env.FIXTURE_DROP && /^\/[^\s/.]+(\s|$)/.test(f.text.trimStart()) && streams.has(f.agentId)) commands.set(f.agentId, [...(commands.get(f.agentId) ?? []), f.text]);
   // pocketd shows a slash command as typed, from Claude's <command-name> markup; the fixture runs none.
   else if (!process.env.FIXTURE_DROP && f.text.startsWith("/")) item(ws, f.agentId, { id: `u-${Date.now()}`, kind: "user", text: f.text });
   else if (!process.env.FIXTURE_DROP) {
@@ -1479,6 +1491,7 @@ Bun.serve({
           streams.delete(f.agentId);
           // As pocketd's Stop: Claude drops the prompts sent mid-turn it hadn't taken.
           steers.delete(f.agentId);
+          commands.delete(f.agentId);
           item(ws, f.agentId, { id: `r-${Date.now()}`, kind: "result", ok: false, durationMs: 0, error: "Interrupted" });
           update(ws, f.agentId, "idle");
           hold(ws, f.agentId);
@@ -1491,7 +1504,14 @@ Bun.serve({
         ws.send(JSON.stringify({ type: "agent.providers", id: f.id, providers, maxAccess: "full", phoneMaxAccess: "ask" }));
       }
       if (f.type === "agent.send_now") {
-        if (steers.has(f.agentId)) {
+        if (commands.has(f.agentId)) {
+          clearInterval(streams.get(f.agentId));
+          streams.delete(f.agentId);
+          item(ws, f.agentId, { id: `r-${Date.now()}`, kind: "result", ok: false, durationMs: 0, error: "Interrupted" });
+          update(ws, f.agentId, "idle");
+          runCommands(ws, f.agentId);
+          takeSteers(ws, f.agentId);
+        } else if (steers.has(f.agentId)) {
           clearInterval(streams.get(f.agentId));
           streams.delete(f.agentId);
           takeSteers(ws, f.agentId);

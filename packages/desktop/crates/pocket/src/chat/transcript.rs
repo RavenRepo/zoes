@@ -1190,20 +1190,28 @@ impl View {
                         working::not_delivered(SharedString::from(format!("retry-{id}")), text)
                             .on_click(cx.listener(move |this, _, _, cx| this.retry(send, cx)))
                     });
+                    let commands: Vec<u64> = s.outgoing.after_turn().map(|c| c.id).collect();
+                    // One Send now takes every steer, so a waiting command makes any of them stop the turn.
+                    let tip = if commands.is_empty() { "Have it read them now, not after this step" } else { "Stop this turn and run what waits now" };
+                    let action = || {
+                        (send_now && !s.outgoing.sending_now()).then(|| {
+                            user_bubble::send_now(&id, tip)
+                                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ViewEvent::Command(Command::SendNow))))
+                                .into_any_element()
+                        })
+                    };
                     // What waits for the agent's next step goes all at once, so only the last of it says so.
                     let waiting: Vec<u64> = s.outgoing.waiting().map(|w| w.id).collect();
                     let under = waiting.contains(&p.id).then(|| {
                         if waiting.last() != Some(&p.id) {
                             return div();
                         }
-                        let action = (send_now && !s.outgoing.sending_now()).then(|| {
-                            user_bubble::send_now(&id)
-                                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ViewEvent::Command(Command::SendNow))))
-                                .into_any_element()
-                        });
-                        user_bubble::waiting(who, waiting.len(), action)
+                        user_bubble::waiting(who, waiting.len(), action())
                     });
-                    let under = under.or_else(|| s.outgoing.after_turn().any(|c| c.id == p.id).then(|| user_bubble::after_turn(who)));
+                    let under = under.or_else(|| {
+                        let last = commands.last() == Some(&p.id);
+                        commands.contains(&p.id).then(|| user_bubble::after_turn(who, if last { action() } else { None }))
+                    });
                     let dim = p.delivery == Delivery::Failed || under.is_some();
                     let colours = quote_colours(&mut view.code, &id, &p.text, &mut highlight);
                     prompt_bubble(view, &id, &p.text, p.sent_at, dim, under, Vec::new(), width, &here, colours, window, cx).children(retry)
