@@ -1,4 +1,4 @@
-"""Typecheck AnywhereKit and the App, Widgets and NotificationService targets as iOS code, without an iOS SDK.
+"""Typecheck ZoesKit and the App, Widgets and NotificationService targets as iOS code, without an iOS SDK.
 
 Mac Catalyst compiles with os(iOS) true, and the Command Line Tools' macOS SDK ships its iOSSupport frameworks
 (UIKit, SwiftUI for iOS, WidgetKit, AVFoundation, AppIntents, UserNotifications). That SDK is iOS 17.2-era, so:
@@ -16,7 +16,7 @@ import glob, json, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IOS = os.path.dirname(os.path.dirname(HERE))
-KIT = IOS + "/Packages/AnywhereKit"
+KIT = IOS + "/Packages/ZoesKit"
 SDK = "/Library/Developer/CommandLineTools/SDKs/MacOSX14.2.sdk"
 IOS_FRAMEWORKS = SDK + "/System/iOSSupport/System/Library/Frameworks"
 TARGET = "arm64-apple-ios17.2-macabi"
@@ -62,7 +62,7 @@ def catalyst_stdlib():
 
 
 def package_targets():
-    """AnywhereKit's library targets in dependency order."""
+    """ZoesKit's library targets in dependency order."""
     desc = json.loads(subprocess.run(["swift", "package", "--scratch-path", scratch, "describe", "--type", "json"], cwd=KIT,
                                      capture_output=True, text=True, check=True).stdout)
     libs = {t["name"]: t.get("target_dependencies", []) for t in desc["targets"] if t["type"] == "library"}
@@ -99,7 +99,7 @@ modules = [("ActivityKit", files(HERE + "/stubs/ActivityKit"), ["-swift-version"
            ("SwiftTerm", files(checkouts + "/SwiftTerm/Sources/SwiftTerm") + [HERE + "/stubs/SwiftTermGenerated.swift"], ["-swift-version", "5"])]
 modules += [(name, files(KIT + "/Sources/" + name) + [HERE + "/stubs/gaps/" + g for g in gaps.get(name, [])], [])
             for name in package_targets()]
-apps = [("Anywhere", files(IOS + "/App")), ("AnywhereWidgets", files(IOS + "/Widgets")), ("AnywhereNotify", files(IOS + "/NotificationService"))]
+apps = [("Zoes", files(IOS + "/App")), ("ZoesWidgets", files(IOS + "/Widgets")), ("ZoesNotify", files(IOS + "/NotificationService"))]
 
 errors = 0
 for name, sources, flags in modules + [(n, s, []) for n, s in apps]:

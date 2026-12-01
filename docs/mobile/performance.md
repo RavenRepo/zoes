@@ -6,23 +6,23 @@ Repos with 1000+ changed files and chats of 5000+ items are the normal case. Two
 
 ```sh
 export PATH=$HOME/.swiftly/bin:$PATH
-cd packages/ios/Packages/AnywhereKit
+cd packages/ios/Packages/ZoesKit
 
 # Model layer: decode, fold, rows, diff, highlight, search.
-swift build -c release --scratch-path /tmp/ak-bench --product anywhere-bench
-/tmp/ak-bench/release/anywhere-bench
+swift build -c release --scratch-path /tmp/ak-bench --product zoes-bench
+/tmp/ak-bench/release/zoes-bench
 
 # Screens: the real SwiftUI views over fixture stores, offscreen. The define adds body counts.
-swift build -c release --scratch-path /tmp/ak-bench-ui -Xswiftc -DPERF_COUNTERS --product anywhere-bench
-/tmp/ak-bench-ui/release/anywhere-bench ui                 # every scenario, 3 runs each, medians
-/tmp/ak-bench-ui/release/anywhere-bench ui chat-5000 --png /tmp/ui   # one run, with PNGs to look at
+swift build -c release --scratch-path /tmp/ak-bench-ui -Xswiftc -DPERF_COUNTERS --product zoes-bench
+/tmp/ak-bench-ui/release/zoes-bench ui                 # every scenario, 3 runs each, medians
+/tmp/ak-bench-ui/release/zoes-bench ui chat-5000 --png /tmp/ui   # one run, with PNGs to look at
 ```
 
-Give `-DPERF_COUNTERS` its own scratch path: changing the flags rebuilds everything. Without it the counters compile to nothing and the body columns read `-`. `UIBENCH_ITEMS` (chat size) and `UIBENCH_FRAMES` (stream frames, for sampling with `sample <pid>`) override the chat fixture; `UIBENCH_PAGES` the scroll pages. `anywhere-bench ui chat-send --png <dir>` sends a prompt at the end of the long chat; its `-updated.png` shows the prompt held a quarter down.
+Give `-DPERF_COUNTERS` its own scratch path: changing the flags rebuilds everything. Without it the counters compile to nothing and the body columns read `-`. `UIBENCH_ITEMS` (chat size) and `UIBENCH_FRAMES` (stream frames, for sampling with `sample <pid>`) override the chat fixture; `UIBENCH_PAGES` the scroll pages. `zoes-bench ui chat-send --png <dir>` sends a prompt at the end of the long chat; its `-updated.png` shows the prompt held a quarter down.
 
 ## On iOS, frame by frame
 
-`make -C packages/ios bench-ios` (after `make gen`; `scripts/ios-bench.sh [scenario…]`, `SIM=<udid>` for a simulator not booted) builds the app in Release with `BENCH` and launches it with `-bench <scenario>`: the same `BenchScenes` screens as `anywhere-bench ui`, in the real app. After 1.5 s for off-main work, a `CADisplayLink` applies one update per display frame (600 stream frames), then moves the main scroll view 30 pt per frame (240 frames). Each frame's cost is the main thread's CPU time since the last tick; a hitch is a tick more than 1.5 frames after the one before. `ending … above the end` checks the chat left its end when scrolled up. Debug builds take `-bench` too, for `sample <pid>`.
+`make -C packages/ios bench-ios` (after `make gen`; `scripts/ios-bench.sh [scenario…]`, `SIM=<udid>` for a simulator not booted) builds the app in Release with `BENCH` and launches it with `-bench <scenario>`: the same `BenchScenes` screens as `zoes-bench ui`, in the real app. After 1.5 s for off-main work, a `CADisplayLink` applies one update per display frame (600 stream frames), then moves the main scroll view 30 pt per frame (240 frames). Each frame's cost is the main thread's CPU time since the last tick; a hitch is a tick more than 1.5 frames after the one before. `ending … above the end` checks the chat left its end when scrolled up. Debug builds take `-bench` too, for `sample <pid>`.
 
 iPhone 17 Pro simulator, iOS 27.0, 60 Hz (a 16.7 ms frame), on an M-series Mac. ms of main-thread CPU per frame, p50 / p95 / max.
 
@@ -45,7 +45,7 @@ Hitch counts vary between runs of the same build; run a scenario three times bef
 - **A Live Activity start blocked the main thread ~0.7 s** in ActivityKit's synchronous XPC; it now runs off it. `-check live-activity` starts one as a Mac turning busy would: the call returns in 0.2–1.2 ms, no frame gap over 17 ms, and the activity runs. It needs the app's push entitlement, so sign the build (ad hoc on a simulator: `CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM=`); unsigned, ActivityKit refuses a push-token request (`PermissionsError 3`).
 - **`select-text`** (run by name) is the Select Text sheet over the 258 KB document: ~200 ms to open, scroll p95 ~4–5 ms, no hitches.
 
-## How `anywhere-bench ui` measures
+## How `zoes-bench ui` measures
 
 Each scenario runs in its own process (so memory is its own) and hosts the public entry view (`ChatView`, `GitView`, `FilesView`) in an `NSHostingView` inside an offscreen, ordered-in window at phone size (393×852; the split diff at 1024×768).
 
@@ -59,7 +59,7 @@ Each scenario runs in its own process (so memory is its own) and hosts the publi
 
 The Mac's SwiftUI is not the phone's: `List` is an `NSOutlineView` here and a `UICollectionView` on iOS, and a phone CPU is slower. Read the numbers relative to each other, before and after a change.
 
-## Screens (anywhere-bench ui)
+## Screens (zoes-bench ui)
 
 Median of 3 runs each, before (`mobile-swift` at `eeab3d4`) and after the `perf/pass` branch, on an M-series Mac. ms of main-thread CPU.
 
@@ -93,7 +93,7 @@ Body evaluations (after):
 
 Before, a stream frame also re-ran `TranscriptView` (1 per frame), a page of diff built ~48 `DiffLineRow`s (80 side by side) and a page of code ~59 `CodeRow`s; a block now draws 32 rows.
 
-## Model layer (anywhere-bench)
+## Model layer (zoes-bench)
 
 Release, best of 20, same Mac.
 

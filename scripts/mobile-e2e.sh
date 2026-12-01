@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The phone app's end-to-end check: builds pocketd, the fake claude and anywhere-probe, starts pocketd in the
+# The phone app's end-to-end check: builds pocketd, the fake claude and zoes-probe, starts pocketd in the
 # foreground on a scratch POCKET_HOME and a free loopback port, registers a temp git repo (pushed to a bare origin)
 # as a project, puts a fake gh on PATH and a fake push relay on loopback, then the probe pairs through the owner
 # socket (as the desktop's "Pair a phone" does), starts a fake claude and runs its checks through the app's Client
@@ -29,8 +29,8 @@ trap cleanup EXIT
 echo "== build"
 (cd "$root/packages/pocketd" && go build -o "$bin/pocketd" ./cmd/pocketd && go build -o "$bin/fake/claude" ./e2e/fakeclaude)
 scratch=${AK_SCRATCH:-/tmp/ak-e2e}
-(cd "$root/packages/ios/Packages/AnywhereKit" && swift build --scratch-path "$scratch" --product anywhere-probe 2>&1 | tail -1)
-probe="$scratch/debug/anywhere-probe"
+(cd "$root/packages/ios/Packages/ZoesKit" && swift build --scratch-path "$scratch" --product zoes-probe 2>&1 | tail -1)
+probe="$scratch/debug/zoes-probe"
 
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 port=$(free_port)

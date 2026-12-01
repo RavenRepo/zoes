@@ -3,7 +3,7 @@ import BenchScenes
 import SwiftUI
 import UIKit
 
-/// `-bench <scenario>`: one of `anywhere-bench`'s screens over fixture stores, timed frame by frame on iOS. It streams
+/// `-bench <scenario>`: one of `zoes-bench`'s screens over fixture stores, timed frame by frame on iOS. It streams
 /// the scenario's updates one per display frame, then flicks the main list, and prints a `IOSBENCH|…` line and exits.
 @MainActor
 enum BenchRun {

@@ -1,6 +1,6 @@
-# Anywhere for iPhone and iPad
+# Zoes for iPhone and iPad
 
-The native SwiftUI phone app ([ADR 0007](../../docs/adr/0007-native-ios-app.md)). Nearly all of it is the local Swift package [`Packages/AnywhereKit`](Packages/AnywhereKit); the Xcode targets in `App/`, `Widgets/` and `NotificationService/` only compose it. The module map and the rules every module follows are in [`docs/mobile/plan.md`](../../docs/mobile/plan.md), and the wire contract in [`docs/mobile/protocol.md`](../../docs/mobile/protocol.md).
+The native SwiftUI phone app ([ADR 0007](../../docs/adr/0007-native-ios-app.md)). Nearly all of it is the local Swift package [`Packages/ZoesKit`](Packages/ZoesKit); the Xcode targets in `App/`, `Widgets/` and `NotificationService/` only compose it. The module map and the rules every module follows are in [`docs/mobile/plan.md`](../../docs/mobile/plan.md), and the wire contract in [`docs/mobile/protocol.md`](../../docs/mobile/protocol.md).
 
 ## Without Xcode
 
@@ -15,7 +15,7 @@ make bench      # decode timings at repo scale, in release
 Run one module with its own scratch folder so parallel builds don't share `.build`:
 
 ```sh
-cd Packages/AnywhereKit
+cd Packages/ZoesKit
 swift build --scratch-path /tmp/ak-me --target Wire
 swift test --scratch-path /tmp/ak-me --filter WireTests
 ```
@@ -26,8 +26,8 @@ Code that needs the iOS SDK (UIKit, ActivityKit, WidgetKit, SwiftTerm's view, iO
 
 ```sh
 brew install xcodegen
-make gen        # writes Anywhere.xcodeproj from project.yml
-open Anywhere.xcodeproj
+make gen        # writes Zoes.xcodeproj from project.yml
+open Zoes.xcodeproj
 ```
 
-Set your team under Signing for the three targets, then run the `Anywhere` scheme. The app needs push notifications, an App Group `group.dev.mingo.anywhere` and keychain sharing, all named in the `.entitlements` files.
+Set your team under Signing for the three targets, then run the `Zoes` scheme. The app needs push notifications, an App Group `group.dev.mingo.anywhere` and keychain sharing, all named in the `.entitlements` files.

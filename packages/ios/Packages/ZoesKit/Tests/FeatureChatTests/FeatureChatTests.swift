@@ -1,0 +1,191 @@
+import ChatModel
+import Fixtures
+import Foundation
+import Stores
+import Testing
+import Wire
+@testable import FeatureChat
+
+@MainActor
+private func rows(_ s: ChatStore) -> [RowItem] {
+    let b = RowBuilder(
+        session: s.session, provider: s.provider, model: s.summary?.model, ask: s.ask.map { !$0.questions.isEmpty }, stopping: s.stopping,
+        canSendNow: true, now: Sample.now)
+    return s.session.rows.indices.map(b.item)
+}
+
+private func shown(_ items: [RowItem]) -> [RowContent] {
+    items.map(\.content).filter { $0 != .hidden }
+}
+
+@Suite("Chat rows")
+@MainActor
+struct FeatureChatTests {
+    @Test("a shut fold hides the work and keeps the answer")
+    func shutFold() {
+        let all = shown(rows(ChatGallery.store(Sample.chat("every-tool-kind"))))
+        #expect(!all.contains { if case .phase = $0 { true } else { false } })
+        #expect(!all.contains { if case .tasks = $0 { true } else { false } })
+        #expect(all.contains { if case .text(let t) = $0 { t.text.hasPrefix("Tool runs now fold") } else { false } })
+        #expect(all.contains { if case .fold(let label, false, _) = $0 { label == "Claude worked for 1m 4s" } else { false } })
+    }
+
+    @Test("an open fold shows its phases open on their steps, then the tasks")
+    func openFold() {
+        let s = ChatGallery.store(Sample.chat("every-tool-kind"))
+        let fold = s.session.ids.first { $0.hasSuffix("#fold") }!
+        s.toggle(fold, false)
+        let phases = shown(rows(s)).compactMap { c -> PhaseContent? in if case .phase(let p) = c { p } else { nil } }
+        #expect(!phases.isEmpty)
+        #expect(phases.allSatisfy { $0.open })
+        #expect(shown(rows(s)).contains { if case .tasks = $0 { true } else { false } })
+    }
+
+    @Test("a shut phase stays shut")
+    func shutPhase() {
+        let s = ChatGallery.store(Sample.chat("every-tool-kind"))
+        s.toggle(s.session.ids.first { $0.hasSuffix("#fold") }!, false)
+        let id = shown(rows(s)).compactMap { c -> String? in if case .phase(let p) = c { p.id } else { nil } }.first!
+        s.toggle(id, true)
+        #expect(shown(rows(s)).contains { if case .phase(let p) = $0 { p.id == id && !p.open } else { false } })
+    }
+
+    @Test("the live reply's fold gives way to the live line at the bottom")
+    func liveTail() {
+        let items = rows(ChatGallery.store(Sample.chat("streaming-live")))
+        #expect(items.contains { $0.id.hasSuffix("#fold") && $0.content == .hidden })
+        guard case .live(let live) = items.last?.content else { return #expect(Bool(false), "the last row is the live line") }
+        #expect(live.label(now: (live.start ?? 0) + 7_000).hasSuffix("working for 7s"))
+    }
+
+    @Test("the live line gives way to an ask, whose card says the agent waits on it")
+    func liveLineGivesWayToAnAsk() {
+        let live = { (items: [RowItem]) in items.contains { if case .live = $0.content { true } else { false } } }
+        #expect(live(rows(ChatGallery.wallet(WalletChat.solo))))
+        #expect(!live(rows(ChatGallery.wallet(WalletChat.solo, requests: [WalletChat.permission(agentId: ChatGallery.agentId)]))))
+        #expect(!live(rows(ChatGallery.wallet(WalletChat.solo, requests: [WalletChat.question(agentId: ChatGallery.agentId)]))))
+    }
+
+    @Test("a background command reads as what it last printed")
+    func backgroundCommandLastLine() {
+        #expect(BackgroundTray.lastLine("VITE ready\n  localhost:5173  \n\n") == "localhost:5173")
+        #expect(BackgroundTray.lastLine("\n  \n") == nil)
+        #expect(BackgroundTray.lastLine(nil) == nil)
+    }
+
+    @Test("a steer under the reply says when the agent reads it")
+    func steer() {
+        let s = ChatGallery.store(Sample.chat("streaming-live"), status: .working)
+        s.draft.text = "also the tests"
+        s.send()
+        s.flush()
+        guard case .pending(let p)? = shown(rows(s)).first(where: { if case .pending = $0 { true } else { false } }) else {
+            return #expect(Bool(false), "the steer shows as a pending bubble")
+        }
+        #expect(p.delivery == .steered)
+        #expect(p.waiting == "Claude reads this after its current step")
+    }
+
+    @Test("a settled reply's footer copies only the answer and retries its prompt")
+    func footer() {
+        let items = shown(rows(ChatGallery.store(Sample.chat("every-tool-kind"))))
+        guard case .end(.done(let footer?))? = items.last else { return #expect(Bool(false), "the reply ends on its footer") }
+        #expect(footer.answer.hasPrefix("## Plan") && footer.answer.contains("Tool runs now fold"))
+        #expect(!footer.answer.contains("I'll start by reading"), "narration between the work is not the answer")
+        #expect(footer.retry == 0)
+        #expect(footer.stats.hasPrefix("1m 4s · "))
+    }
+
+    @Test("a failed turn shows its error and a stopped one asks what to do instead")
+    func ends() {
+        let ends = shown(rows(ChatGallery.store(Sample.chat("repro-ingestion-interrupt-then-done")))).compactMap { c -> EndContent? in
+            if case .end(let e) = c { e } else { nil }
+        }
+        #expect(ends.contains(.interrupted("Interrupted · What should Claude do instead?")))
+    }
+
+    @Test("every scenario has a light and a dark scene")
+    func scenes() {
+        let names = ChatGallery.scenes.map(\.name)
+        for scenario in Sample.chatScenarios {
+            #expect(names.contains("chat-\(scenario.name)") && names.contains("chat-\(scenario.name)-dark"))
+        }
+    }
+}
+
+@MainActor
+private func calls(_ items: [TimelineItem]) -> [Call] {
+    func all(_ t: Transcript) -> [Call] {
+        t.turns.flatMap(\.blocks).compactMap(\.call).flatMap { c in [c] + (c.agent.map { all($0.transcript) } ?? []) }
+    }
+    return all(ChatGallery.wallet(items).session.transcript)
+}
+
+@Suite("Tool rows")
+@MainActor
+struct ToolRowTests {
+    @Test("a read counts its lines, a search its results, and an edit its diff")
+    func outcomes() {
+        let tools = calls(WalletChat.running).map(ToolSummary.of)
+        #expect(tools.contains { $0.verb == "Read" && $0.arg == "src/wallet/connect.ts" && $0.outcome == .count("84 lines") })
+        #expect(tools.contains { $0.verb == "Search" && $0.outcome == .count("6 results") })
+        #expect(tools.contains { $0.verb == "Edit" && $0.arg == "src/wallet/session.ts" && $0.outcome == .diff(added: 2, removed: 1) })
+        #expect(tools.contains { $0.verb == "Bash" && $0.arg.contains("pnpm test wallet") })
+    }
+
+    @Test("edits and commands open while their phase is live, failures always, reads never")
+    func opens() {
+        let all = calls(WalletChat.running)
+        let edit = all.first { $0.name == "Edit" }!
+        let read = all.first { $0.name == "Read" }!
+        var failed = read
+        failed.status = .failed
+        #expect(RowBuilder.opens(edit, live: true))
+        #expect(!RowBuilder.opens(edit, live: false))
+        #expect(!RowBuilder.opens(read, live: true))
+        #expect(RowBuilder.opens(failed, live: false))
+    }
+
+    @Test("a sub-agent's line says how far it got in tool calls, or that it waits")
+    func subAgentLine() {
+        let agents = calls(WalletChat.team).filter { $0.agent != nil }
+        let line = { (name: String) in agents.first { $0.agent.map(Agent.name)?.hasPrefix(name) == true }.map { SubAgentLine.status($0, $0.agent!) } }
+        #expect(line("Explore") == "Done · 9 tool calls")
+        #expect(line("Test runner") == "Running · 1 tool call")
+        #expect(line("Lint") == "Waiting to start")
+    }
+}
+
+@Test("the agents tree puts each agent under its spawner, its elbow ending at the last sibling")
+func agentTree() {
+    // 0 and 1 by the main agent, 2 and 3 by 0, 4 by 2.
+    let rows = AgentTree.rows([nil, nil, 0, 0, 2])
+    #expect(rows.map(\.index) == [0, 2, 4, 3, 1])
+    #expect(rows.map(\.depth) == [1, 2, 3, 2, 1])
+    #expect(rows.map(\.last) == [false, false, true, true, true])
+    #expect(rows.first { $0.index == 4 }?.through == [true, true])
+    #expect(rows.first { $0.index == 3 }?.through == [true])
+}
+
+@Test("a row on screen moving down means the list scrolled up; the last row growing or the end moving doesn't")
+func scrollingUpIsARowMovingDown() {
+    let before = [RowFrame(ix: 3, minY: 100, maxY: 300), RowFrame(ix: 4, minY: 300, maxY: 700), RowFrame(ix: RowFrame.end, minY: 700, maxY: 700)]
+    let seen = RowFrame.seen(before, viewport: 800)
+    #expect(seen?.ix == 4)
+    let grew = [RowFrame(ix: 3, minY: 100, maxY: 300), RowFrame(ix: 4, minY: 300, maxY: 900), RowFrame(ix: RowFrame.end, minY: 900, maxY: 900)]
+    #expect(!RowFrame.scrolledUp(from: seen, to: grew))
+    let up = before.map { RowFrame(ix: $0.ix, minY: $0.minY + 30, maxY: $0.maxY + 30) }
+    #expect(RowFrame.scrolledUp(from: seen, to: up))
+    #expect(!RowFrame.scrolledUp(from: nil, to: up))
+}
+
+@Test("layout scrolls to the end at most 120 times a second, and may again the next second")
+func layoutScrollsToTheEndAreCappedPerSecond() {
+    var limit = SnapLimit()
+    let start = Date(timeIntervalSinceReferenceDate: 0)
+    let burst = (0..<121).map { _ in limit.allows(at: start) }
+    #expect(burst.filter { $0 }.count == 120)
+    #expect(burst.last == false)
+    let nextSecond = limit.allows(at: start.addingTimeInterval(1))
+    #expect(nextSecond)
+}

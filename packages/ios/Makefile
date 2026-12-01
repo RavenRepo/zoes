@@ -1,4 +1,4 @@
-KIT := Packages/AnywhereKit
+KIT := Packages/ZoesKit
 SWIFT := PATH="$(HOME)/.swiftly/bin:$$PATH" swift
 
 .PHONY: gen build test bench bench-ios typecheck-ios
@@ -19,7 +19,7 @@ typecheck-ios: build
 	PATH="$(HOME)/.swiftly/bin:$$PATH" python3 -I scripts/ios-typecheck/typecheck.py $(KIT)/.build
 
 bench:
-	cd $(KIT) && $(SWIFT) run -c release anywhere-bench
+	cd $(KIT) && $(SWIFT) run -c release zoes-bench
 
 # The screens on the booted iOS simulator, frame by frame (needs Xcode and `make gen`).
 bench-ios:

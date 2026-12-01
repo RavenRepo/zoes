@@ -1,6 +1,6 @@
-# XcodeGen spec for the three thin iOS targets. Everything else is the AnywhereKit package.
+# XcodeGen spec for the three thin iOS targets. Everything else is the ZoesKit package.
 # Generate with `make gen`; the .xcodeproj is not committed.
-name: Anywhere
+name: Zoes
 options:
   bundleIdPrefix: dev.mingo
   deploymentTarget:
@@ -16,10 +16,10 @@ settings:
     TARGETED_DEVICE_FAMILY: "1,2"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
 packages:
-  AnywhereKit:
-    path: Packages/AnywhereKit
+  ZoesKit:
+    path: Packages/ZoesKit
 targets:
-  Anywhere:
+  Zoes:
     type: application
     platform: iOS
     sources:
@@ -29,31 +29,33 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mingo.anywhere
         INFOPLIST_FILE: App/Info.plist
-        CODE_SIGN_ENTITLEMENTS: App/Anywhere.entitlements
+        CODE_SIGN_ENTITLEMENTS: App/Zoes.entitlements
     dependencies:
-      - package: AnywhereKit
+      - package: ZoesKit
         product: AppShell
-      - package: AnywhereKit
+      - package: ZoesKit
         product: Stores
-      - package: AnywhereKit
+      - package: ZoesKit
         product: Client
-      - package: AnywhereKit
+      - package: ZoesKit
         product: Domain
-      - package: AnywhereKit
+      - package: ZoesKit
         product: PushSupport
-      - package: AnywhereKit
+      - package: ZoesKit
         product: Wire
       # AnswerIntent performs in the app's process, so the app links the Live Activity's module too.
-      - package: AnywhereKit
+      - package: ZoesKit
         product: LiveActivityUI
-      - package: AnywhereKit
+      - package: ZoesKit
         product: ActivityModel
       # Linked in every build; only a debug or BENCH build's `-bench` reads it.
-      - package: AnywhereKit
+      - package: ZoesKit
         product: BenchScenes
-      - target: AnywhereWidgets
-      - target: AnywhereNotify
-  AnywhereWidgets:
+      - package: ZoesKit
+        product: GalleryIndex
+      - target: ZoesWidgets
+      - target: ZoesNotify
+  ZoesWidgets:
     type: app-extension
     platform: iOS
     sources:
@@ -63,15 +65,15 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mingo.anywhere.widgets
         INFOPLIST_FILE: Widgets/Info.plist
-        CODE_SIGN_ENTITLEMENTS: Widgets/AnywhereWidgets.entitlements
+        CODE_SIGN_ENTITLEMENTS: Widgets/ZoesWidgets.entitlements
     dependencies:
-      - package: AnywhereKit
+      - package: ZoesKit
         product: LiveActivityUI
-      - package: AnywhereKit
+      - package: ZoesKit
         product: ActivityModel
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework
-  AnywhereNotify:
+  ZoesNotify:
     type: app-extension
     platform: iOS
     sources:
@@ -81,16 +83,16 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mingo.anywhere.notify
         INFOPLIST_FILE: NotificationService/Info.plist
-        CODE_SIGN_ENTITLEMENTS: NotificationService/AnywhereNotify.entitlements
+        CODE_SIGN_ENTITLEMENTS: NotificationService/ZoesNotify.entitlements
     dependencies:
-      - package: AnywhereKit
+      - package: ZoesKit
         product: PushSupport
-      - package: AnywhereKit
+      - package: ZoesKit
         product: Client
 schemes:
-  Anywhere:
+  Zoes:
     build:
       targets:
-        Anywhere: all
+        Zoes: all
     run:
       config: Debug

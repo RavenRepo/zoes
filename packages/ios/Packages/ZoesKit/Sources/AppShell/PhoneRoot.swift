@@ -1,0 +1,76 @@
+import DesignSystem
+import Domain
+import Stores
+import SwiftUI
+
+/// Git, GitHub, files and terminals live in a worktree's screens or the Mac menu: each needs a tree, and a tab would repeat the sessions tree as a picker.
+@MainActor
+struct PhoneRoot: View {
+    let app: AppModel
+    @Bindable var navigator: Navigator
+    @State private var typing = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Only the shown tab is built, so a hidden one's screens get onDisappear and stop streaming; its path stays in `navigator`.
+            section(navigator.tab).id(navigator.tab)
+            if !hidesTabBar {
+                TabBar(Self.items(upNext: host?.sessions.upNext.count ?? 0), selected: navigator.tab.title) { id in
+                    Haptics.tap()
+                    navigator.tab = Self.tab(id)
+                }
+            }
+        }
+        #if os(iOS)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in typing = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in typing = false }
+        #endif
+    }
+
+    /// A session takes the screen, as the composer sits where the tab bar would; the keyboard takes the bar's place too.
+    private var hidesTabBar: Bool {
+        if typing { return true }
+        switch navigator.path(navigator.tab).last {
+        case .chat, .subAgent: return true
+        default: return false
+        }
+    }
+
+    nonisolated static func items(upNext: Int) -> [TabItem] {
+        [TabItem(Tab.sessions.title, icon: .sessions, badge: upNext), TabItem(Tab.settings.title, icon: .gear)]
+    }
+
+    /// An item's id is its title.
+    nonisolated static func tab(_ id: String) -> Tab {
+        Tab.allCases.first { $0.title == id } ?? .sessions
+    }
+
+    private var host: HostModel? {
+        navigator.macId.flatMap { id in app.hosts.first { $0.id == id } }
+    }
+
+    private func section(_ tab: Tab) -> some View {
+        NavigationStack(path: Binding(get: { navigator.path(tab) }, set: { navigator.setPath($0, for: tab) })) {
+            Destination.root(tab, host: host, app: app, pair: pair, open: navigator.push, leave: navigator.leave)
+                .macSwitcher(app: app, navigator: navigator, shown: tab != .settings)
+                .routeDestinations(app: app, navigator: navigator, banner: tab != .settings, pair: pair)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if tab == .sessions, let text = HeldLinkRow.text(navigator.held, app: app) {
+                HeldLinkRow(text: text, dismiss: navigator.dropHeld)
+            }
+        }
+    }
+
+    private func pair() { navigator.pairing = PairingRequest() }
+}
+
+extension Tab {
+    var title: String {
+        switch self {
+        case .sessions: "Sessions"
+        case .terminals: "Terminals"
+        case .settings: "Settings"
+        }
+    }
+}

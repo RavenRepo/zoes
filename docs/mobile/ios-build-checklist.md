@@ -13,11 +13,11 @@ Built with Xcode 27.1 for the iOS Simulator and for devices (unsigned), all thre
 1. Generate the project:
    ```sh
    brew install xcodegen
-   make -C packages/ios gen        # writes packages/ios/Anywhere.xcodeproj (not committed)
-   open packages/ios/Anywhere.xcodeproj
+   make -C packages/ios gen        # writes packages/ios/Zoes.xcodeproj (not committed)
+   open packages/ios/Zoes.xcodeproj
    ```
-2. **Packages.** Xcode resolves `swift-cmark` (branch `gfm`) and `SwiftTerm` (exactly 1.20.0) on its own; it doesn't read `Packages/AnywhereKit/Package.resolved`. On the first build Xcode asks you to trust **SwiftTermBuildInfoPlugin**, SwiftTerm's build-tool plugin: choose *Trust & Enable*. From the command line, pass `-skipPackagePluginValidation` to `xcodebuild`. SwiftTerm also compiles Metal shaders: on a fresh Xcode, run `xcodebuild -downloadComponent MetalToolchain` once.
-3. **Signing.** Under *Signing & Capabilities*, set your team on all three targets: `Anywhere`, `AnywhereWidgets` and `AnywhereNotify`. Leave "Automatically manage signing" on. `make gen` rewrites the project, so set the team again after each run, or pass it on the command line: `xcodebuild -scheme Anywhere DEVELOPMENT_TEAM=<TEAMID> -allowProvisioningUpdates …`.
+2. **Packages.** Xcode resolves `swift-cmark` (branch `gfm`) and `SwiftTerm` (exactly 1.20.0) on its own; it doesn't read `Packages/ZoesKit/Package.resolved`. On the first build Xcode asks you to trust **SwiftTermBuildInfoPlugin**, SwiftTerm's build-tool plugin: choose *Trust & Enable*. From the command line, pass `-skipPackagePluginValidation` to `xcodebuild`. SwiftTerm also compiles Metal shaders: on a fresh Xcode, run `xcodebuild -downloadComponent MetalToolchain` once.
+3. **Signing.** Under *Signing & Capabilities*, set your team on all three targets: `Zoes`, `ZoesWidgets` and `ZoesNotify`. Leave "Automatically manage signing" on. `make gen` rewrites the project, so set the team again after each run, or pass it on the command line: `xcodebuild -scheme Zoes DEVELOPMENT_TEAM=<TEAMID> -allowProvisioningUpdates …`.
 4. **Bundle IDs.** These are `dev.mingo.anywhere`, `dev.mingo.anywhere.widgets` and `dev.mingo.anywhere.notify`. If your team can't register them, change all of these together:
    - `bundleIdPrefix` and the three `PRODUCT_BUNDLE_IDENTIFIER`s in `packages/ios/project.yml`.
    - The App Group `group.dev.mingo.anywhere`, which appears in the three `.entitlements` files, in `Keychain.appGroup` (`Sources/Client/Keychain.swift`) and in `ActivityTitles.appGroup` (`Sources/ActivityModel/ActivityDisplay.swift`).
@@ -26,8 +26,8 @@ Built with Xcode 27.1 for the iOS Simulator and for devices (unsigned), all thre
 
    | Target | Capability | Entitlement |
    |---|---|---|
-   | Anywhere | Push Notifications | `aps-environment` = development (Xcode switches it to production when it exports for TestFlight or the App Store) |
-   | Anywhere | Time Sensitive Notifications | `com.apple.developer.usernotifications.time-sensitive` |
+   | Zoes | Push Notifications | `aps-environment` = development (Xcode switches it to production when it exports for TestFlight or the App Store) |
+   | Zoes | Time Sensitive Notifications | `com.apple.developer.usernotifications.time-sensitive` |
    | all three | App Groups: `group.dev.mingo.anywhere` | `com.apple.security.application-groups` |
    | all three | Keychain Sharing: `$(AppIdentifierPrefix)dev.mingo.anywhere` | `keychain-access-groups` |
 
@@ -37,7 +37,7 @@ Built with Xcode 27.1 for the iOS Simulator and for devices (unsigned), all thre
    - The default relay is `https://push.getanywhere.dev`. It can only push to bundle `dev.mingo.anywhere` under the key it holds. For your own team, deploy `packages/pushrelay` (see its README, `fly.toml`) with `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `BUNDLE_ID`, and `SEAL_KEY`/`MAC_KEY` (`openssl rand -base64 32` each).
    - Point the phone and the Mac at it. On the phone, `RelayClient.defaultBase` is in `Sources/PushSupport/RelayClient.swift`. On the Mac, run `pocketd config set push.relay https://<host>`.
    - Debug builds register their tokens as `development` (`PushEnv.current` follows `#if DEBUG`), and the relay picks the APNs host from that.
-7. **Run** the `Anywhere` scheme on the phone. Allow notifications and local network access when asked.
+7. **Run** the `Zoes` scheme on the phone. Allow notifications and local network access when asked.
 8. **Pair.** On the Mac, open "Pair phone" in the desktop app, then scan its QR code from the phone (Scan, which asks for the camera). Or paste the `anywhere://pair?...` link or type the code. The phone has to reach the Mac directly, over Tailscale or the LAN.
 9. **Smoke test.**
    - Sessions and chat stream in.
@@ -49,7 +49,7 @@ Built with Xcode 27.1 for the iOS Simulator and for devices (unsigned), all thre
 
 - `FeaturePairing/ScanView.swift`: cast to `AVMetadataMachineReadableCodeObject`. There is no `AVMachineReadableCodeObject` type ([docs](https://developer.apple.com/documentation/avfoundation/avmetadatamachinereadablecodeobject)).
 - `LiveActivityUI/AnswerIntent.swift`: `title` is now computed (`static var title: LocalizedStringResource { … }`). As a stored `static let`, it fails Swift 6's global-state check under any SDK where `LocalizedStringResource` isn't `Sendable`, and the iOS 17.2 one isn't. The requirement is `static var title: LocalizedStringResource { get }`.
-- `App/AnywhereApp.swift`: now `@MainActor`, so the synthesized init may call `@UIApplicationDelegateAdaptor`'s main-actor initializer under any SDK.
+- `App/ZoesApp.swift`: now `@MainActor`, so the synthesized init may call `@UIApplicationDelegateAdaptor`'s main-actor initializer under any SDK.
 
 ## Checked, no change needed
 

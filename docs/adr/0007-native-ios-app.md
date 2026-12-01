@@ -5,7 +5,7 @@ The React Native app in `packages/app` is replaced by a native SwiftUI app in `p
 ## Layout
 
 - `packages/ios/project.yml` is an XcodeGen spec for three thin iOS targets: the app (`App/`), the widget extension with the Live Activity (`Widgets/`), and the Notification Service Extension (`NotificationService/`). The generated `.xcodeproj` is not committed.
-- Everything else is the local SwiftPM package `packages/ios/Packages/AnywhereKit`, platforms iOS 18 and macOS 14. macOS exists only so the package builds and tests with `swift build` / `swift test` without Xcode.
+- Everything else is the local SwiftPM package `packages/ios/Packages/ZoesKit`, platforms iOS 18 and macOS 14. macOS exists only so the package builds and tests with `swift build` / `swift test` without Xcode.
 - **Model modules never import SwiftUI** (`Wire`, `Client`, `Domain`, `ChatModel`, `MarkdownModel`, `Highlight`, `DiffModel`, `ActivityModel`, `PushSupport`). `Stores` imports only Observation. Views live in `DesignSystem`, `MarkdownView`, `CodeView` and the `Feature*` modules, which never import each other; navigation crosses features as `Route` values from `Domain`.
 - Any API newer than iOS 17 / macOS 14 sits inside `#if os(iOS)`, because the local SDK is macOS 14.2. So does UIKit, ActivityKit and SwiftTerm's view.
 - One file per component. Tests sit beside each module in `Tests/<Module>Tests`, swift-testing, named as sentences.

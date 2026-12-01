@@ -137,7 +137,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Test
-        working-directory: packages/ios/Packages/AnywhereKit
+        working-directory: packages/ios/Packages/ZoesKit
         run: swift test -Xswiftc -warnings-as-errors
 
   desktop:

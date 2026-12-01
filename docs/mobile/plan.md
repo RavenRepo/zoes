@@ -6,13 +6,13 @@ Read with `docs/adr/0007-native-ios-app.md` (decisions), `docs/mobile/protocol.m
 
 - No Xcode. Swift 6.2.4 from swiftly: `export PATH=$HOME/.swiftly/bin:$PATH`. macOS SDK 14.2 (CLT). swift-testing works (`import Testing`); XCTest does not exist.
 - Build one module with your own scratch dir so parallel builds don't fight over `.build`:
-  `cd packages/ios/Packages/AnywhereKit && swift build --scratch-path /tmp/ak-<you> --target <Module>` and `swift test --scratch-path /tmp/ak-<you> --filter <Module>Tests`.
+  `cd packages/ios/Packages/ZoesKit && swift build --scratch-path /tmp/ak-<you> --target <Module>` and `swift test --scratch-path /tmp/ak-<you> --filter <Module>Tests`.
 - Speed: `swift build -c release` for any measurement; C deps are `-O0` in debug.
 - iOS-only code: `make -C packages/ios typecheck-ios` typechecks it and the three Xcode targets' sources as Mac Catalyst; `docs/mobile/ios-build-checklist.md` has the first Xcode build and what that can't verify.
 - pocketd: `cd packages/pocketd && go build ./... && go test ./internal/<pkg>/...`. libghostty is prebuilt in `third_party/ghostty/zig-out`. Use a scratch home for anything that starts pocketd: `POCKET_HOME=$(mktemp -d)`; never touch the user's live pocketd. `TestProvidersShowWhatIsInstalledAndTheCeiling` in `internal/launch` already fails on this machine before any change (it depends on the installed claude); ignore it.
 - node for `packages/protocol`: `mise exec node@22 -- npx --yes pnpm@10 <args>`.
 
-## Package `packages/ios/Packages/AnywhereKit`
+## Package `packages/ios/Packages/ZoesKit`
 
 Platforms `.iOS(.v18), .macOS(.v14)`, `swiftLanguageModes: [.v6]`. Dependencies: `swiftlang/swift-cmark` branch `gfm` (cmark-gfm + extensions) and `migueldeicaza/SwiftTerm` pinned to 1.20.0 (1.99.x doesn't compile against the macOS 14.2 SDK under Swift 6).
 
@@ -45,9 +45,9 @@ Platforms `.iOS(.v18), .macOS(.v14)`, `swiftLanguageModes: [.v6]`. Dependencies:
 | `LiveActivityUI` | ActivityModel, DesignSystem, WidgetKit | Lock Screen + Dynamic Island views and `AnswerIntent`, all under `#if os(iOS)` |
 | `Fixtures` | Wire | sample servers messages and timelines used by tests, the gallery and previews |
 
-Executables (macOS only, for proof and speed): `anywhere-probe` (drives a real pocketd through `Client` + `Stores`), `anywhere-gallery` (renders screens from `Fixtures` to PNG with `NSHostingView`), `anywhere-bench` (timings for markdown, rows, diff, highlight, status decode at 1000+ files).
+Executables (macOS only, for proof and speed): `zoes-probe` (drives a real pocketd through `Client` + `Stores`), `zoes-gallery` (renders screens from `Fixtures` to PNG with `NSHostingView`), `zoes-bench` (timings for markdown, rows, diff, highlight, status decode at 1000+ files).
 
-Thin Xcode targets in `packages/ios/`: `App/` (`AnywhereApp`, `AppDelegate` for APNs + notification categories and actions, entitlements: aps-environment, app group `group.dev.mingo.anywhere`, keychain group, time-sensitive), `Widgets/` (WidgetBundle with the Live Activity), `NotificationService/` (opens `e`, sets title/subtitle/body/thread/badge).
+Thin Xcode targets in `packages/ios/`: `App/` (`ZoesApp`, `AppDelegate` for APNs + notification categories and actions, entitlements: aps-environment, app group `group.dev.mingo.anywhere`, keychain group, time-sensitive), `Widgets/` (WidgetBundle with the Live Activity), `NotificationService/` (opens `e`, sets title/subtitle/body/thread/badge).
 
 ## App shell: how the app is laid out
 
@@ -57,7 +57,7 @@ Thin Xcode targets in `packages/ios/`: `App/` (`AnywhereApp`, `AppDelegate` for 
 - **Deep links.** `onOpenURL` takes the scheme, notification taps (`AppDelegate` opens their link) and the Live Activity's `widgetURL`. `DeepLink.notification(userInfo)` reads a notification. A chat link selects its Mac at once and is held until that Mac says hello.
 - **Connection banners.** "Reconnecting…" appears once a drop lasts 4 s, and "Can't reach" with a Tailscale hint after 30 s (`Reachability`). A Mac that revoked this phone, or that needs a side updated, shows `EndedView` in place of its sections.
 - **Restoration.** The tab, the selected Mac and every stack are saved as JSON in `SceneStorage`. Appearance lives in `AppStorage("appearance")`.
-- **Proof.** `anywhere-gallery <outdir> [filter]` renders every feature's `Gallery.scenes` to PNG. It first checks that a `ScrollView`'s `LazyVStack` actually draws. macOS draws prominent buttons unfilled in an offscreen window; iOS fills them. `scripts/mobile-e2e.sh` pairs `anywhere-probe` with a scratch pocketd and runs its checks. Each slice's check runs once pocketd offers its cap.
+- **Proof.** `zoes-gallery <outdir> [filter]` renders every feature's `Gallery.scenes` to PNG. It first checks that a `ScrollView`'s `LazyVStack` actually draws. macOS draws prominent buttons unfilled in an offscreen window; iOS fills them. `scripts/mobile-e2e.sh` pairs `zoes-probe` with a scratch pocketd and runs its checks. Each slice's check runs once pocketd offers its cap.
 
 ## Rules for every agent
 

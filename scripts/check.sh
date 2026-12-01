@@ -24,7 +24,7 @@ step() {
 
 pocketd_tests() (cd packages/pocketd && go vet ./... && go test -race -count=1 ./...)
 desktop() (cd packages/desktop && "$@")
-ios() (cd packages/ios/Packages/AnywhereKit && PATH="$HOME/.swiftly/bin:$PATH" swift "$@")
+ios() (cd packages/ios/Packages/ZoesKit && PATH="$HOME/.swiftly/bin:$PATH" swift "$@")
 
 step ghostty scripts/build-ghostty.sh
 step install pnpm install --frozen-lockfile --prefer-offline

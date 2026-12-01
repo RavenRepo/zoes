@@ -5,11 +5,11 @@ set -e
 cd ${0:a:h}/..
 UDID=${SIM:-$(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}' | head -1)}
 [[ -n $UDID ]] || { echo "boot a simulator or set SIM"; exit 1; }
-DD=${DERIVED:-/tmp/anywhere-ios-bench}
-xcodebuild -project Anywhere.xcodeproj -scheme Anywhere -configuration Release -destination 'generic/platform=iOS Simulator' \
+DD=${DERIVED:-/tmp/zoes-ios-bench}
+xcodebuild -project Zoes.xcodeproj -scheme Zoes -configuration Release -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath $DD -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) BENCH' \
   build -quiet
-xcrun simctl install $UDID $DD/Build/Products/Release-iphonesimulator/Anywhere.app
+xcrun simctl install $UDID $DD/Build/Products/Release-iphonesimulator/Zoes.app
 (( $# )) || set -- chat-5000 changes-1500 diff-20k file-10k markdown-258k
 for s in "$@"; do
   xcrun simctl terminate $UDID dev.mingo.anywhere >/dev/null 2>&1 || true

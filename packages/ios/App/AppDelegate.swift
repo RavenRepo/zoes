@@ -1,5 +1,8 @@
 import Client
 import Domain
+#if DEBUG || BENCH
+    import GalleryIndex
+#endif
 import LiveActivityUI
 import PushSupport
 import Stores
@@ -12,6 +15,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// Made here rather than in the App so notification actions and Live Activity buttons reach it when iOS launches the app in the background.
     let app = AppModel.restore(from: CredentialsStore(keychain: Keychain(service: CredentialsStore.service, accessGroup: Keychain.appGroup)))
 
+    #if DEBUG || BENCH
+        lazy var demo = GalleryIndex.demoApp()
+    #endif
+
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
@@ -21,7 +28,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             try await app.deliver(.permissionResolve(.init(requestId: request, decision: Decision(rawValue: decision))), mac: mac)
         }
         #if DEBUG || BENCH
-            if BenchRun.scenario != nil { return true }
+            if BenchRun.scenario != nil || SceneRun.scene != nil || SceneRun.demo { return true }
             if LiveActivityCheck.requested {
                 LiveActivityCheck.run()
                 return true

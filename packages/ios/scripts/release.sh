@@ -24,10 +24,10 @@ awk -v v="## $VERSION" '$0 == v { on = 1; next } on && /^## / { exit } on' "$IOS
 set -- -allowProvisioningUpdates -authenticationKeyPath "$ANYWHERE_ASC_KEY" \
   -authenticationKeyID "$ANYWHERE_ASC_KEY_ID" -authenticationKeyIssuerID "$ANYWHERE_ASC_ISSUER"
 (cd "$IOS" && xcodegen generate)
-xcodebuild archive -project "$IOS/Anywhere.xcodeproj" -scheme Anywhere -configuration Release \
-  -destination 'generic/platform=iOS' -archivePath "$OUT/Anywhere.xcarchive" -skipPackagePluginValidation \
+xcodebuild archive -project "$IOS/Zoes.xcodeproj" -scheme Zoes -configuration Release \
+  -destination 'generic/platform=iOS' -archivePath "$OUT/Zoes.xcarchive" -skipPackagePluginValidation \
   MARKETING_VERSION="$MARKETING" CURRENT_PROJECT_VERSION="$BUILD" "$@"
-xcodebuild -exportArchive -archivePath "$OUT/Anywhere.xcarchive" -exportOptionsPlist "$IOS/ExportOptions.plist" \
+xcodebuild -exportArchive -archivePath "$OUT/Zoes.xcarchive" -exportOptionsPlist "$IOS/ExportOptions.plist" \
   -exportPath "$OUT/export" "$@"
 
 swift "$IOS/scripts/testflight.swift" dev.mingo.anywhere "$MARKETING" "$BUILD" "${ANYWHERE_TESTFLIGHT_GROUP:-Public}" "$OUT/notes.md"

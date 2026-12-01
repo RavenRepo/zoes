@@ -4,7 +4,7 @@
 import AppKit
 
 let from = URL(fileURLWithPath: "../desktop/crates/theme/assets/material")
-let to = URL(fileURLWithPath: "Packages/AnywhereKit/Sources/FileIcons/Resources/material")
+let to = URL(fileURLWithPath: "Packages/ZoesKit/Sources/FileIcons/Resources/material")
 let side = 48
 try FileManager.default.createDirectory(at: to, withIntermediateDirectories: true)
 var failed = 0
