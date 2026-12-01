@@ -41,7 +41,8 @@ type chatter struct {
 	waits map[string]chan map[string]any
 	stop  chan struct{}
 	// switched holds the models set since the last prompt, which claude writes as /model commands with the next one.
-	switched []string
+	switched    []string
+	workflowRun string
 }
 
 func chat() {
@@ -194,6 +195,8 @@ func (c *chatter) turn(text string) {
 		failed = c.slow(model, "done")
 	case strings.HasPrefix(text, "workflow "):
 		c.workflow(model, id, strings.TrimPrefix(text, "workflow "))
+	case text == "resume workflow":
+		c.resumeWorkflow(model, id)
 	case strings.HasPrefix(text, "mcp "):
 		c.reply(model, callMCP(strings.TrimPrefix(text, "mcp ")))
 	case strings.HasPrefix(text, "env "):
@@ -312,15 +315,26 @@ func (c *chatter) backgroundAgent(model, id, description string) {
 func (c *chatter) workflow(model, id, label string) {
 	script := "export const meta = { name: 'probe', phases: [{ title: 'Probe' }] }"
 	c.s.write(assistant(map[string]any{"type": "tool_use", "id": id, "name": "Workflow", "input": map[string]any{"script": script}}))
-	run := "wf-run-" + id
-	dir := filepath.Join(strings.TrimSuffix(c.s.transcript, ".jsonl"), "subagents", "workflows", run)
+	c.workflowRun = "wf-run-" + id
+	dir := filepath.Join(strings.TrimSuffix(c.s.transcript, ".jsonl"), "subagents", "workflows", c.workflowRun)
 	_ = os.MkdirAll(dir, 0o755)
-	r := toolResult(id, "Workflow launched in the background.", false)
-	r["toolUseResult"] = map[string]any{"status": "async_launched", "taskId": "wf_" + id, "taskType": "local_workflow", "workflowName": "probe", "runId": run}
-	c.s.write(r)
+	c.launchWorkflow(id)
 	journal, _ := json.Marshal(map[string]any{"type": "started", "agentId": "agent_" + id, "label": label, "phase": "Probe"})
 	_ = os.WriteFile(filepath.Join(dir, "journal.jsonl"), append(journal, '\n'), 0o644)
 	c.reply(model, "launched "+label)
+}
+
+// resumeWorkflow launches the last workflow again under its run id, as Claude resumes one: its journal goes on.
+func (c *chatter) resumeWorkflow(model, id string) {
+	c.s.write(assistant(map[string]any{"type": "tool_use", "id": id, "name": "Workflow", "input": map[string]any{"resumeFromRunId": c.workflowRun}}))
+	c.launchWorkflow(id)
+	c.reply(model, "resumed "+c.workflowRun)
+}
+
+func (c *chatter) launchWorkflow(id string) {
+	r := toolResult(id, "Workflow launched in the background.", false)
+	r["toolUseResult"] = map[string]any{"status": "async_launched", "taskId": "wf_" + id, "taskType": "local_workflow", "workflowName": "probe", "runId": c.workflowRun}
+	c.s.write(r)
 }
 
 func (c *chatter) askUser(model, id, q string) {

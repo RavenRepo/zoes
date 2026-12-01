@@ -298,6 +298,20 @@ func TestAWorkflowsAgentsReachThePhoneUnderItsCallAndAStopStopsIt(t *testing.T) 
 	h.WaitScreen(term, "stop_task: wf_")
 }
 
+func TestAResumedWorkflowShowsItsRunsAgentsUnderItsOwnCall(t *testing.T) {
+	h, phone, _, id := chatClaude(t)
+	desk := h.Owner(proto.CapSubagents)
+	phone.Prompt(id, "workflow probe:one")
+	first := desk.WaitFor("the first launch's agent", func(m Message) bool {
+		return m.Type == "agent.stream" && m.AgentID == id && m.Item.Call.Detail.Phase == "Probe"
+	})
+	phone.WaitStatus(id, "done")
+	phone.Prompt(id, "resume workflow")
+	desk.WaitFor("the agent under the resuming call", func(m Message) bool {
+		return m.Type == "agent.stream" && m.AgentID == id && m.Item.Call.Detail.Description == "probe:one" && m.Item.ParentToolUseID != first.Item.ParentToolUseID
+	})
+}
+
 func TestATurnClaudeEndsPastAStopHooksCapEndsInItsTimeline(t *testing.T) {
 	_, phone, _, id := chatClaude(t)
 	phone.Prompt(id, "capped the third has no PR")

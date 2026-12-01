@@ -47,12 +47,17 @@ type Subagents struct {
 	path    string
 	dir     string
 	mu      sync.Mutex
-	calls   map[string]string // transcript → the call that spawned it, once its meta file says
-	spawned map[string]bool   // calls Spawned took; true once it read their transcripts
-	read    map[string]int64  // transcript → how far Spawned read it
-	runs    map[string]string // Workflow call → the run it launched
-	journal map[string]bool   // runs whose journal Tail follows
-	settled map[string]bool   // workflow agent a restored timeline shows → whether it shows its result
+	calls   map[string]string             // transcript → the call that spawned it, once its meta file says
+	spawned map[string]bool               // calls Spawned took; true once it read their transcripts
+	read    map[string]int64              // transcript → how far Spawned read it
+	runs    map[string]string             // Workflow call → the run it launched
+	order   []string                      // Workflow calls, in the order they launched
+	claims  map[string]string             // workflow agent → the call that shows it under its own id; others show "<agent>@<call>"
+	owner   map[string]string             // run → the last Workflow call that launched it, which its journal goes on under
+	until   map[string]int64              // Workflow call whose run a later call resumed → where its part of the journal ends
+	journal map[string]context.CancelFunc // Workflow calls whose run's journal Tail follows → stops following it
+	settled map[string]bool               // Workflow call and agent a restored timeline shows under it → whether it shows its result
+	open    map[string]string             // Workflow call and journal key → the agent it started there, until its result
 }
 
 // NewSubagents follows the sub-agents of the conversation at path.
@@ -64,19 +69,42 @@ func NewSubagents(path string) *Subagents {
 		spawned: map[string]bool{},
 		read:    map[string]int64{},
 		runs:    map[string]string{},
-		journal: map[string]bool{},
+		claims:  map[string]string{},
+		owner:   map[string]string{},
+		until:   map[string]int64{},
+		journal: map[string]context.CancelFunc{},
 		settled: map[string]bool{},
+		open:    map[string]string{},
 	}
 }
 
 // Workflow follows the agents of run, which Workflow call call launched. The
 // journal Claude keeps of the run starts a call under it for each agent and
 // ends it with the agent's result; Tail follows each agent's transcript under
-// its own call, named by its agent id.
+// its own call, named by its agent id. A call resuming run reads its journal
+// from the start, showing the agents it served from cache; the call before
+// keeps what the journal held until then.
 func (s *Subagents) Workflow(call, run string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if prev := s.owner[run]; prev != "" && prev != call {
+		s.until[prev] = 0
+		if info, err := os.Stat(s.journalOf(run)); err == nil {
+			s.until[prev] = info.Size()
+		}
+		if stop := s.journal[prev]; stop != nil {
+			stop()
+		}
+	}
+	if s.runs[call] == "" {
+		s.order = append(s.order, call)
+	}
 	s.runs[call] = run
+	s.owner[run] = call
+}
+
+func (s *Subagents) journalOf(run string) string {
+	return filepath.Join(s.dir, "workflows", run, "journal.jsonl")
 }
 
 // Spawned passes fn what the sub-agents of call toolUseID wrote so far, then
@@ -117,6 +145,7 @@ func (s *Subagents) Restored(shown []proto.Item, fn func([]timeline.Event)) {
 	}
 	runs := workflowRuns(s.path)
 	under := map[string][]proto.Item{}
+	last := map[string]string{}
 	var calls []string
 	for _, it := range shown {
 		if it.ParentToolUseID != "" {
@@ -124,15 +153,22 @@ func (s *Subagents) Restored(shown []proto.Item, fn func([]timeline.Event)) {
 		}
 		if c := it.Call; c != nil && runs[it.ParentToolUseID] != "" {
 			s.mu.Lock()
-			s.settled[c.ToolUseID] = c.Status != "running" && (c.Output == nil || *c.Output != timeline.WorkflowStopped)
+			s.settled[it.ParentToolUseID+"/"+c.ToolUseID] = c.Status != "running" && (c.Output == nil || *c.Output != timeline.WorkflowStopped)
+			if agent, _, copied := strings.Cut(c.ToolUseID, "@"); !copied {
+				s.claims[agent] = it.ParentToolUseID
+			}
 			s.mu.Unlock()
 		}
 		if c := it.Call; c != nil && runs[c.ToolUseID] != "" {
-			s.Workflow(c.ToolUseID, runs[c.ToolUseID])
+			last[runs[c.ToolUseID]] = c.ToolUseID
 		}
 		if c := it.Call; c != nil && (written[c.ToolUseID] || c.Detail.Kind == "task" && c.Status == "running") {
 			calls = append(calls, c.ToolUseID)
 		}
+	}
+	// Calls a later one resumed show all they will: only the last call of a run follows its journal.
+	for run, call := range last {
+		s.Workflow(call, run)
 	}
 	for _, call := range calls {
 		unseen := timeline.Unseen(under[call])
@@ -149,11 +185,23 @@ func (s *Subagents) Tail(ctx context.Context, kick <-chan struct{}, fn func([]ti
 	defer wg.Wait()
 	tailing := map[string]bool{}
 	for {
-		for call, run := range s.unfollowed() {
+		for _, f := range s.unfollowed(ctx) {
+			read := func() {
+				var at int64
+				tailFrom(f.ctx, s.journalOf(f.run), 0, func(raw []byte) {
+					at += int64(len(raw)) + 1
+					fn(s.journaled(raw, f.call, at))
+				})
+			}
+			// A call already resumed reads its part first, so its agents keep their own ids under it.
+			if f.resumed {
+				read()
+				continue
+			}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				tailFrom(ctx, filepath.Join(s.dir, "workflows", run, "journal.jsonl"), 0, func(raw []byte) { fn(s.journaled(raw, call)) })
+				read()
 			}()
 		}
 		for _, name := range s.transcripts() {
@@ -187,27 +235,42 @@ func (s *Subagents) transcripts() []string {
 	return append(names, agents...)
 }
 
-// unfollowed is the Workflow calls, each with its run, whose journal Tail
-// doesn't follow yet, marked followed.
-func (s *Subagents) unfollowed() map[string]string {
+type followed struct {
+	call, run string
+	ctx       context.Context
+	resumed   bool
+}
+
+// unfollowed is the Workflow calls whose journal Tail doesn't follow yet, in
+// the order they launched, marked followed, each with its run and a context
+// that ends once a later call resumes that run.
+func (s *Subagents) unfollowed(ctx context.Context) []followed {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	runs := map[string]string{}
-	for call, run := range s.runs {
-		if !s.journal[run] {
-			s.journal[run] = true
-			runs[call] = run
+	var calls []followed
+	for _, call := range s.order {
+		if s.journal[call] != nil {
+			continue
 		}
+		follow, stop := context.WithCancel(ctx)
+		s.journal[call] = stop
+		_, resumed := s.until[call]
+		if resumed {
+			stop()
+		}
+		calls = append(calls, followed{call, s.runs[call], follow, resumed})
 	}
-	return runs
+	return calls
 }
 
 // journaled is what a line of a workflow's journal adds under its call: an
 // agent's call when it starts, and its end with the agent's result. A restored
-// timeline already shows some.
-func (s *Subagents) journaled(raw []byte, call string) []timeline.Event {
+// timeline already shows some. A call a later one resumed takes the lines up
+// to at, where raw ends, only within its part.
+func (s *Subagents) journaled(raw []byte, call string, at int64) []timeline.Event {
 	var l struct {
 		Type    string          `json:"type"`
+		Key     string          `json:"key"`
 		AgentID string          `json:"agentId"`
 		Label   string          `json:"label"`
 		Phase   string          `json:"phase"`
@@ -217,15 +280,38 @@ func (s *Subagents) journaled(raw []byte, call string) []timeline.Event {
 		return nil
 	}
 	s.mu.Lock()
-	settled, shown := s.settled[l.AgentID]
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	if end, resumed := s.until[call]; resumed && at > end {
+		return nil
+	}
+	id := l.AgentID
+	if claim := s.claims[id]; claim == "" {
+		s.claims[id] = call
+	} else if claim != call {
+		id += "@" + call
+	}
+	settled, shown := s.settled[call+"/"+id]
+	key := call + "/" + l.Key
+	stale := s.open[key]
+	switch {
+	case l.Key != "" && l.Type == "started":
+		s.open[key] = id
+	case l.Key != "" && l.Type == "result":
+		delete(s.open, key)
+	}
 	switch {
 	case l.Type == "started" && !shown:
 		detail := proto.ToolDetail{Kind: "task", Description: l.Label, Phase: l.Phase}
-		return []timeline.Event{{Kind: "tool_start", ToolUseID: l.AgentID, Name: "Agent", Detail: &detail, ParentToolUseID: call}}
+		start := timeline.Event{Kind: "tool_start", ToolUseID: id, Name: "Agent", Detail: &detail, ParentToolUseID: call}
+		// An agent an earlier launch of the run left without a result gives way to the one running its call again.
+		if stale == "" || stale == id {
+			return []timeline.Event{start}
+		}
+		out := timeline.WorkflowStopped
+		return []timeline.Event{{Kind: "tool_end", ToolUseID: stale, OK: true, Output: &out, ParentToolUseID: call}, start}
 	case l.Type == "result" && !settled:
 		out := journalResult(l.Result)
-		return []timeline.Event{{Kind: "tool_end", ToolUseID: l.AgentID, OK: true, Output: &out, ParentToolUseID: call}}
+		return []timeline.Event{{Kind: "tool_end", ToolUseID: id, OK: true, Output: &out, ParentToolUseID: call}}
 	}
 	return nil
 }
