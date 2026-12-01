@@ -53,12 +53,8 @@ struct WelcomeView: View {
                 Label { Text("Enter code instead") } icon: { Icon.keyboard.image(size: 18) }
             }
             .buttonStyle(.action(.secondary, fullWidth: true))
-            HStack(spacing: Space.xs) {
-                Text("No Tailscale yet?").foregroundStyle(Palette.text2.color)
-                Link("Get Tailscale", destination: Tailscale.appStore).foregroundStyle(Palette.accent.color)
-            }
-            .textStyle(.footnote)
-            .padding(.top, 6)
+            GetTailscale()
+                .padding(.top, 6)
         }
         .padding(.horizontal, Space.l)
     }

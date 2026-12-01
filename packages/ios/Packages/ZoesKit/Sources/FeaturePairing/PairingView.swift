@@ -8,29 +8,35 @@ import SwiftUI
 @MainActor
 public struct PairingView: View {
     @State private var model: PairingModel
+    let intro: Bool
     let onPaired: (@MainActor () -> Void)?
 
     /// `link` opens straight at the confirm screen; `knownHost` at the code entry, for a Mac that revoked this phone.
-    public init(app: AppModel, link: URL? = nil, knownHost: String? = nil, onPaired: (@MainActor () -> Void)? = nil) {
+    /// `intro` opens at the onboarding slides rather than the welcome.
+    public init(app: AppModel, link: URL? = nil, knownHost: String? = nil, intro: Bool = false, onPaired: (@MainActor () -> Void)? = nil) {
         _model = State(initialValue: PairingModel(app: app, link: link, knownHost: knownHost))
+        self.intro = intro
         self.onPaired = onPaired
     }
 
-    init(model: PairingModel) {
+    init(model: PairingModel, intro: Bool = false) {
         _model = State(initialValue: model)
+        self.intro = intro
         onPaired = nil
     }
 
     public var body: some View {
         NavigationStack(path: $model.path) {
-            WelcomeView(model: model)
-                .navigationDestination(for: PairingStep.self) { step in
-                    switch step {
-                    case .scan: ScanView(model: model)
-                    case .enter: EnterCodeView(model: model)
-                    case .confirm(let link): ConfirmView(model: model, link: link)
-                    }
+            Group {
+                if intro { OnboardingView(model: model) } else { WelcomeView(model: model) }
+            }
+            .navigationDestination(for: PairingStep.self) { step in
+                switch step {
+                case .scan: ScanView(model: model)
+                case .enter: EnterCodeView(model: model)
+                case .confirm(let link): ConfirmView(model: model, link: link)
                 }
+            }
         }
         .onChange(of: model.phase) { _, phase in
             if case .paired = phase { onPaired?() }

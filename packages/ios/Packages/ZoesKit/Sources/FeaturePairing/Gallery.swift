@@ -11,6 +11,12 @@ public enum PairingGallery {
 
     @MainActor public static var scenes: [GalleryScene] {
         [
+            GalleryScene("d0.0") { AnyView(PairingView(model: model(), intro: true)) },
+        ] + OnboardingSlide.allCases.flatMap { slide in
+            [false, true].map { dark in
+                GalleryScene("d0.\(slide.rawValue * 2 + (dark ? 2 : 1))", dark: dark) { AnyView(stack { OnboardingView(model: model(), at: slide) }) }
+            }
+        } + [
             GalleryScene("d1.1") { AnyView(PairingView(model: model())) },
             GalleryScene("d1.2", dark: true) { AnyView(stack { ScanView(model: model(), fixed: .scanning) }) },
             GalleryScene("d1.13", dark: true) { AnyView(stack { ScanView(model: model(), fixed: .notOurs) }) },

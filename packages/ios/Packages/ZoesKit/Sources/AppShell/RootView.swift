@@ -37,7 +37,7 @@ public struct RootView: View {
         Group {
             if app.hosts.isEmpty {
                 // Clearing the request on success stops the sheet below from showing it again once a Mac exists.
-                PairingView(app: app, link: navigator.pairing?.link) { navigator.pairing = nil }
+                PairingView(app: app, link: navigator.pairing?.link, intro: true) { navigator.pairing = nil }
                     .id(navigator.pairing?.id)
             } else if resolvedLayout == .pad {
                 PadRoot(app: app, navigator: navigator)

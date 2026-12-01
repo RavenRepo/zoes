@@ -8,6 +8,7 @@ public struct ActionButtonStyle: ButtonStyle {
     public enum Size: Hashable, Sendable {
         case regular
         case small
+        case large
     }
 
     public enum Shape: Hashable, Sendable {
@@ -29,22 +30,31 @@ public struct ActionButtonStyle: ButtonStyle {
 
     public func makeBody(configuration: Configuration) -> some View {
         let colors = Self.colors(kind)
+        let metrics = Self.metrics(size)
         let label = configuration.label
-            .font(.system(size: size == .small ? 13 : 15, weight: .semibold))
+            .font(.system(size: metrics.font, weight: .semibold))
             .lineLimit(1)
             .foregroundStyle(colors.text.color)
             .padding(.horizontal, size == .small ? Space.m : Space.l)
             .frame(maxWidth: fullWidth ? .infinity : nil)
-            .frame(height: size == .small ? 32 : 44)
+            .frame(height: metrics.height)
         return Group {
             if shape == .capsule {
                 label.filled(Capsule(style: .circular), colors)
             } else {
-                label.filled(RoundedRectangle(cornerRadius: Radius.card, style: .continuous), colors)
+                label.filled(RoundedRectangle(cornerRadius: metrics.radius, style: .continuous), colors)
             }
         }
         .opacity(configuration.isPressed ? 0.7 : isEnabled ? 1 : 0.45)
         .frame(minHeight: HitTarget.minimum)
+    }
+
+    static func metrics(_ size: Size) -> (font: CGFloat, height: CGFloat, radius: CGFloat) {
+        switch size {
+        case .small: (13, 32, Radius.card)
+        case .regular: (15, 44, Radius.card)
+        case .large: (16, 52, Radius.tile)
+        }
     }
 
     public static func colors(_ kind: Kind) -> (text: Token, fill: Token, line: Token?) {

@@ -17,7 +17,7 @@ struct NotificationCard<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: expanded ? .center : .top, spacing: 10) {
-                NotificationIcon()
+                NotificationIcon().padding(.top, 2)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
@@ -38,21 +38,6 @@ struct NotificationCard<Content: View>: View {
         .padding(.vertical, expanded ? 14 : 12)
         .background(Token.fixed(0xCFCFD3FF).color, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .environment(\.colorScheme, .light)
-    }
-}
-
-@MainActor
-struct NotificationIcon: View {
-    private static let field = Dither(.field, palette: [0x1B1730FF, 0x2C2650FF, 0x4A3E92FF, 0xE59A6BFF], cell: 2, fade: 2...3)
-
-    var body: some View {
-        ZStack {
-            DitherBackground(Self.field)
-            Mascot(.waiting, size: 31)
-        }
-        .frame(width: 38, height: 38)
-        .clipShape(RoundedRectangle(cornerRadius: 9.12, style: .continuous))
-        .padding(.top, 2)
     }
 }
 

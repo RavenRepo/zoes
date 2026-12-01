@@ -7,6 +7,12 @@ extension Dither {
             : Dither(.field, palette: [nil, 0xECEAF3FF, 0xDEDAEEFF, 0xCFC8E8FF], fade: 0.42...0.98, seed: 11)
     }
 
+    public static func onboarding(dark: Bool) -> Dither {
+        dark
+            ? Dither(.field, palette: [nil, 0x1C1A2AFF, 0x2C2650FF, 0x4A3E92FF, 0xC9845FFF], fade: 0.45...1, seed: 5, gain: 0.9)
+            : Dither(.field, palette: [nil, 0xECEAF3FF, 0xDEDAEEFF, 0xCFC8E8FF, 0xE9C2AAFF], fade: 0.45...1, seed: 5)
+    }
+
     public static func newSession(_ provider: String, dark: Bool) -> Dither {
         Dither(.horizon, palette: [nil] + AgentTint.of(provider).tones(dark: dark), fade: 0.62...1, seed: 21, gain: dark ? 1.08 : 0.95)
     }

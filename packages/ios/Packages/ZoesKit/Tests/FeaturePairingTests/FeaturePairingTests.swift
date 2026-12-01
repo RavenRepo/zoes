@@ -116,3 +116,42 @@ struct PairButtonTests {
         #expect(ConfirmView.phase(.failed(.expired)) == .failed("Try again"))
     }
 }
+
+@Suite("Onboarding")
+struct OnboardingPagerTests {
+    @Test("Continue walks the four slides, then hands over to pairing")
+    func continueWalksTheSlides() {
+        var pager = OnboardingPager()
+        #expect(pager.primaryTitle == "Continue")
+        let moved = [pager.advance(), pager.advance(), pager.advance()]
+        #expect(moved == [true, true, true])
+        #expect(pager.slide == .privateLink && pager.isLast)
+        #expect(pager.primaryTitle == "Pair with your Mac")
+        let past = pager.advance()
+        #expect(!past)
+        #expect(pager.slide == .privateLink)
+    }
+
+    @Test("Skip goes to the last slide")
+    func skipGoesToTheLast() {
+        var pager = OnboardingPager()
+        pager.skip()
+        #expect(pager.slide == .privateLink)
+    }
+
+    @Test("a drag past 50 points turns the page, a shorter one stays, and neither leaves the slides")
+    func dragTurnsPastTheThreshold() {
+        var pager = OnboardingPager()
+        pager.settle(dragged: -50)
+        #expect(pager.slide == .agents)
+        pager.settle(dragged: -51)
+        #expect(pager.slide == .needsYou)
+        pager.settle(dragged: 51)
+        #expect(pager.slide == .agents)
+        pager.settle(dragged: 200)
+        #expect(pager.slide == .agents)
+        pager.skip()
+        pager.settle(dragged: -200)
+        #expect(pager.slide == .privateLink)
+    }
+}
