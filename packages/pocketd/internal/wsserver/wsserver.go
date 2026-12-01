@@ -120,6 +120,8 @@ type Server struct {
 	conns                     atomic.Int64
 	preauth                   atomic.Int64
 	failures                  limiter
+	// deleting holds the worktrees a delete is taking: reap leaves them to it.
+	deleting sync.Map
 
 	mu       sync.Mutex
 	byDevice map[string]map[*conn]bool

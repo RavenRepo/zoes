@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -339,5 +340,136 @@ func TestAClosedAgentsWorktreeGoesOnceTheLastShellInItCloses(t *testing.T) {
 			t.Fatal("the worktree stayed once its last shell closed")
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestDeletingAWorktreeTakesItsSubagentsWorktreesThoughTheirClosedSessionsCleanUpToo(t *testing.T) {
+	var b bench
+	var children []string
+	var open []orch.Session
+	_, _, p := local(t, peer.OwnerOf(1), withWorkspace(t, &b), func(s *Server) {
+		s.Workspace.SubagentTrees = func(string, func(string, int64) string) (orch.Subtrees, error) {
+			return orch.Subtrees{Local: children}, nil
+		}
+		s.OpenSessions = func() ([]orch.Session, error) { return open, nil }
+	})
+	// Slow enough that a closed session's cleanup reaches its worktree before the delete does.
+	script := "sleep 1"
+	if runtime.GOOS == "windows" {
+		script = "Start-Sleep 1"
+	}
+	if err := b.s.Registry.SetRepo(b.project, registry.Repo{Teardown: script}); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := worktree.Add(b.s.Registry.Load(), b.project, "parent", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean, dirty := agentTree(t, &b, "clean"), agentTree(t, &b, "dirty")
+	os.WriteFile(filepath.Join(dirty, "notes.md"), []byte("half done"), 0o644)
+	gitOut(t, clean, "commit", "-q", "--allow-empty", "-m", "the child's own")
+	children = []string{clean, dirty}
+	open = []orch.Session{{ID: "lead", Cwd: parent.Path}}
+	for _, tree := range children {
+		session, _ := b.terms.Spawn(terminal.Spec{Cmd: "sleep", Args: []string{"30"}, Cwd: tree})
+		open = append(open, orch.Session{ID: tree, ParentID: "lead", Relationship: "subagent", Cwd: tree, Terminal: session.Info().ID})
+		go func() {
+			<-session.Done()
+			b.s.AgentClosed(tree, tree, session.Info().ID)
+		}()
+	}
+	helloWith(p, proto.CapWorkspace)
+	p.send(`{"type":"worktree.delete","id":"wd","path":` + q(parent.Path) + `,"deleteBranch":true,"force":true}`)
+	if m := p.reply("wd"); m["type"] != "ack" {
+		t.Fatalf("%v", m)
+	}
+	if !gone(t, parent.Path) || !gone(t, clean) || !gone(t, dirty) || onSidebar(&b, dirty) {
+		t.Fatal("a worktree the delete took stayed")
+	}
+	if gitOut(t, b.project, "branch", "--list", "clean") != "" {
+		t.Fatal("the child's branch stayed though the delete was asked to take it")
+	}
+}
+
+func TestASubagentsWorktreeADeleteLeftWhenItFailedIsCleanedUpOnceItsSessionClosed(t *testing.T) {
+	var b bench
+	var child string
+	var mu sync.Mutex
+	var open []orch.Session
+	_, _, p := local(t, peer.OwnerOf(1), withWorkspace(t, &b), func(s *Server) {
+		s.Workspace.SubagentTrees = func(string, func(string, int64) string) (orch.Subtrees, error) {
+			return orch.Subtrees{Local: []string{child}}, nil
+		}
+		s.OpenSessions = func() ([]orch.Session, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(open), nil
+		}
+	})
+	parent, err := worktree.Add(b.s.Registry.Load(), b.project, "parent", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(worktree.ConfigDirIn(parent.Path), 0o755)
+	os.WriteFile(worktree.ConfigPath(parent.Path, worktree.ConfigFile), []byte(`{"teardown":["exit 4"]}`), 0o644)
+	child = agentTree(t, &b, "child")
+	session, _ := b.terms.Spawn(terminal.Spec{Cmd: "sleep", Args: []string{"30"}, Cwd: child})
+	open = []orch.Session{{ID: "lead", Cwd: parent.Path}, {ID: "sub", ParentID: "lead", Relationship: "subagent", Cwd: child, Terminal: session.Info().ID}}
+	go func() {
+		<-session.Done()
+		// The engine marks a session closed before it says so.
+		mu.Lock()
+		open = open[:1]
+		mu.Unlock()
+		b.s.AgentClosed("sub", child, session.Info().ID)
+	}()
+	helloWith(p, proto.CapWorkspace)
+	p.send(`{"type":"worktree.delete","id":"wd","path":` + q(parent.Path) + `,"deleteBranch":true,"force":true}`)
+	if m := p.reply("wd"); m["code"] != proto.CodeTeardownFailed {
+		t.Fatalf("%v", m)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	// The branch goes after the folder; waiting for it keeps git out of the repo the test's cleanup removes.
+	for !gone(t, child) || gitOut(t, b.project, "branch", "--list", "child") != "" {
+		if time.Now().After(deadline) {
+			t.Fatal("the subagent's worktree stayed hidden after the delete that closed its session failed")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestADeleteFinishesThoughASubagentsCleanupAlreadyUnderWayTakesItsWorktreeFirst(t *testing.T) {
+	var b bench
+	var child string
+	_, _, p := local(t, peer.OwnerOf(1), withWorkspace(t, &b), func(s *Server) {
+		s.Workspace.SubagentTrees = func(string, func(string, int64) string) (orch.Subtrees, error) {
+			return orch.Subtrees{Local: []string{child}}, nil
+		}
+	})
+	script := "sleep 2"
+	if runtime.GOOS == "windows" {
+		script = "Start-Sleep 2"
+	}
+	if err := b.s.Registry.SetRepo(b.project, registry.Repo{Teardown: script}); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := worktree.Add(b.s.Registry.Load(), b.project, "parent", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child = agentTree(t, &b, "child")
+	gitOut(t, child, "commit", "-q", "--allow-empty", "-m", "the child's own")
+	go b.s.AgentClosed("sub", child, "")
+	time.Sleep(700 * time.Millisecond)
+	helloWith(p, proto.CapWorkspace)
+	p.send(`{"type":"worktree.delete","id":"wd","path":` + q(parent.Path) + `,"deleteBranch":true,"force":true}`)
+	if m := p.reply("wd"); m["type"] != "ack" {
+		t.Fatalf("%v", m)
+	}
+	if !gone(t, parent.Path) || !gone(t, child) {
+		t.Fatal("a worktree the delete took stayed")
+	}
+	if gitOut(t, b.project, "branch", "--list", "child") != "" {
+		t.Fatal("the branch the cleanup kept stayed though the delete was asked to take it")
 	}
 }

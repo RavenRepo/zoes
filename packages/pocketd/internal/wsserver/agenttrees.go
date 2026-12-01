@@ -42,6 +42,9 @@ func (s *Server) ReapAgentWorktree(tree string) { s.reap(tree, "", "") }
 func (s *Server) reap(tree, session, own string) {
 	reaping.Lock()
 	defer reaping.Unlock()
+	if _, ok := s.deleting.Load(tree); ok {
+		return
+	}
 	f := s.Registry.Load()
 	if !slices.Contains(f.AgentWorktrees, tree) {
 		return

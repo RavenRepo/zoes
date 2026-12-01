@@ -80,8 +80,8 @@ func TestTwoWorktreeChildrenWithTheSameTitleGetBranchesOfTheirOwn(t *testing.T) 
 	}
 }
 
-func TestDeletingTheParentsWorktreeFromThePhoneTakesTheOneItsSubagentWorkedIn(t *testing.T) {
-	h := Start(t, launchReady(""))
+func delegatedInWorktrees(t *testing.T, h *Harness) (parentTree, childTree string) {
+	t.Helper()
 	phone := h.Owner()
 	create(phone, "r1", inRepo(h, map[string]any{"chat": true, "checkout": map[string]any{"new": map[string]any{"name": "calm-otter"}}}))
 	done := reply(phone, "agent.created", "error")
@@ -93,7 +93,6 @@ func TestDeletingTheParentsWorktreeFromThePhoneTakesTheOneItsSubagentWorkedIn(t 
 	phone.WaitFor("the child done", func(m Message) bool {
 		return m.Type == "agent.update" && m.Agent.Parent == done.AgentID && m.Agent.Status == "done"
 	})
-	var parentTree, childTree string
 	for _, line := range strings.Split(gitOut(t, h.Repo, "worktree", "list", "--porcelain"), "\n") {
 		path, ok := strings.CutPrefix(line, "worktree ")
 		switch {
@@ -107,6 +106,12 @@ func TestDeletingTheParentsWorktreeFromThePhoneTakesTheOneItsSubagentWorkedIn(t 
 	if parentTree == "" || childTree == "" {
 		t.Fatalf("worktrees %q and %q, want the parent's and the child's", parentTree, childTree)
 	}
+	return parentTree, childTree
+}
+
+func TestDeletingTheParentsWorktreeFromThePhoneTakesTheOneItsSubagentWorkedIn(t *testing.T) {
+	h := Start(t, launchReady(""))
+	parentTree, childTree := delegatedInWorktrees(t, h)
 
 	workspace := h.Owner(proto.CapWorkspace)
 	workspace.Send(map[string]any{"type": "worktree.delete", "id": "wd", "path": parentTree, "deleteBranch": true, "force": true})
@@ -121,6 +126,25 @@ func TestDeletingTheParentsWorktreeFromThePhoneTakesTheOneItsSubagentWorkedIn(t 
 	// The child's branch may have been renamed from its prompt by now.
 	if branches := gitOut(t, h.Repo, "branch", "--format=%(refname:short)"); branches != "main" {
 		t.Errorf("branches %q, want main alone", branches)
+	}
+}
+
+func TestDeletingTheParentsWorktreeTakesTheSubagentsThoughTheClosedChildCleansItUpToo(t *testing.T) {
+	h := Start(t, launchReady(""))
+	parentTree, childTree := delegatedInWorktrees(t, h)
+	// Slow enough that the closed child's own cleanup reaches its worktree before the delete does.
+	os.MkdirAll(filepath.Join(h.Repo, worktree.ConfigDir), 0o755)
+	os.WriteFile(worktree.ConfigPath(h.Repo, worktree.ConfigFile), []byte(`{"teardown":["sleep 1"]}`), 0o644)
+
+	workspace := h.Owner(proto.CapWorkspace)
+	workspace.Send(map[string]any{"type": "worktree.delete", "id": "wd", "path": parentTree, "deleteBranch": true, "force": true})
+	if m := workspace.WaitFor("the delete's answer", func(m Message) bool { return m.ID == "wd" }); m.Type != "ack" {
+		t.Fatalf("got %s", m.Raw)
+	}
+	for _, tree := range []string{parentTree, childTree} {
+		if _, err := os.Stat(tree); !os.IsNotExist(err) {
+			t.Errorf("%s stayed: %v", tree, err)
+		}
 	}
 }
 

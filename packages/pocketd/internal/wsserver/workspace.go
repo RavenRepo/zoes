@@ -287,7 +287,7 @@ func (c *conn) inspected(t linkedTree) (proto.InspectedTree, error) {
 // that refuses or is offline refuse the delete before anything here closes,
 // unless forced. A parent's Mac deleting its subagents' worktree here names
 // them: a worktree someone else works in, or made since they closed, isn't theirs.
-func (c *conn) removeWorktree(path string, subagents []string, d hosts.Deletion) error {
+func (c *conn) removeWorktree(path string, subagents []string, d hosts.Deletion) (err error) {
 	deleteBranch, force := d.DeleteBranch, d.Force
 	f := c.s.Registry.Load()
 	tree, err := findTree(f, path)
@@ -310,6 +310,18 @@ func (c *conn) removeWorktree(path string, subagents []string, d hosts.Deletion)
 	line := append(slices.Clone(subagents), c.openIn(tree.Path)...)
 	subtrees = slices.DeleteFunc(subtrees, func(t linkedTree) bool { return c.othersIn(t.Path, line) })
 	trees := append(subtrees, tree)
+	for _, t := range trees {
+		c.s.deleting.Store(t.Path, true)
+	}
+	defer func() {
+		for _, t := range trees {
+			c.s.deleting.Delete(t.Path)
+			// Reap skipped them while claimed, though the delete closed their sessions.
+			if err != nil {
+				go c.s.ReapAgentWorktree(t.Path)
+			}
+		}
+	}()
 	if !force {
 		if n := lostCommits(trees, deleteBranch); n > 0 {
 			return unpushedCommits(n)
@@ -338,7 +350,15 @@ func (c *conn) removeWorktree(path string, subagents []string, d hosts.Deletion)
 		}
 	}
 	for _, t := range trees {
-		if err := c.removeTree(f, t, deleteBranch, force, d.Trash); err != nil {
+		err := c.removeTree(f, t, deleteBranch, force, d.Trash)
+		// A subagent's worktree its own cleanup took before the delete claimed it, keeping a branch with commits of its own.
+		if t.Path != tree.Path && errors.Is(err, worktree.ErrUnknownWorktree) {
+			err = nil
+			if deleteBranch && t.Branch != "" && gitcmd.Command("-C", t.project, "show-ref", "--verify", "--quiet", "refs/heads/"+t.Branch).Run() == nil {
+				err = dropBranch(t.project, t.Branch, force)
+			}
+		}
+		if err != nil {
 			return err
 		}
 	}
