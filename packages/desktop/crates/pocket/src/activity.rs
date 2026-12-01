@@ -1,15 +1,16 @@
-mod card;
-mod column;
 mod filter_bar;
+mod head;
 mod logic;
 mod motion;
 mod page;
 mod panel;
+mod row;
 mod side;
 
 use crate::desktop::Desktop;
 use crate::desktop::chrome::Screen;
 use crate::git_ui::pull_requests::glyph as pr_glyph;
+use crate::handoff::THIS_MAC;
 use crate::status::{self, Status};
 use crate::util::drawn_cards;
 use agents::Decision;
@@ -17,16 +18,20 @@ use git::github::PrState;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 pub(crate) use logic::Menu;
-use logic::{COLS, Escape, Filters, Grouped, Item, escape, marks_seen, note, opens_preview, retry_prompt, values};
+use logic::{
+    Anchor, Col, Entry, Escape, Filters, Grouped, Item, RowFit, anchor, entries, escape, find, marks_seen, note, opens_preview, rest_note, retry_prompt, values,
+};
 use motion::Motion;
-use side::{Drawer, Extra, Side};
+use side::{Drawer, Extra, PrTag, Side};
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Instant;
 
 const OVERDRAW: f32 = 400.;
-const MIN_CARD_HEIGHT: f32 = 56.;
+const HEAD_HEIGHT: f32 = 36.;
 
+#[derive(Clone)]
 pub(crate) enum ActivityEvent {
     Changed,
     OpenMenu(Menu),
@@ -38,6 +43,7 @@ pub(crate) enum ActivityEvent {
     AnswerQuestion { request: String, question: String, label: String },
     Retry(String),
     Seen(String),
+    SeenAll(Vec<String>),
     CreatePr(String),
     OpenPr { id: String, url: String },
 }
@@ -47,8 +53,15 @@ pub struct Activity {
     filters: Filters,
     pub(crate) menu: Option<Menu>,
     grouped: Grouped,
-    lists: Vec<ListState>,
-    /// Shared with the cards' prepaint, which says where each was drawn.
+    /// The groups folded by a click on their head.
+    folded: HashSet<Col>,
+    entries: Vec<Entry>,
+    list: ListState,
+    /// Read from the list's width before it draws: its rows can't, while it lays them out.
+    fit: RowFit,
+    /// The preview sat beside the list last frame, rather than over it.
+    docked: bool,
+    /// Shared with the rows' prepaint, which says where each was drawn.
     motion: Rc<RefCell<Motion>>,
     search: Entity<InputState>,
     reply: Entity<InputState>,
@@ -79,7 +92,11 @@ impl Activity {
             filters: Filters::default(),
             menu: None,
             grouped: Grouped::default(),
-            lists: COLS.iter().map(|_| ListState::new(0, ListAlignment::Top, px(OVERDRAW))).collect(),
+            folded: HashSet::new(),
+            entries: entries(&Default::default(), &HashSet::new()),
+            list: ListState::new(logic::COLS.len(), ListAlignment::Top, px(OVERDRAW)),
+            fit: logic::row_fit(0.),
+            docked: false,
             motion: Rc::default(),
             search,
             reply,
@@ -92,18 +109,43 @@ impl Activity {
         self.grouped.item(id)
     }
 
+    pub(crate) fn summary(&self) -> String {
+        self.grouped.summary.clone()
+    }
+
     pub(crate) fn values(&self, menu: Menu) -> Vec<(String, usize)> {
         values(&self.grouped.items, menu)
     }
 
     pub(crate) fn wanted(&self) -> Vec<&Item> {
-        let drawn = COLS.iter().flat_map(|&col| {
-            let list = &self.lists[col as usize];
-            let line = &self.grouped.columns[col as usize];
-            let range = drawn_cards(list.logical_scroll_top().item_ix, f32::from(list.viewport_bounds().size.height), OVERDRAW, MIN_CARD_HEIGHT, line.len());
-            line[range].iter().filter_map(|&i| self.grouped.items.get(i))
+        let list = &self.list;
+        let range = drawn_cards(list.logical_scroll_top().item_ix, f32::from(list.viewport_bounds().size.height), OVERDRAW, HEAD_HEIGHT, self.entries.len());
+        let drawn = self.entries[range].iter().filter_map(|e| match e {
+            Entry::Row(i) => self.grouped.items.get(*i),
+            Entry::Head(_) => None,
         });
         drawn.chain(self.previewed.as_deref().and_then(|id| self.grouped.item(id))).collect()
+    }
+
+    fn fold(&mut self, col: Col, cx: &mut Context<Self>) {
+        logic::fold(&mut self.folded, col, self.grouped.columns[col as usize].len());
+        self.relist(self.top());
+        cx.emit(ActivityEvent::Changed);
+        cx.notify();
+    }
+
+    /// The line at the top of the list.
+    fn top(&self) -> Option<Anchor> {
+        anchor(&self.entries, &self.grouped.items, self.list.logical_scroll_top().item_ix)
+    }
+
+    /// Lays the list out again with `top` still at its top, or where it was scrolled to once `top` is gone.
+    fn relist(&mut self, top: Option<Anchor>) {
+        let offset = self.list.logical_scroll_top();
+        self.entries = entries(&self.grouped.columns, &self.folded);
+        let item_ix = top.and_then(|a| find(&self.entries, &self.grouped.items, &a)).unwrap_or(offset.item_ix);
+        self.list.reset(self.entries.len());
+        self.list.scroll_to(ListOffset { item_ix, ..offset });
     }
 
     pub(crate) fn set(&mut self, side: Side) {
@@ -162,16 +204,12 @@ impl Activity {
 
     fn regroup(&mut self, items: Vec<Item>) {
         let before = self.grouped.places();
+        let top = self.top();
         if !self.grouped.take(items, &self.filters) {
             return;
         }
         self.motion.borrow_mut().shift(&before, &self.grouped.places(), Instant::now());
-        // A card's height follows its note, so the lists measure again, keeping where each was scrolled to.
-        for (list, line) in self.lists.iter().zip(&self.grouped.columns) {
-            let top = list.logical_scroll_top();
-            list.reset(line.len());
-            list.scroll_to(top);
-        }
+        self.relist(top);
         self.previewed = self.grouped.keep(self.previewed.take());
     }
 }
@@ -228,19 +266,26 @@ impl Desktop {
             ActivityEvent::AnswerQuestion { request, question, label } => self.answer_question(request, question, label, cx),
             ActivityEvent::Retry(id) => self.retry_turn(id, cx),
             ActivityEvent::Seen(id) => self.mark_seen(id, cx),
+            ActivityEvent::SeenAll(ids) => {
+                self.outbox.seen(ids);
+                cx.notify();
+            }
             ActivityEvent::CreatePr(id) => self.create_pr_for(id, window, cx),
             ActivityEvent::OpenPr { id, url } => self.open_pr_link(id, url.clone(), window, cx),
         }
     }
 
+    /// Previews the session, or closes the preview when it is the one shown.
     pub(crate) fn preview_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.activity.read(cx).previewed.as_deref() == Some(id) {
+            self.activity.update(cx, |a, _| a.leave());
+            cx.notify();
             return;
         }
         if marks_seen(self.agents.get(id).and_then(Status::of)) {
             self.outbox.seen(&[id.to_string()]);
         }
-        let to = self.agents.get(id).map(|a| a.provider.clone()).unwrap_or_default();
+        let to = self.agents.get(id).map(|a| row::agent_short(&a.provider)).unwrap_or_default();
         self.activity.update(cx, |a, cx| a.preview(id, &to, window, cx));
         cx.notify();
     }
@@ -323,8 +368,8 @@ impl Desktop {
                 let repo = self.repos.get(&item.tree).filter(|r| !r.files.is_empty());
                 let ask = (item.col() == logic::Col::NeedsYou && !item.failed()).then(|| self.agents.pending.iter().find(|p| p.agent_id == item.id).cloned());
                 let extra = Extra {
-                    mark: self.project_mark(&item.project, item.project_name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()),
-                    pr: tree.map(|pr| (pr_glyph(pr), pr.number)),
+                    mark: self.project_mark(&item.project, ui::mark_letter(&item.project_name)),
+                    pr: tree.map(|pr| PrTag { glyph: pr_glyph(pr), word: pr_word(pr), number: pr.number }),
                     diff: repo.map(|r| r.totals()),
                     ask: ask.flatten(),
                     retry: item.failed() && self.activity_last_prompt(&item.id).is_some(),
@@ -340,6 +385,8 @@ impl Desktop {
                 let name = match menu {
                     Menu::Project => self.repo_name(&value),
                     Menu::Agent => self.agent_name(&value),
+                    Menu::Host if value == THIS_MAC => "This Mac".to_string(),
+                    Menu::Host => self.host_name(&value),
                 };
                 (value, name)
             })
@@ -366,21 +413,38 @@ impl Desktop {
                 let project = self.agent_project(a, cwd, &projects).cloned().unwrap_or_else(|| cwd.clone());
                 let tree = self.worktree_of(cwd);
                 let status = Status::of(a);
-                let pr_open = tree.and_then(|w| self.prs.get(&w.path)).is_some_and(|pr| pr.state == PrState::Open);
+                let pr = tree.and_then(|w| self.prs.get(&w.path)).filter(|pr| pr.state == PrState::Open);
+                let changed = tree.and_then(|w| self.repos.get(&w.path)).is_some_and(|r| !r.files.is_empty());
+                let pending = self.agents.pending.iter().find(|p| p.agent_id == a.id).map(|p| p.ask());
+                let note = match status {
+                    Some(Status::Idle) | None => rest_note(status, pr.map(|pr| pr.draft), changed).to_string(),
+                    _ => note(a, status, pending),
+                };
                 Some(Item {
                     id: a.id.clone(),
                     status,
-                    pr_open,
+                    pr_open: pr.is_some(),
                     at: a.updated_at,
                     title: status::title(a),
                     project_name: self.repo_name(&project),
                     project,
                     branch: tree.map(|w| w.branch.clone()).unwrap_or_default(),
+                    host: hosts::host_of(cwd).unwrap_or(THIS_MAC).to_string(),
                     tree: tree.map(|w| w.path.clone()).unwrap_or_default(),
                     provider: a.provider.clone(),
-                    note: note(a, status, self.agents.pending.iter().find(|p| p.agent_id == a.id).map(|p| p.ask())),
+                    note,
                 })
             })
             .collect()
+    }
+}
+
+/// The word a row's PR pill reads.
+fn pr_word(pr: &git::github::Pr) -> &'static str {
+    match pr.state {
+        PrState::Merged => "Merged",
+        PrState::Closed => "Closed",
+        PrState::Open if pr.draft => "Draft",
+        PrState::Open => "Open",
     }
 }

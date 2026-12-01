@@ -6,9 +6,16 @@ use theme::Token;
 
 pub(super) const FILES_SHOWN: usize = 5;
 
+/// A row's PR pill: its glyph, what state it reads as, and its number.
+pub(crate) struct PrTag {
+    pub(crate) glyph: (&'static str, Token),
+    pub(crate) word: &'static str,
+    pub(crate) number: u32,
+}
+
 pub(crate) struct Extra {
     pub(crate) mark: ui::Mark,
-    pub(crate) pr: Option<((&'static str, Token), u32)>,
+    pub(crate) pr: Option<PrTag>,
     pub(crate) diff: Option<(usize, usize)>,
     pub(crate) ask: Option<Permission>,
     pub(crate) retry: bool,
