@@ -2,11 +2,13 @@ use super::catalog::Setting;
 use super::dropdown;
 use super::fields::{filter_field, filter_matches};
 use super::host::{service_line, uptime};
+use super::monitor::actions_column;
 use super::projects::FILTER_ABOVE;
 use super::side::{EditSide, HostRow};
 use super::{HostsAct, Settings, SettingsEvent, field_box, row};
 use crate::desktop::chrome::Confirm;
 use crate::fleet::needs_update;
+use crate::handoff::THIS_MAC;
 use crate::spaces::Space;
 use crate::spaces::header::tile;
 use crate::util::LOCAL_ICON;
@@ -148,7 +150,7 @@ fn host_row(i: usize, tile: Div, name: String, line: String, dot: Token) -> Div 
         .gap(px(1.))
         .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(TEXT).child(name))
         .child(line);
-    div().px(px(14.)).py(px(9.)).flex().items_center().gap(px(12.)).when(i > 0, |r| r.border_t(px(0.5)).border_color(SEPARATOR)).child(tile).child(text)
+    div().px(px(14.)).py(px(12.)).flex().items_center().gap(px(12.)).when(i > 0, |r| r.border_t(px(0.5)).border_color(SEPARATOR)).child(tile).child(text)
 }
 
 fn field(label: &'static str, input: &Entity<InputState>) -> Div {
@@ -156,17 +158,39 @@ fn field(label: &'static str, input: &Entity<InputState>) -> Div {
     div().flex().flex_col().gap(px(5.)).child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(TEXT_2).child(label)).child(input)
 }
 
+fn buttons(children: impl IntoIterator<Item = impl IntoElement>) -> Div {
+    div().flex().flex_none().items_center().gap(px(8.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(children)
+}
+
 impl Settings {
+    fn pickable(&self, id: &str, row: Div, cx: &mut Context<Self>) -> Stateful<Div> {
+        let picked = !self.side.hosts.read_only && self.monitor.watch.selected == id;
+        let host = id.to_string();
+        row.id(SharedString::from(format!("host-row-{id}")))
+            .when(picked, |d| d.bg(FILL_2))
+            .when(!picked, |d| d.hover(|d| d.bg(FILL_1)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.monitor.watch.select(&host);
+                cx.notify();
+            }))
+    }
+
     fn host_rows(&self, cx: &mut Context<Self>) -> Div {
         let connected = !self.side.link_down;
+        let running = |id: &str| self.side.hosts.agents.get(id).copied().unwrap_or(0);
+        let version = self.host.status.as_ref().map(|s| s.version.as_str());
+        let here_line = self.reading_line(THIS_MAC, connected, version).filter(|_| connected);
         let here = host_row(
             0,
             tile(LOCAL_ICON, None, 28.),
             "This Mac".into(),
-            service_line(connected, self.host.status.as_ref()),
+            here_line.unwrap_or_else(|| service_line(connected, self.host.status.as_ref())),
             if connected { SUCCESS } else { TEXT_4 },
         )
-        .child(div().flex_none().text_size(px(12.5)).text_color(TEXT_3).child("Here"));
+        .children(self.row_meters(THIS_MAC, connected, running(THIS_MAC)))
+        .child(actions_column().text_size(px(12.5)).text_color(TEXT_3).child("Here"));
+        let here = self.pickable(THIS_MAC, here, cx);
         if self.side.hosts.read_only {
             // The hosts the desktop linked itself before pocketd did, named as it saved them.
             let saved = self
@@ -187,7 +211,6 @@ impl Settings {
                 |(n, (i, HostRow { host: h, link, shown, glyph, colour, install, notice, stuck }))| {
                     let link = link.as_ref();
                     let list = install.as_ref();
-                    let line = notice.clone().unwrap_or_else(|| host_line(h, shown, link));
                     let password_form = self.side.hosts.password.as_ref();
                     let typing = password_form.is_some_and(|p| p.host.as_ref() == Some(&h.id));
                     let editing = self.side.hosts.edit.as_ref().filter(|e| e.host.as_ref() == Some(&h.id));
@@ -209,8 +232,20 @@ impl Settings {
                     let can_edit = list.is_none_or(|l| l.outcome.is_some());
                     let more = self.host_menu(i, &h.id, &todo, can_edit, &target, cx);
                     let shown_name = shown.clone();
-                    let row =
-                        host_row(n + usize::from(show_here), tile(glyph, *colour, 28.), shown.clone(), line, link_color(link)).children(button).child(more);
+                    let online = matches!(link, Some(Link::Online { .. }));
+                    let version = match link {
+                        Some(Link::Online { version, .. }) => Some(version.as_str()),
+                        _ => None,
+                    };
+                    // Connecting and retrying say what happens next, which beats when it was last seen.
+                    let trying = matches!(link, Some(Link::Connecting | Link::Retrying(_)));
+                    let reading = (!trying).then(|| self.reading_line(&h.id, online, version)).flatten();
+                    let line = notice.clone().or(reading).unwrap_or_else(|| host_line(h, shown, link));
+                    let actions = buttons(button.into_iter().map(IntoElement::into_any_element).chain([more.into_any_element()]));
+                    let row = host_row(n + usize::from(show_here), tile(glyph, *colour, 28.), shown.clone(), line, link_color(link))
+                        .children(self.row_meters(&h.id, online, running(&h.id)))
+                        .child(actions_column().child(actions));
+                    let row = self.pickable(&h.id, row, cx);
                     let panel = list.filter(|_| editing.is_none()).cloned().map(|list| self.checklist_panel(i, &h.id, &shown_name, &list, cx));
                     let form = editing.map(|e| edit_form(e, &h.target, &shown_name, cx));
                     div().flex().flex_col().child(row).when(typing, |d| d.child(self.password_form(&h.name, cx))).children(form).children(panel)

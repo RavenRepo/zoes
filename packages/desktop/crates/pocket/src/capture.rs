@@ -42,7 +42,7 @@ const RICH: &str = "Plan for the **parser** fix, see https://docs.rs/nom and [th
 const RICH_SENT: &str = "Fix the **parser**, see [the notes](https://example.com/notes)\n- [x] read `lexer.rs`\n```rust\nfn quiet() {}\n```";
 const RICH_FILE: &str = "/repo/docs/Parser notes.pdf";
 
-const STEPS: [(&str, Step); 354] = [
+const STEPS: [(&str, Step); 356] = [
     ("session", session),
     ("chat", chat_session),
     ("delegate", |d, window, cx| {
@@ -676,6 +676,8 @@ const STEPS: [(&str, Step); 354] = [
     ("settings-automations", |d, _, cx| d.settings.update(cx, |s, cx| s.set_section(Section::Automations, cx))),
     ("settings-phone", |d, _, cx| d.settings.update(cx, |s, cx| s.set_section(Section::Phone, cx))),
     ("settings-hosts", |d, _, cx| d.settings.update(cx, |s, cx| s.set_section(Section::Hosts, cx))),
+    ("hosts-pick-devbox", |d, _, cx| d.settings.update(cx, |s, cx| s.capture_pick_host("devbox", cx))),
+    ("settings-scroll-end", |d, _, cx| d.settings.update(cx, |s, cx| s.capture_scroll_end(cx))),
     // The real host the remote hosts e2e runs against; see `.ui-review/remote-hosts/`.
     ("vm", |d, _, _| {
         let target =

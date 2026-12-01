@@ -1,6 +1,7 @@
 //! Runs commands and file operations on a host through its pocketd, over the tunnel `link` keeps up.
 
 use crate::split;
+use crate::stats::Stats;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use daemon::Endpoint;
 use daemon::UnixStream;
@@ -20,6 +21,8 @@ pub const NEEDS: [&str; 2] = ["exec.v1", "fs.v1"];
 
 /// How long a file operation may take.
 const FS_TIMEOUT: Duration = Duration::from_secs(30);
+/// Three missed readings.
+const STATS_TIMEOUT: Duration = Duration::from_secs(3);
 /// Added to an exec's own timeout, which pocketd enforces, for the reply's trip back.
 const REPLY_SLACK: Duration = Duration::from_secs(5);
 const HELD_BYTES: usize = 32 << 20;
@@ -291,6 +294,12 @@ impl Client {
         let mut msg = fields;
         msg["op"] = op.into();
         self.call(msg, FS_TIMEOUT)
+    }
+
+    /// One reading of the host's resources, with its processes when `procs`.
+    pub fn stats(&self, procs: bool) -> io::Result<Stats> {
+        let mut reply = self.call(json!({"op": "stats", "procs": procs}), STATS_TIMEOUT)?;
+        serde_json::from_value(reply["stats"].take()).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))
     }
 
     /// pocketd answers `status` without echoing an id, so it gets a connection of its own.
@@ -648,6 +657,20 @@ mod tests {
                 writeln!(writer, "{}", reply(&msg)).unwrap();
             }
         });
+    }
+
+    #[test]
+    fn a_stats_reply_asks_for_processes_only_when_told_and_a_missing_reading_is_invalid_data() {
+        let sock = temp_sock("stats");
+        serve_with(&sock, |m| match m["procs"].as_bool() {
+            Some(true) => json!({"ev": "stats", "id": m["id"], "stats": {"t": 9, "procs": [{"pid": 4}]}}),
+            _ => json!({"ev": "stats", "id": m["id"]}),
+        });
+        let client = Client::new("devbox", sock.clone());
+        let stats = client.stats(true).unwrap();
+        assert_eq!((stats.t, stats.procs.map(|p| p.len())), (9, Some(1)));
+        assert_eq!(client.stats(false).unwrap_err().kind(), ErrorKind::InvalidData);
+        let _ = std::fs::remove_file(sock);
     }
 
     #[test]

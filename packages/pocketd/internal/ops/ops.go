@@ -19,6 +19,7 @@ import (
 	"pocketd/internal/pairing"
 	"pocketd/internal/peer"
 	"pocketd/internal/proto"
+	"pocketd/internal/sysstat"
 	"pocketd/internal/terminal"
 )
 
@@ -44,6 +45,9 @@ type Msg struct {
 	Devices   []devices.Device `json:"devices,omitempty"`
 	Pair      *pairing.Offer   `json:"pair,omitempty"`
 	Status    *Status          `json:"status,omitempty"`
+	// Procs asks stats to list the processes too.
+	Procs bool           `json:"procs,omitempty"`
+	Stats *sysstat.Stats `json:"stats,omitempty"`
 	// Local is the Local a spawned Terminal belongs to.
 	Local string `json:"local,omitempty"`
 	// Login spawns the host's login shell in its login env, running Argv in it when set.
@@ -407,6 +411,21 @@ func (s *Server) handle(c *Conn, who peer.Principal) {
 					return
 				}
 				c.Send(Msg{Ev: m.Op, ID: m.ID, Trees: trees})
+			}()
+			continue
+		case "stats":
+			go func() {
+				st, err := sysstat.Read(m.Procs)
+				if err != nil {
+					c.Send(Msg{Ev: "error", ID: m.ID, Error: err.Error()})
+					return
+				}
+				if s.Host != nil {
+					if host, ok := s.Host(); ok {
+						st.Net.Tailnet, _, _ = net.SplitHostPort(host)
+					}
+				}
+				c.Send(Msg{Ev: "stats", ID: m.ID, Stats: &st})
 			}()
 			continue
 		case "exec", "fs.list", "fs.stat", "fs.read":

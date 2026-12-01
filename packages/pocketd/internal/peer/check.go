@@ -129,6 +129,7 @@ var Needs = map[string]Scope{
 	"ops:devices.revoke":      Own,
 	"ops:pair.begin":          Own,
 	"ops:exec":                Own,
+	"ops:stats":               Own,
 	"ops:fs.list":             Own,
 	"ops:fs.stat":             Own,
 	"ops:fs.read":             Own,

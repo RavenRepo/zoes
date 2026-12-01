@@ -13,6 +13,7 @@ use gpui_kit::Div;
 use gpui_kit::SharedString;
 use gpui_kit::{Entity, component::input::InputState};
 use hosts::checklist::Checklist;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 pub(crate) struct Side {
@@ -147,6 +148,8 @@ pub(crate) struct PasswordSide {
 #[derive(Default)]
 pub(crate) struct HostsSide {
     pub(crate) read_only: bool,
+    /// Each machine's agents at work, by host id.
+    pub(crate) agents: HashMap<String, usize>,
     pub(crate) saved: Vec<String>,
     pub(crate) rows: Vec<HostRow>,
     pub(crate) form: Option<AddFormSide>,
@@ -305,8 +308,13 @@ impl Desktop {
         let form = &self.fleet.form;
         let password = &self.fleet.password;
         let edit = &self.fleet.edit;
+        let mut agents: HashMap<String, usize> = HashMap::new();
+        for a in self.agents.list.iter().filter(|a| a.status == "working") {
+            *agents.entry(hosts::host_of(&a.cwd).unwrap_or(crate::handoff::THIS_MAC).to_string()).or_default() += 1;
+        }
         HostsSide {
             read_only: self.hosts_read_only(),
+            agents,
             saved: self.store.hosts.iter().map(|h| h["name"].as_str().unwrap_or_default().to_string()).collect(),
             rows,
             form: Some(AddFormSide {

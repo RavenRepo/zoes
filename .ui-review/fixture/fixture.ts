@@ -38,6 +38,8 @@
 // FIXTURE_HANDOFF_PROVIDER=<agent> runs it on that agent instead.
 // FIXTURE_EXTRA_HOSTS=n adds n more hosts, box-1…box-n, all retrying.
 // FIXTURE_HOST_STATUS_FAILS=n refuses devbox's first n status asks, as a pocketd still starting does.
+// This Mac and devbox answer `stats` with readings a second apart however fast they're asked: devbox runs hot (CPU near 90%, memory
+// past 80%, /data 84% full). FIXTURE_STATS_OLD=1 leaves stats.v1 out of devbox's caps, as a pocketd too old to report metrics.
 // FIXTURE_FIRST_LAUNCH=<unix seconds> saves that first launch in desktop.json; three days back makes the sidebar ask for a star.
 // FIXTURE_BACKGROUND=<image path> saves it as the background image in desktop.json.
 // FIXTURE_REGISTRY=1 speaks registry.v2: pocketd sends registry.list with the scenario's repos plus app-extra, a clone desktop.json doesn't
@@ -611,6 +613,54 @@ function antigravity(state?: string) {
   }
 }
 
+// Each host's `stats`: readings one second apart per ask, from smooth waves, so captures are the same every run.
+type Load = { cores: number; cpu: number; swing: number; memTotal: number; mem: number; system: string; machine: string; iface: string; volumes: { name: string; mount: string; used: number; total: number }[]; down: number; up: number; read: number; write: number };
+const GB = 1e9;
+const GIB = 2 ** 30;
+const LOADS: Record<string, Load> = {
+  here: { cores: 12, cpu: 31, swing: 6, memTotal: 36 * GIB, mem: 0.51, system: "macOS 15.6", machine: "Apple M3 Max", iface: "en0", volumes: [{ name: "root", mount: "/", used: 213 * GB, total: 494 * GB }], down: 1.2e6, up: 0.3e6, read: 8e6, write: 4e6 },
+  devbox: { cores: 32, cpu: 89, swing: 5, memTotal: 128 * GIB, mem: 0.86, system: "Ubuntu 22.04.4 LTS", machine: "AMD EPYC 7543 32-Core Processor", iface: "enp5s0", volumes: [{ name: "root", mount: "/", used: 213 * GB, total: 467 * GB }, { name: "data", mount: "/data", used: 3060 * GB, total: 3651 * GB }], down: 45e6, up: 11e6, read: 150e6, write: 110e6 },
+};
+const readings: Record<string, { k: number; busy: number; total: number; rx: number; tx: number; rd: number; wr: number; cpu: Record<number, number> }> = {};
+const wave = (k: number, seed: number) => Math.sin(k / 4 + seed) * 0.6 + Math.sin(k / 1.7 + seed * 3) * 0.4;
+const PROCS: [number, number, string, string, string, number][] = [
+  [1, 0, "root", "systemd", "/sbin/init", 0.1], [212, 1, "root", "sshd", "sshd: /usr/sbin/sshd -D", 0], [480, 1, "dev", "pocketd", "/home/dev/.zoes/bin/pocketd serve", 1.2],
+  [902, 480, "dev", "claude", "claude --resume data-pipeline", 14], [911, 902, "dev", "bash", "/bin/bash -c cargo build --release", 0], [913, 911, "dev", "cargo", "cargo build --release", 3],
+  [920, 913, "dev", "rustc", "rustc --crate-name dedupe_shards --edition=2021 src/lib.rs", 380], [921, 913, "dev", "rustc", "rustc --crate-name shard_io --edition=2021 src/lib.rs", 290],
+  [1004, 480, "dev", "codex", "codex exec --model gpt-6 refactor-loader", 9], [1011, 1004, "dev", "node", "node /home/dev/api/node_modules/.bin/vitest run", 120],
+  [1200, 1, "dev", "python3", "python3 train.py --epochs 40 --batch 512", 1150], [1310, 1, "root", "dockerd", "/usr/bin/dockerd -H fd://", 2], [1402, 1, "messagebus", "dbus-daemon", "/usr/bin/dbus-daemon --system --address=systemd:", 0.1],
+  [2554, 2, "root", "kworker/15:0", "", 0.1], [3051, 2, "root", "migration/19", "", 0.1],
+];
+function statsReading(host: string, procs: boolean) {
+  const l = LOADS[host];
+  const r = (readings[host] ??= { k: 0, busy: 0, total: 0, rx: 0, tx: 0, rd: 0, wr: 0, cpu: {} });
+  r.k++;
+  const seed = host === "here" ? 1 : 2;
+  const cpu = Math.min(99, Math.max(1, l.cpu + l.swing * wave(r.k, seed)));
+  r.total += 100 * l.cores;
+  r.busy += cpu * l.cores;
+  r.rx += l.down * (1 + 0.5 * wave(r.k, seed + 1));
+  r.tx += l.up * (1 + 0.4 * wave(r.k, seed + 2));
+  r.rd += l.read * (1 + 0.6 * wave(r.k, seed + 3));
+  r.wr += l.write * (1 + 0.6 * wave(r.k, seed + 4));
+  const used = Math.round(l.memTotal * (l.mem + 0.005 * wave(r.k, seed)));
+  const t = now + r.k * 1000;
+  const list = procs
+    ? PROCS.map(([pid, ppid, user, name, cmd, load]) => {
+        r.cpu[pid] = (r.cpu[pid] ?? 0) + load * 10 * (1 + 0.2 * wave(r.k, pid));
+        return { pid, ppid, user, name, cmd: cmd || `[${name}]`, cpuMs: Math.round(r.cpu[pid]), rss: Math.round(load * 4e7 + pid * 1e5), start: now - pid * 1000 };
+      })
+    : undefined;
+  return {
+    t, boot: Math.floor(now / 1000) - 41 * 86400 - 9 * 3600, machine: l.machine, system: l.system, cores: l.cores,
+    cpu: { busy: Math.round(r.busy), total: r.total }, load: [cpu / 10, cpu / 11, cpu / 12],
+    mem: { total: l.memTotal, parts: [{ name: "App", bytes: Math.round(used * 0.66) }, { name: host === "here" ? "Wired" : "Kernel", bytes: Math.round(used * 0.17) }, { name: "Compressed", bytes: Math.round(used * 0.17) }, { name: "Cached", bytes: Math.round(l.memTotal * 0.07), cache: true }], swapUsed: host === "here" ? 0 : Math.round(3.1 * GIB), swapTotal: host === "here" ? 0 : 16 * GIB, pressure: host === "here" ? "normal" : "high" },
+    disk: { read: Math.round(r.rd), written: Math.round(r.wr), volumes: l.volumes },
+    net: { iface: l.iface, rx: Math.round(r.rx + 416 * GB), tx: Math.round(r.tx + 96.8 * GB), ...(host === "devbox" && { tailnet: "100.71.30.9" }) },
+    ...(list && { procs: list }),
+  };
+}
+
 // The sockets of the desktop's line-JSON channel, to tell of terminals that appear while it runs.
 const conns = new Set<Socket>();
 let spawned = 0;
@@ -625,6 +675,8 @@ const ops = (c: Socket, first: Buffer) => {
       const op = JSON.parse(line);
       const reply = (msg: object) => c.write(JSON.stringify(msg) + "\n");
       if (op.op === "list") reply({ ev: "terminals", items: sessions });
+      if (op.op === "status") reply({ ev: "status", status: { os: "darwin", caps: ["stats.v1"] } });
+      if (op.op === "stats") reply({ ev: "stats", id: op.id, stats: statsReading("here", !!op.procs) });
       if (op.op === "accounts" || op.op === "accounts.usage") reply({ ev: "accounts", accounts: ACCOUNTS, autoSwitch: true });
       if (op.op === "attach") reply({ ev: "snapshot", id: op.id, cols: 140, rows: ROWS, data: Buffer.from(screen(op.id)).toString("base64") });
       if (op.op === "accounts.signin") {
@@ -819,7 +871,8 @@ if (process.env.FIXTURE_HOST_FILES) {
         const body = HOST_FILES[op.path];
         let gh: ReturnType<typeof hostGh> = null;
         if (op.op === "status" && statusFails > 0) statusFails--, reply({ ev: "error", error: "pocketd is starting" });
-        else if (op.op === "status") reply({ ev: "status", status: { hostId: "devbox", os: "linux", arch: "arm64", userHome: "/home/dev", shell: "/bin/bash", name: "devbox", caps: ["exec.v1", "fs.v1"] } });
+        else if (op.op === "status") reply({ ev: "status", status: { hostId: "devbox", os: "linux", arch: "arm64", userHome: "/home/dev", shell: "/bin/bash", name: "devbox", caps: ["exec.v1", "fs.v1", ...(process.env.FIXTURE_STATS_OLD ? [] : ["stats.v1"])] } });
+        else if (op.op === "stats") reply({ ev: "stats", stats: statsReading("devbox", !!op.procs) });
         else if (op.op === "fs.list" && Array.isArray(body)) reply({ entries: body.map((n) => hostEntryOf(op.path, n)) });
         else if (op.op === "fs.read" && typeof body === "string") reply({ data: Buffer.from(body).toString("base64") });
         else if (op.op === "fs.stat") reply({ exists: body !== undefined, dir: Array.isArray(body), size: typeof body === "string" ? body.length : 0 });

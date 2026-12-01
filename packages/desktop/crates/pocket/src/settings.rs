@@ -14,6 +14,7 @@ mod git;
 mod host;
 mod keybindings;
 pub(crate) mod models;
+mod monitor;
 mod nav;
 mod notifications;
 mod phone;
@@ -364,6 +365,7 @@ pub struct Settings {
     /// The project whose GitHub account menu is open, while `menu` is `git::ACCOUNT_MENU`.
     pub(crate) account_menu: Option<String>,
     pub(crate) host: host::Host,
+    pub(crate) monitor: monitor::Monitor,
     pub(crate) projects: projects::View,
     pub(crate) banners_denied: bool,
     /// Each project's dev server field, by project path.
@@ -430,6 +432,8 @@ impl Settings {
         }
         let (host, host_subs) = host::Host::new(store, window, cx);
         subs.extend(host_subs);
+        let (monitor, monitor_subs) = monitor::Monitor::new(window, cx);
+        subs.extend(monitor_subs);
         let (projects, projects_subs) = projects::View::new(window, cx);
         subs.extend(projects_subs);
         let (keyboard, keyboard_subs) = keybindings::Keyboard::new(window, cx);
@@ -454,6 +458,7 @@ impl Settings {
             menu: None,
             account_menu: None,
             host,
+            monitor,
             projects,
             banners_denied: false,
             dev_urls: HashMap::new(),
@@ -1281,6 +1286,7 @@ impl Settings {
                 Section::Automations => self.automations_settings(cx),
                 Section::Accounts => self.accounts_settings(cx),
                 Section::Provider(i) => self.provider_page(i, cx),
+                Section::Hosts => div().flex().flex_col().gap(px(22.)).children(self.setting_groups(section, cx)).children(self.monitor_view(cx)),
                 _ => div().flex().flex_col().gap(px(22.)).children(self.setting_groups(section, cx)),
             }
         } else {
@@ -1302,7 +1308,9 @@ impl Settings {
             .child(head)
             .children(actions)
             .children(advanced);
-        let column = column.w_full().max_w(px(704.)).px(px(32.)).pt(px(22.)).pb(px(96.)).flex().flex_col().gap(px(22.));
+        // The Hosts page's cards and process list need the room a dashboard does.
+        let wide = section == Section::Hosts && !searching;
+        let column = column.w_full().max_w(px(if wide { 960. } else { 704. })).px(px(32.)).pt(px(22.)).pb(px(96.)).flex().flex_col().gap(px(22.));
         ui::page(div())
             .when(self.side.washed, |d| d.rounded(px(crate::spaces::wash::CARD_RADIUS)))
             .relative()

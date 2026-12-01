@@ -1,0 +1,22 @@
+MemTotal:       16384000 kB
+MemFree:         2048000 kB
+MemAvailable:    9000000 kB
+Buffers:          400000 kB
+Cached:          6000000 kB
+SwapCached:            0 kB
+Zswap:            150000 kB
+Zswapped:         400000 kB
+Active:          7000000 kB
+Inactive:        4000000 kB
+Shmem:            500000 kB
+KReclaimable:     650000 kB
+Slab:             900000 kB
+SReclaimable:     600000 kB
+SUnreclaim:       300000 kB
+KernelStack:       20000 kB
+PageTables:        40000 kB
+SwapTotal:       2097152 kB
+SwapFree:        2000000 kB
+HugePages_Total:       0
+HugePages_Free:        0
+Hugepagesize:       2048 kB

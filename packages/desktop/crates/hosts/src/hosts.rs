@@ -8,6 +8,7 @@ pub mod owner;
 pub mod remote;
 pub mod session;
 pub mod ssh_config;
+pub mod stats;
 
 /// A machine running Anywhere that this Mac's pocketd links over SSH.
 #[derive(Clone, Debug, PartialEq)]
