@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use store::Store;
 use theme::*;
+use ui::nested_scroll::Wheeled;
 
 /// How long the row an opened result points at stays tinted.
 const FLASH: Duration = Duration::from_millis(1800);
@@ -312,13 +313,14 @@ fn centred(top: f32, height: f32, view: f32, max: f32) -> f32 {
 /// The page's scroll and where the row a result opened sits in it, so the page can bring the row to the middle.
 pub(super) struct Reach {
     pub(super) body: ScrollHandle,
+    pub(super) wheeled: Wheeled,
     spot: Rc<Cell<Option<Bounds<Pixels>>>>,
     pending: bool,
 }
 
 impl Default for Reach {
     fn default() -> Self {
-        Self { body: ScrollHandle::new(), spot: Rc::default(), pending: false }
+        Self { body: ScrollHandle::new(), wheeled: Wheeled::default(), spot: Rc::default(), pending: false }
     }
 }
 

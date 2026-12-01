@@ -18,6 +18,7 @@ use hosts::stats::{self, Level, Sample, Series, Sort, Stats, Volume};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use ui::nested_scroll::Wheeled;
 
 /// Capture mode asks every 100ms; its fixture stamps readings 1s apart.
 const EVERY: Duration = if cfg!(feature = "capture") { Duration::from_millis(100) } else { Duration::from_secs(1) };
@@ -115,6 +116,7 @@ pub(crate) struct Monitor {
     pub tree: bool,
     pub filter: Entity<InputState>,
     pub scroll: UniformListScrollHandle,
+    pub wheel: Wheeled,
     drawn: Option<Instant>,
     polling: bool,
     local: Arc<Client>,
@@ -134,6 +136,7 @@ impl Monitor {
             tree: false,
             filter,
             scroll: UniformListScrollHandle::new(),
+            wheel: Wheeled::default(),
             drawn: None,
             polling: false,
             local: Arc::new(Client::to(THIS_MAC, daemon::Endpoint::own())),

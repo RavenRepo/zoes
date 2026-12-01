@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use theme::*;
+use ui::nested_scroll::inner_wheel;
 
 const ROW: f32 = 28.;
 /// Rows shown before the list scrolls.
@@ -98,6 +99,7 @@ impl Settings {
             }),
         )
         .track_scroll(&m.scroll)
+        .on_scroll(inner_wheel(&m.scroll.0.borrow().base_handle, &m.wheel, &self.reach.wheeled))
         .h(px(ROW * n.clamp(1, SHOWN) as f32));
         let body =
             div().id("monitor-procs-body").relative().child(list).vertical_scrollbar(&m.scroll).on_hover(cx.listener(move |this, hovered: &bool, _, cx| {

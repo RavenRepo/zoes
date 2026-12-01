@@ -1327,6 +1327,7 @@ impl Settings {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.reach.body)
+                    .on_scroll(ui::nested_scroll::outer_wheel(&self.reach.body, &self.reach.wheeled))
                     .child(div().w_full().flex().justify_center().child(column)),
             )
             .children(self.toasts_view(cx))
