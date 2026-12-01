@@ -89,13 +89,46 @@ func TestStatReportsAMissingPathWithoutAnError(t *testing.T) {
 func TestReadStopsAtMax(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "f")
 	write(t, path, "0123456789")
-	data, size, truncated, err := Read(path, 4)
+	data, size, truncated, err := Read(path, 0, 4)
 	if err != nil || string(data) != "0123" || size != 10 || !truncated {
 		t.Fatalf("%q %d %v %v", data, size, truncated, err)
 	}
-	data, _, truncated, _ = Read(path, 0)
+	data, _, truncated, _ = Read(path, 0, 0)
 	if string(data) != "0123456789" || truncated {
 		t.Fatalf("default max: %q %v", data, truncated)
+	}
+}
+
+func TestReadFromAnOffsetSaysWhetherMoreFollows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f")
+	write(t, path, "0123456789")
+	data, size, truncated, err := Read(path, 4, 3)
+	if err != nil || string(data) != "456" || size != 10 || !truncated {
+		t.Fatalf("%q %d %v %v", data, size, truncated, err)
+	}
+	data, _, truncated, _ = Read(path, 7, 3)
+	if string(data) != "789" || truncated {
+		t.Fatalf("last part: %q %v", data, truncated)
+	}
+	data, _, truncated, _ = Read(path, 10, 3)
+	if len(data) != 0 || truncated {
+		t.Fatalf("at the end: %q %v", data, truncated)
+	}
+}
+
+func TestReadFromTheStartTakesWhatAPipeIsGiven(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p")
+	if err := exec.Command("mkfifo", path).Run(); err != nil {
+		t.Skip("no mkfifo here:", err)
+	}
+	go func() {
+		if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+			f.WriteString("hi")
+			f.Close()
+		}
+	}()
+	if data, _, _, err := Read(path, 0, 10); err != nil || string(data) != "hi" {
+		t.Fatalf("%q %v", data, err)
 	}
 }
 

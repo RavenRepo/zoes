@@ -76,7 +76,7 @@ fn add(host: &dyn Host, root: Option<&str>, name: &str, pack: &Pack, placed: &mu
         run(host, &path, &["git", "reset", "-q", "--hard", &pack.carry])?;
         run(host, &path, &["git", "reset", "-q", &pack.tip])?;
     }
-    run(host, &path, &["pwd", "-P"])
+    host.realpath(&path).map_err(|e| e.to_string())
 }
 
 /// Takes back what `worktree` added on the host, so a retry, or the next check, finds it as it was.
@@ -97,7 +97,6 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    #[cfg_attr(windows, ignore = "the stand-in host runs Git Bash, whose paths are MSYS's, not a unix host's")]
     fn the_host_worktree_has_the_branch_and_the_changes_left_uncommitted() {
         let (_root, mac, home) = repos("place", "feat");
         let dir = Path::new(&mac);
@@ -134,7 +133,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "the stand-in host runs Git Bash, whose paths are MSYS's, not a unix host's")]
     fn a_host_behind_origin_fetches_what_the_bundle_builds_on() {
         let (root, mac, home) = repos("behind", "feat");
         let dir = Path::new(&mac);
@@ -156,7 +154,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "the stand-in host runs Git Bash, whose paths are MSYS's, not a unix host's")]
     fn undoing_a_worktree_leaves_the_host_as_it_was() {
         let (_root, mac, home) = repos("undo", "feat");
         let p = pack(&mac_of(&mac), &mac, "u1").unwrap();
@@ -182,7 +179,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "the stand-in host runs Git Bash, whose paths are MSYS's, not a unix host's")]
     fn a_worktree_given_a_folder_goes_there_instead_of_the_shared_home() {
         let (root, mac, home) = repos("rooted", "feat");
         let p = pack(&mac_of(&mac), &mac, "r1").unwrap();

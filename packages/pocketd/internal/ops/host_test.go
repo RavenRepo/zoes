@@ -113,3 +113,40 @@ func TestHostOpsRefuseRelativePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestExecSetsEnvOnTopOfTheLoginEnv(t *testing.T) {
+	c := start(t, &Server{Terminals: terminal.NewManager(), LoginEnv: func() []string { return append(os.Environ(), "PICK=login", "KEEP=yes") }})
+	c.Send(Msg{Op: "exec", ID: "1", Cwd: t.TempDir(), Argv: []string{"sh", "-c", `printf "$PICK $KEEP"`}, Env: []string{"PICK=given"}})
+	if m := recv(t, c, "exec"); string(m.Stdout) != "given yes" {
+		t.Fatalf("%+v", m)
+	}
+}
+
+func TestPortableOpsAnswerOverTheWire(t *testing.T) {
+	c := start(t, &Server{Terminals: terminal.NewManager(), LoginEnv: func() []string { return []string{"CODEX_HOME=/c"} }})
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	os.MkdirAll(filepath.Join(dir, "s", "2026"), 0o755)
+	os.WriteFile(filepath.Join(dir, "s", "2026", "rollout-x-th1.jsonl"), []byte("0123456789"), 0o644)
+	root := filepath.ToSlash(filepath.Join(dir, "s"))
+	c.Send(Msg{Op: "env.get", ID: "e", Names: []string{"CODEX_HOME", "NOPE"}})
+	if m := recv(t, c, "env.get"); len(m.Values) != 1 || m.Values["CODEX_HOME"] != "/c" {
+		t.Fatalf("env.get: %+v", m)
+	}
+	c.Send(Msg{Op: "fs.find", ID: "f", Roots: []string{root}, Name: "rollout-*-th1.jsonl"})
+	m := recv(t, c, "fs.find")
+	if m.Path != root+"/2026/rollout-x-th1.jsonl" {
+		t.Fatalf("fs.find: %+v", m)
+	}
+	c.Send(Msg{Op: "fs.realpath", ID: "r", Path: m.Path})
+	if r := recv(t, c, "fs.realpath"); r.Path != m.Path {
+		t.Fatalf("fs.realpath: %+v", r)
+	}
+	c.Send(Msg{Op: "fs.read", ID: "o", Path: m.Path, Offset: 6, Max: 2})
+	if r := recv(t, c, "fs.read"); string(r.Data) != "67" || r.Size != 10 || !r.Truncated {
+		t.Fatalf("fs.read: %+v", r)
+	}
+	c.Send(Msg{Op: "fs.find", ID: "rel", Roots: []string{"relative"}, Name: "x"})
+	if r := recv(t, c, "error"); r.ID != "rel" {
+		t.Fatalf("a relative root: %+v", r)
+	}
+}

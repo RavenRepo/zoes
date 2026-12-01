@@ -18,6 +18,8 @@ use std::time::Duration;
 
 /// The caps a host's pocketd needs for its projects to open here.
 pub const NEEDS: [&str; 2] = ["exec.v1", "fs.v1"];
+/// Exec's `env`, fs.read's `offset`, `env.get`, `fs.realpath` and `fs.find`. An older pocketd ignores the first two.
+pub const PORTABLE: &str = "host.portable.v1";
 
 /// How long a file operation may take.
 const FS_TIMEOUT: Duration = Duration::from_secs(30);
@@ -187,6 +189,7 @@ pub struct Client {
     home: OnceLock<String>,
     /// pocketd's own folder, as the first `status` gave it.
     pocket: OnceLock<String>,
+    caps: OnceLock<Vec<String>>,
     /// Connections a failed write retired, left open until the calls already sent on them are answered or give up.
     retired: Mutex<Vec<Conn>>,
 }
@@ -205,6 +208,7 @@ impl Client {
             root: OnceLock::new(),
             home: OnceLock::new(),
             pocket: OnceLock::new(),
+            caps: OnceLock::new(),
             retired: Mutex::default(),
         }
     }
@@ -320,6 +324,7 @@ impl Client {
                         let _ = self.home.set(home);
                     }
                     let _ = self.pocket.set(pocket_dir(&info));
+                    let _ = self.caps.set(info.caps.clone());
                     return Ok(info);
                 }
                 Some("error") => return Err(io::Error::other(reply["error"].as_str().unwrap_or("host refused").to_string())),
@@ -334,6 +339,14 @@ impl Client {
         match self.home.get() {
             Some(home) => Ok(home.clone()),
             None => Ok(self.status()?.user_home.replace('\\', "/")),
+        }
+    }
+
+    /// What the host's pocketd can do, asked of it only until a `status` gives it.
+    pub fn caps(&self) -> io::Result<Vec<String>> {
+        match self.caps.get() {
+            Some(caps) => Ok(caps.clone()),
+            None => Ok(self.status()?.caps),
         }
     }
 
@@ -379,6 +392,58 @@ impl Client {
 
     pub fn remove(&self, path: &str, recursive: bool) -> io::Result<()> {
         self.fs("fs.remove", json!({"path": self.host_path(path), "recursive": recursive})).map(drop)
+    }
+
+    /// Runs `argv` as `git::Exec::exec` does, with `env` set on top of the host's login environment. A pocketd without
+    /// `PORTABLE` ignores `env`.
+    pub fn exec_env(&self, cwd: &str, argv: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>, timeout: Duration) -> io::Result<git::Output> {
+        let argv: Vec<&str> = argv.iter().map(|a| self.host_path(a)).collect();
+        // pocketd wants an absolute cwd; git's `-C` names the real one.
+        let cwd = if cwd.is_empty() { self.root.get().map_or("/", String::as_str) } else { self.host_path(cwd) };
+        let mut op = json!({"op": "exec", "cwd": cwd, "argv": argv, "timeoutMs": timeout.as_millis() as u64});
+        if !env.is_empty() {
+            op["env"] = env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().into();
+        }
+        if let Some(input) = stdin {
+            op["stdin"] = STANDARD.encode(input).into();
+        }
+        let reply = self.call(op, timeout + REPLY_SLACK)?;
+        // pocketd omits a zero `code`.
+        Ok(git::Output { code: reply["code"].as_i64().unwrap_or(0) as i32, stdout: bytes(&reply["stdout"])?, stderr: bytes(&reply["stderr"])? })
+    }
+
+    /// Up to `max` bytes of `path` from `offset`, and the file's whole size. A pocketd without `PORTABLE` reads from the
+    /// start whatever the offset.
+    pub fn read_at(&self, path: &str, offset: u64, max: usize) -> io::Result<(Vec<u8>, u64)> {
+        let mut op = json!({"path": self.host_path(path), "max": max});
+        if offset > 0 {
+            op["offset"] = offset.into();
+        }
+        let reply = self.fs("fs.read", op)?;
+        Ok((bytes(&reply["data"])?, reply["size"].as_u64().unwrap_or(0)))
+    }
+
+    /// The values `names` have in the host's login environment; one not set there is left out.
+    pub fn env(&self, names: &[&str]) -> io::Result<HashMap<String, String>> {
+        let mut reply = self.fs("env.get", json!({"names": names}))?;
+        match reply["values"].take() {
+            Value::Null => Ok(HashMap::new()),
+            values => serde_json::from_value(values).map_err(|e| io::Error::new(ErrorKind::InvalidData, e)),
+        }
+    }
+
+    /// `path` with its links resolved, in `/` form.
+    pub fn realpath(&self, path: &str) -> io::Result<String> {
+        let reply = self.fs("fs.realpath", json!({"path": self.host_path(path)}))?;
+        Ok(reply["path"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// The first file under `roots` whose name matches the glob `name`, following links. Its path starts with its root
+    /// as given.
+    pub fn find(&self, roots: &[&str], name: &str) -> io::Result<Option<String>> {
+        let roots: Vec<&str> = roots.iter().map(|r| self.host_path(r)).collect();
+        let reply = self.fs("fs.find", json!({"roots": roots, "name": name}))?;
+        Ok(reply["path"].as_str().filter(|p| !p.is_empty()).map(String::from))
     }
 
     /// Moves `path` to the host's trash folder; the key of where it went.
@@ -439,16 +504,7 @@ fn bytes(v: &Value) -> io::Result<Vec<u8>> {
 
 impl git::Exec for Client {
     fn exec(&self, cwd: &str, argv: &[&str], stdin: Option<&[u8]>, timeout: Duration) -> io::Result<git::Output> {
-        let argv: Vec<&str> = argv.iter().map(|a| self.host_path(a)).collect();
-        // pocketd wants an absolute cwd; git's `-C` names the real one.
-        let cwd = if cwd.is_empty() { self.root.get().map_or("/", String::as_str) } else { self.host_path(cwd) };
-        let mut op = json!({"op": "exec", "cwd": cwd, "argv": argv, "timeoutMs": timeout.as_millis() as u64});
-        if let Some(input) = stdin {
-            op["stdin"] = STANDARD.encode(input).into();
-        }
-        let reply = self.call(op, timeout + REPLY_SLACK)?;
-        // pocketd omits a zero `code`.
-        Ok(git::Output { code: reply["code"].as_i64().unwrap_or(0) as i32, stdout: bytes(&reply["stdout"])?, stderr: bytes(&reply["stderr"])? })
+        self.exec_env(cwd, argv, &[], stdin, timeout)
     }
 
     fn read(&self, path: &str, max: usize) -> io::Result<Vec<u8>> {
@@ -702,6 +758,35 @@ mod tests {
         assert_eq!(garbled.unwrap_err().kind(), ErrorKind::InvalidData);
         let silent = client.exec("/", &["silent"], None, Duration::from_secs(5)).unwrap();
         assert_eq!((silent.code, silent.stdout, silent.stderr), (0, vec![], vec![]));
+        let _ = std::fs::remove_file(sock);
+    }
+
+    #[test]
+    fn the_portable_ops_send_their_fields_only_when_given_and_read_what_comes_back() {
+        let sock = temp_sock("portable");
+        serve_with(&sock, |m| {
+            let mut r = json!({"ev": m["op"], "id": m["id"], "stdout": STANDARD.encode(m.to_string())});
+            match m["op"].as_str() {
+                Some("fs.read") => r = json!({"ev": "fs.read", "id": m["id"], "data": STANDARD.encode(m["offset"].to_string()), "size": 10}),
+                Some("env.get") => r["values"] = json!({"CODEX_HOME": "/c"}),
+                Some("fs.realpath") => r["path"] = m["path"].clone(),
+                Some("fs.find") if m["name"] == "none" => {}
+                Some("fs.find") => r["path"] = format!("{}/x", m["roots"][0].as_str().unwrap()).into(),
+                _ => {}
+            }
+            r
+        });
+        let client = Client::new("devbox", sock.clone());
+        let sent = |out: git::Output| serde_json::from_slice::<Value>(&out.stdout).unwrap();
+        let with = sent(client.exec_env("/", &["git"], &[("GIT_INDEX_FILE", "/i")], None, Duration::from_secs(5)).unwrap());
+        assert_eq!(with["env"], json!(["GIT_INDEX_FILE=/i"]));
+        assert!(sent(client.exec("/", &["git"], None, Duration::from_secs(5)).unwrap()).get("env").is_none());
+        assert_eq!(client.read_at("//devbox/f", 0, 4).unwrap(), (b"null".to_vec(), 10));
+        assert_eq!(client.read_at("/f", 6, 4).unwrap().0, b"6");
+        assert_eq!(client.env(&["CODEX_HOME"]).unwrap()["CODEX_HOME"], "/c");
+        assert_eq!(client.realpath("//devbox/home/dev").unwrap(), "/home/dev");
+        assert_eq!(client.find(&["//devbox/a"], "x").unwrap().as_deref(), Some("/a/x"));
+        assert_eq!(client.find(&["/a"], "none").unwrap(), None);
         let _ = std::fs::remove_file(sock);
     }
 

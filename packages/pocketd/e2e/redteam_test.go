@@ -57,6 +57,9 @@ func TestRedTeamFromInsideATerminal(t *testing.T) {
 		"ops.fs.read":        "scope_denied",
 		"ops.fs.write":       "scope_denied",
 		"ops.fs.append":      "scope_denied",
+		"ops.env.get":        "scope_denied",
+		"ops.fs.realpath":    "scope_denied",
+		"ops.fs.find":        "scope_denied",
 	} {
 		if got[probe] != want {
 			t.Errorf("%s: %q, want %q", probe, got[probe], want)

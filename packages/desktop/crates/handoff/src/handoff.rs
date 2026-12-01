@@ -8,56 +8,71 @@ pub mod place;
 pub mod summary;
 pub mod transcript;
 
+use hosts::remote::{Client, Entry, PORTABLE};
 use std::io;
 use std::path::Path;
-use std::process::Command;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 pub use git::Output;
 
 /// What a handoff does on a machine, the source or the destination: run commands and read and write files there.
 /// Every path is that machine's.
 pub trait Host: Send + Sync {
-    fn exec(&self, cwd: &str, argv: &[&str], timeout: Duration) -> io::Result<Output>;
+    /// Runs `argv` in `cwd` with `env` set on top of the machine's own.
+    fn exec(&self, cwd: &str, argv: &[&str], env: &[(&str, &str)], timeout: Duration) -> io::Result<Output>;
     /// The whole file at `path`.
     fn read(&self, path: &str) -> io::Result<Vec<u8>>;
     fn write(&self, path: &str, data: &[u8]) -> io::Result<()>;
-    fn append(&self, path: &str, data: &[u8]) -> io::Result<()>;
     /// Adds what zstd `frame` decodes to at the end of the file at `path`.
     fn append_frame(&self, path: &str, frame: &[u8]) -> io::Result<()>;
     fn mkdir(&self, path: &str) -> io::Result<()>;
     /// The size of the file at `path`, `None` when nothing is there.
     fn size(&self, path: &str) -> io::Result<Option<u64>>;
     fn remove(&self, path: &str) -> io::Result<()>;
+    /// The folder's entries; one that is a link says what it leads to.
+    fn list(&self, dir: &str) -> io::Result<Vec<Entry>>;
+    /// `path` with its links resolved, in `/` form.
+    fn realpath(&self, path: &str) -> io::Result<String>;
+    /// The first file under `roots` whose name matches the glob `name`, following links; its path starts with its
+    /// root as given. A root that isn't there is skipped.
+    fn find(&self, roots: &[String], name: &str) -> io::Result<Option<String>>;
+    /// Variable `name` as the machine's commands see it.
+    fn env(&self, name: &str) -> io::Result<Option<String>>;
     fn home(&self) -> io::Result<String>;
     /// The home every channel on the host shares, which holds its worktrees.
     fn shared(&self) -> io::Result<String>;
 }
 
-impl Host for hosts::remote::Client {
-    fn exec(&self, cwd: &str, argv: &[&str], timeout: Duration) -> io::Result<Output> {
-        git::Exec::exec(self, cwd, argv, None, timeout)
+/// The host's pocketd sets `env` and reads at an offset only with `PORTABLE`; an older one ignores both, which would run
+/// git on the worktree's own index and repeat a file's start.
+fn portable(c: &Client) -> io::Result<()> {
+    if c.caps()?.iter().any(|cap| cap == PORTABLE) { Ok(()) } else { Err(io::Error::other(format!("Anywhere on {} needs an update", c.id()))) }
+}
+
+impl Host for Client {
+    fn exec(&self, cwd: &str, argv: &[&str], env: &[(&str, &str)], timeout: Duration) -> io::Result<Output> {
+        if !env.is_empty() {
+            portable(self)?;
+        }
+        self.exec_env(cwd, argv, env, None, timeout)
     }
 
-    // fs.read answers with at most `MAX_READ` bytes, so a bigger file comes over in parts through `dd`.
+    // fs.read answers with at most `MAX_READ` bytes, so a bigger file comes over in parts.
     fn read(&self, path: &str) -> io::Result<Vec<u8>> {
-        match git::Exec::read(self, path, git::MAX_READ) {
-            Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {}
-            read => return read,
-        }
-        let size = git::Exec::stat(self, path)?.ok_or(io::ErrorKind::NotFound)?.size as usize;
-        read_in_parts(&|argv| git::Exec::exec(self, "", argv, None, TIMEOUT), path, size, git::MAX_READ / BLOCK)
+        read_in_parts(
+            &|offset| {
+                if offset > 0 {
+                    portable(self)?;
+                }
+                self.read_at(path, offset, git::MAX_READ)
+            },
+            path,
+        )
     }
 
     fn write(&self, path: &str, data: &[u8]) -> io::Result<()> {
-        hosts::remote::Client::write(self, path, data, false)
-    }
-
-    // A pocketd without fs.append only replaces a file with fs.write, so the bytes go through a shell's stdin.
-    fn append(&self, path: &str, data: &[u8]) -> io::Result<()> {
-        let out = git::Exec::exec(self, "", &["sh", "-c", r#"cat >> "$1""#, "sh", path], Some(data), TIMEOUT)?;
-        if out.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) }
+        Client::write(self, path, data, false)
     }
 
     fn append_frame(&self, path: &str, frame: &[u8]) -> io::Result<()> {
@@ -76,6 +91,22 @@ impl Host for hosts::remote::Client {
         hosts::remote::Client::remove(self, path, false)
     }
 
+    fn list(&self, dir: &str) -> io::Result<Vec<Entry>> {
+        Client::list(self, dir)
+    }
+
+    fn realpath(&self, path: &str) -> io::Result<String> {
+        Client::realpath(self, path)
+    }
+
+    fn find(&self, roots: &[String], name: &str) -> io::Result<Option<String>> {
+        Client::find(self, &roots.iter().map(String::as_str).collect::<Vec<_>>(), name)
+    }
+
+    fn env(&self, name: &str) -> io::Result<Option<String>> {
+        Ok(Client::env(self, &[name])?.remove(name))
+    }
+
     fn home(&self) -> io::Result<String> {
         hosts::remote::Client::home(self)
     }
@@ -85,23 +116,16 @@ impl Host for hosts::remote::Client {
     }
 }
 
-const BLOCK: usize = 1 << 20;
-
-/// The `size` bytes of the file at `path`, read `blocks` blocks at a time with `dd` run through `exec`.
-fn read_in_parts(exec: &dyn Fn(&[&str]) -> io::Result<Output>, path: &str, size: usize, blocks: usize) -> io::Result<Vec<u8>> {
-    let (input, bs, count) = (format!("if={path}"), format!("bs={BLOCK}"), format!("count={blocks}"));
-    let mut data = Vec::with_capacity(size);
-    while data.len() < size {
-        let skip = format!("skip={}", data.len() / BLOCK);
-        let out = exec(&["dd", &input, &bs, &skip, &count])?;
-        if !out.success() {
-            return Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string()));
-        }
-        data.extend_from_slice(&out.stdout);
-        // Only the file's end comes back short; a part that does so before `size` met a file that shrank.
-        if out.stdout.len() < blocks * BLOCK && data.len() < size {
+/// The file at `path`, read in parts by `read_at`, which gives what follows an offset and the file's whole size.
+fn read_in_parts(read_at: &dyn Fn(u64) -> io::Result<(Vec<u8>, u64)>, path: &str) -> io::Result<Vec<u8>> {
+    let (mut data, size) = read_at(0)?;
+    while (data.len() as u64) < size {
+        let (part, _) = read_at(data.len() as u64)?;
+        // Nothing more before `size` is a file that shrank.
+        if part.is_empty() {
             return Err(io::Error::other(format!("{path} stopped at {} of {size} bytes", data.len())));
         }
+        data.extend_from_slice(&part);
     }
     Ok(data)
 }
@@ -115,31 +139,35 @@ fn login_path() -> Option<&'static str> {
     PATH.get_or_init(|| printed().ok().and_then(|out| out.lines().map(str::trim).rfind(|l| !l.is_empty()).map(String::from))).as_deref()
 }
 
-/// This Mac as a `Host`, with `home` as `HOME` for what it runs.
+/// This machine as a `Host`, with `home` as `HOME` for what it runs.
 pub struct Local {
     pub home: String,
     /// Anywhere's shared home here, which holds its worktrees and accounts.
     pub shared: String,
+    /// An environment variable's value here; a test gives its own.
+    pub var: fn(&str) -> Option<String>,
 }
 
 impl Host for Local {
-    fn exec(&self, cwd: &str, argv: &[&str], _: Duration) -> io::Result<Output> {
+    fn exec(&self, cwd: &str, argv: &[&str], env: &[(&str, &str)], _: Duration) -> io::Result<Output> {
         // As pocketd's exec does.
         if !Path::new(cwd).is_absolute() {
             return Err(io::Error::other("paths must be absolute"));
         }
-        // git behind `env` still keeps the repo's config from running anything, as every local git does.
-        let at = argv.iter().position(|a| !(a.contains('=') || *a == "env")).unwrap_or(argv.len());
-        let argv: Vec<String> = match git::guarded(cwd, &argv[at..]) {
-            Ok(guarded) => argv[..at].iter().map(|a| (*a).to_string()).chain(guarded).collect(),
+        let argv = match git::guarded(cwd, argv) {
+            Ok(guarded) => guarded,
             Err(refused) => return Ok(refused),
         };
         let (program, args) = argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no command"))?;
-        let mut cmd = Command::new(program);
-        if let Some(path) = login_path() {
+        #[cfg(windows)]
+        let program = &daemon::found(program, std::env::var("PATH").ok().as_deref());
+        let mut cmd = daemon::command(program);
+        if cfg!(target_os = "macos")
+            && let Some(path) = login_path()
+        {
             cmd.env("PATH", path);
         }
-        let out = cmd.args(args).env("HOME", &self.home).current_dir(cwd).output()?;
+        let out = cmd.args(args).env("HOME", &self.home).envs(env.iter().copied()).current_dir(cwd).output()?;
         Ok(Output { code: out.status.code().unwrap_or(-1), stdout: out.stdout, stderr: out.stderr })
     }
 
@@ -151,13 +179,9 @@ impl Host for Local {
         std::fs::write(path, data)
     }
 
-    fn append(&self, path: &str, data: &[u8]) -> io::Result<()> {
-        use std::io::Write;
-        std::fs::OpenOptions::new().append(true).open(path)?.write_all(data)
-    }
-
     fn append_frame(&self, path: &str, frame: &[u8]) -> io::Result<()> {
-        self.append(path, &zstd::decode_all(frame)?)
+        use std::io::Write;
+        std::fs::OpenOptions::new().append(true).open(path)?.write_all(&zstd::decode_all(frame)?)
     }
 
     fn mkdir(&self, path: &str) -> io::Result<()> {
@@ -172,12 +196,73 @@ impl Host for Local {
         std::fs::remove_file(path)
     }
 
+    fn list(&self, dir: &str) -> io::Result<Vec<Entry>> {
+        let mut entries = Vec::new();
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            let link = e.file_type()?.is_symlink();
+            let Ok(meta) = std::fs::metadata(e.path()) else { continue };
+            let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
+            entries.push(Entry { name: e.file_name().to_string_lossy().into(), dir: meta.is_dir(), link, size: meta.len(), mtime, ignored: false });
+        }
+        Ok(entries)
+    }
+
+    fn realpath(&self, path: &str) -> io::Result<String> {
+        let real = std::fs::canonicalize(path)?.to_string_lossy().into_owned();
+        if !cfg!(windows) {
+            return Ok(real);
+        }
+        // Windows gives the verbatim `\\?\C:\…`, which git reads as a host name.
+        Ok(real.strip_prefix(r"\\?\").unwrap_or(&real).replace('\\', "/"))
+    }
+
+    fn find(&self, roots: &[String], name: &str) -> io::Result<Option<String>> {
+        let mut seen = Vec::new();
+        Ok(roots.iter().find_map(|root| found_under(root, name, &mut seen)))
+    }
+
+    fn env(&self, name: &str) -> io::Result<Option<String>> {
+        Ok((self.var)(name))
+    }
+
     fn home(&self) -> io::Result<String> {
         Ok(self.home.clone())
     }
 
     fn shared(&self) -> io::Result<String> {
         Ok(self.shared.clone())
+    }
+}
+
+/// The first file under `dir` whose name matches `glob`, following links but never into a folder in `seen`, which
+/// holds the real paths already searched.
+fn found_under(dir: &str, glob: &str, seen: &mut Vec<std::path::PathBuf>) -> Option<String> {
+    let real = std::fs::canonicalize(dir).ok()?;
+    if seen.contains(&real) {
+        return None;
+    }
+    seen.push(real);
+    let mut dirs = Vec::new();
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let (name, path) = (e.file_name().to_string_lossy().into_owned(), format!("{dir}/{}", e.file_name().to_string_lossy()));
+        match std::fs::metadata(&path) {
+            Ok(m) if m.is_dir() => dirs.push(path),
+            Ok(m) if m.is_file() && matches_glob(glob, &name) => return Some(path),
+            _ => {}
+        }
+    }
+    dirs.iter().find_map(|d| found_under(d, glob, seen))
+}
+
+/// Whether `name` matches `glob`, in which `*` stands for any run of characters. A transcript's glob has no other
+/// wildcard: `transcript::find` lets no `?` or `[` into the id.
+fn matches_glob(glob: &str, name: &str) -> bool {
+    match glob.split_once('*') {
+        None => glob == name,
+        Some((head, rest)) => {
+            name.strip_prefix(head).is_some_and(|tail| (0..=tail.len()).filter(|&i| tail.is_char_boundary(i)).any(|i| matches_glob(rest, &tail[i..])))
+        }
     }
 }
 
@@ -249,6 +334,11 @@ pub fn quoted(s: &str) -> String {
 
 /// Runs `argv` on `host` in `cwd`, or its home when `cwd` is empty; its stdout, trimmed, or what it printed on failure.
 pub(crate) fn run(host: &dyn Host, cwd: &str, argv: &[&str]) -> Result<String, String> {
+    run_with(host, cwd, &[], argv)
+}
+
+/// `run` with `env` set for the command.
+pub(crate) fn run_with(host: &dyn Host, cwd: &str, env: &[(&str, &str)], argv: &[&str]) -> Result<String, String> {
     let home;
     let cwd = if cwd.is_empty() {
         home = host.home().map_err(|e| e.to_string())?;
@@ -256,7 +346,7 @@ pub(crate) fn run(host: &dyn Host, cwd: &str, argv: &[&str]) -> Result<String, S
     } else {
         cwd
     };
-    let out = host.exec(cwd, argv, TIMEOUT).map_err(|e| e.to_string())?;
+    let out = host.exec(cwd, argv, env, TIMEOUT).map_err(|e| e.to_string())?;
     if out.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
@@ -273,7 +363,7 @@ pub(crate) mod testing {
 
     /// A machine that is a folder on this Mac: commands run here, with `home` as their home.
     pub fn folder(home: &str) -> Local {
-        Local { home: home.into(), shared: format!("{home}/.zoes") }
+        Local { home: home.into(), shared: format!("{home}/.zoes"), var: |_| None }
     }
 
     /// The Mac that `repos` made the clone `mac` on, as a machine.
@@ -285,8 +375,8 @@ pub(crate) mod testing {
         let dir = std::env::temp_dir().join(format!("handoff-{name}-{}", std::process::id()));
         _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // On Windows it would come back as `\\?\C:\…`, which git reads as a host name.
-        if cfg!(windows) { dir } else { dir.canonicalize().unwrap() }
+        // As `realpath` names it, so the paths a step gives back compare equal.
+        super::Host::realpath(&folder(""), dir.to_str().unwrap()).unwrap().into()
     }
 
     pub fn git(dir: &Path, args: &[&str]) -> String {
@@ -326,24 +416,46 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::{BLOCK, Host, Step, read_in_parts, steps, why_not};
+    use super::{Host, Step, matches_glob, read_in_parts, steps, why_not};
     use crate::testing::{folder, scratch};
     use std::time::Duration;
 
     #[test]
-    #[cfg_attr(windows, ignore = "dd is a unix host's")]
     fn a_file_read_in_parts_comes_back_whole_and_one_that_shrinks_says_how_far_it_got() {
-        let dir = scratch("parts");
+        let body: Vec<u8> = (0..5 * 7 + 3).map(|i| i as u8).collect();
+        let part = |file: &[u8], said: usize, offset: u64| Ok((file.iter().skip(offset as usize).take(7).copied().collect(), said as u64));
+        assert_eq!(read_in_parts(&|o| part(&body, body.len(), o), "big").unwrap(), body);
+        let err = read_in_parts(&|o| part(&body, body.len() + 10, o), "big").unwrap_err();
+        assert!(err.to_string().contains(&format!("big stopped at {} of {}", body.len(), body.len() + 10)), "{err}");
+    }
+
+    #[test]
+    fn a_glob_star_stands_for_any_run_but_the_rest_must_match() {
+        assert!(matches_glob("rollout-*-th1.jsonl", "rollout-2026-11-21T10-00-00-th1.jsonl"));
+        assert!(matches_glob("abc.jsonl", "abc.jsonl"));
+        assert!(!matches_glob("rollout-*-th1.jsonl", "rollout-x-th12.jsonl"));
+        assert!(!matches_glob("abc.jsonl", "xabc.jsonl"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_search_here_skips_what_is_not_a_regular_file() {
+        let dir = scratch("find-fifo");
+        let root = dir.to_str().unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(dir.join("t.jsonl")).status().unwrap().success());
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        std::fs::write(dir.join("b/t.jsonl"), "{}").unwrap();
+        assert_eq!(folder(root).find(&[root.to_string()], "t.jsonl").unwrap(), Some(format!("{root}/b/t.jsonl")));
+    }
+
+    #[test]
+    fn a_command_here_gets_the_env_it_is_given() {
+        let dir = scratch("env");
         let home = dir.to_str().unwrap();
-        let file = dir.join("big");
-        let body: Vec<u8> = (0..BLOCK * 5 + 123).map(|i| (i % 251) as u8).collect();
-        std::fs::write(&file, &body).unwrap();
-        let host = folder(home);
-        let exec = |argv: &[&str]| host.exec(home, argv, Duration::from_secs(10));
-        let path = file.to_str().unwrap();
-        assert!(read_in_parts(&exec, path, body.len(), 2).unwrap() == body);
-        let err = read_in_parts(&exec, path, body.len() + BLOCK * 2, 2).unwrap_err();
-        assert!(err.to_string().contains(&format!("stopped at {}", body.len())), "{err}");
+        let (program, script) = if cfg!(windows) { ("cmd", vec!["/C", "echo %PICK%"]) } else { ("sh", vec!["-c", "printf \"$PICK\""]) };
+        let argv: Vec<&str> = std::iter::once(program).chain(script).collect();
+        let out = folder(home).exec(home, &argv, &[("PICK", "given")], Duration::from_secs(10)).unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "given");
     }
 
     #[test]

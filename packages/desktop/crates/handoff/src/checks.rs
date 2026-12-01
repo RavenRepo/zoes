@@ -1,5 +1,6 @@
 //! What a host must already have before anything is sent to it. Anything missing is fixed by hand on the host.
 
+use crate::transcript::drive_path;
 use crate::{Host, quoted, run};
 
 /// What the handoff needs the host to have.
@@ -18,6 +19,8 @@ pub enum Problem {
     NoProject {
         repo: String,
         origin: Option<String>,
+        /// Where the fix clones it.
+        into: String,
     },
     NotSignedIn {
         provider: String,
@@ -28,8 +31,11 @@ pub enum Problem {
     },
     /// The host's pocketd didn't answer.
     Offline,
-    /// The host runs Windows, which a handoff doesn't reach yet.
-    Windows,
+    /// The pocketd on host `id`, named `name`, the source or the destination, lacks what a handoff runs on.
+    Outdated {
+        id: String,
+        name: String,
+    },
 }
 
 impl Problem {
@@ -40,14 +46,13 @@ impl Problem {
             Problem::NotSignedIn { .. } => format!("{agent} isn’t signed in on {host}"),
             Problem::BranchTaken { branch } => format!("{branch} is already on {host}"),
             Problem::Offline => format!("{host} isn’t answering"),
-            Problem::Windows => format!("Moving to {host} isn’t supported yet"),
+            Problem::Outdated { name, .. } => format!("Anywhere on {name} needs an update"),
         }
     }
 
     pub fn why(&self) -> Option<&'static str> {
         match self {
             Problem::BranchTaken { .. } => Some("It has commits the session’s branch doesn’t."),
-            Problem::Windows => Some("It runs Windows, and a session can’t move to or from Windows yet."),
             _ => None,
         }
     }
@@ -55,10 +60,14 @@ impl Problem {
     /// The command to run on the host; `None` when there's nothing to clone from.
     pub fn fix(&self) -> Option<String> {
         match self {
-            Problem::NoProject { repo, origin } => origin.as_ref().map(|o| format!("git clone {} ~/code/{repo}", quoted(o))),
+            Problem::NoProject { origin, into, .. } => {
+                // A Windows host's shell is PowerShell, which takes a quote inside quotes doubled.
+                let quote = |s: &str| if drive_path(into) { format!("'{}'", s.replace('\'', "''")) } else { quoted(s) };
+                origin.as_ref().map(|o| format!("git clone {} {}", quote(o), quote(into)))
+            }
             Problem::NotSignedIn { provider } => Some(sign_in(provider).into()),
             Problem::BranchTaken { branch } => Some(format!("git branch -m {branch} {branch}-old")),
-            Problem::Offline | Problem::Windows => None,
+            Problem::Offline | Problem::Outdated { .. } => None,
         }
     }
 }
@@ -94,15 +103,18 @@ pub(crate) fn basename(path: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
 }
 
+/// Where `Problem::fix` clones the project on the host.
+fn clone_dir(host: &dyn Host, repo: &str) -> String {
+    format!("{}/code/{repo}", host.home().unwrap_or_else(|_| "~".into()))
+}
+
 /// Finds the host's checkout among `projects` (paths on the host), then where `Problem::fix` clones it: the one with the
 /// same origin, else the same folder name.
 fn find_project(host: &dyn Host, projects: &[String], w: &Wanted) -> Option<String> {
     let mut candidates = projects.to_vec();
-    if let Ok(home) = host.home() {
-        let cloned = format!("{home}/code/{}", w.repo);
-        if !candidates.contains(&cloned) && host.size(&cloned).ok().flatten().is_some() {
-            candidates.push(cloned);
-        }
+    let cloned = clone_dir(host, w.repo);
+    if !candidates.contains(&cloned) && host.size(&cloned).ok().flatten().is_some() {
+        candidates.push(cloned);
     }
     match w.origin {
         Some(origin) => candidates.into_iter().find(|p| run(host, p, &["git", "remote", "get-url", "origin"]).is_ok_and(|u| same_origin(&u, origin))),
@@ -133,7 +145,7 @@ pub fn probe(host: &dyn Host, projects: &[String], w: &Wanted, holds: &dyn Fn(&s
     let mut problems = Vec::new();
     let project = find_project(host, projects, w);
     match &project {
-        None => problems.push(Problem::NoProject { repo: w.repo.into(), origin: w.origin.map(Into::into) }),
+        None => problems.push(Problem::NoProject { repo: w.repo.into(), origin: w.origin.map(Into::into), into: clone_dir(host, w.repo) }),
         Some(p) => {
             if let Some((oid, out)) = branch_on(host, p, w.branch)
                 && (out || !holds(&oid))
@@ -185,12 +197,19 @@ mod tests {
     }
 
     #[test]
+    fn a_clone_onto_windows_is_quoted_for_powershell() {
+        let p = Problem::NoProject { repo: "app".into(), origin: Some("git@x:o'neil/app.git".into()), into: "C:/Users/o'neil/code/app".into() };
+        assert_eq!(p.fix().unwrap(), "git clone 'git@x:o''neil/app.git' 'C:/Users/o''neil/code/app'");
+    }
+
+    #[test]
     fn a_host_without_the_project_says_how_to_clone_it() {
         let (_root, mac, home) = repos("noproject", "feat");
         let host = folder(&home);
         let p = probe(&host, &[format!("{home}/code/app")], &wanted("git@github.com:me/other.git"), &|o| holds(&mac_of(&mac), &mac, o));
-        assert_eq!(p.problems, vec![Problem::NoProject { repo: "app".into(), origin: Some("git@github.com:me/other.git".into()) }]);
-        assert_eq!(p.problems[0].fix().unwrap(), "git clone 'git@github.com:me/other.git' ~/code/app");
+        let into = format!("{home}/code/app");
+        assert_eq!(p.problems, vec![Problem::NoProject { repo: "app".into(), origin: Some("git@github.com:me/other.git".into()), into: into.clone() }]);
+        assert_eq!(p.problems[0].fix().unwrap(), format!("git clone 'git@github.com:me/other.git' '{into}'"));
     }
 
     #[test]

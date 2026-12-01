@@ -39,7 +39,7 @@ fn mode(tree: Option<&git::Worktree>) -> &'static str {
 
 impl Desktop {
     pub(super) fn chat_host_chip(&self, agent: &Summary, cx: &App) -> Option<HostChip> {
-        if !self.can_hand_off(agent) {
+        if !self.can_hand_off() {
             return None;
         }
         let order = self.space_order();

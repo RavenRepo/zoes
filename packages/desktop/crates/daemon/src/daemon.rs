@@ -387,15 +387,19 @@ fn login_command(shell: &str, argv: &[&str], _env: &[(String, String)]) -> Comma
     cmd
 }
 
-/// `argv` itself: on Windows the app's own PATH is the user's. The program is looked up on `env`'s PATH by PATHEXT
-/// first, as `Command` alone only tries `.exe` and npm installs a CLI as a `.cmd`.
+/// `argv` itself: on Windows the app's own PATH is the user's.
 #[cfg(windows)]
 fn login_command(_shell: &str, argv: &[&str], env: &[(String, String)]) -> Command {
     let path = env.iter().rfind(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.as_str());
-    let program = which::which_in(argv[0], path, ".").map_or_else(|_| argv[0].into(), |p| p.into_os_string());
-    let mut cmd = command(program);
+    let mut cmd = command(found(argv[0], path));
     cmd.args(&argv[1..]);
     cmd
+}
+
+/// `program` looked up on `path` by PATHEXT, as `Command` alone only tries `.exe` and npm installs a CLI as a `.cmd`.
+#[cfg(windows)]
+pub fn found(program: &str, path: Option<&str>) -> std::ffi::OsString {
+    which::which_in(program, path, ".").map_or_else(|_| program.into(), |p| p.into_os_string())
 }
 
 #[cfg(not(windows))]

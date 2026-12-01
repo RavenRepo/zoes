@@ -1,6 +1,6 @@
 //! Packing a worktree on the source machine into one git bundle: its branch, plus a commit of everything not committed.
 
-use crate::{Host, run};
+use crate::{Host, run_with};
 
 /// A worktree packed to move.
 #[derive(Clone, Debug)]
@@ -22,16 +22,10 @@ pub fn carry_ref(id: &str) -> String {
 
 /// Runs git with `args` in `cwd` on `host`, on the index at `index` when one is given.
 fn git(host: &dyn Host, cwd: &str, index: Option<&str>, args: &[&str]) -> Result<String, String> {
-    let env = index.map(|i| format!("GIT_INDEX_FILE={i}"));
-    let mut argv = env.as_deref().map_or(vec![], |e| vec!["env", e]);
-    argv.extend(["git", "-c", "user.name=Anywhere", "-c", "user.email=handoff@anywhere.local"]);
-    // A host's pocketd guards only a command that starts with git, so behind `env` the repo's fsmonitor would run.
-    // `add` runs the repo's filters by design, as it does under the guard.
-    if index.is_some() {
-        argv.extend(["-c", "core.fsmonitor=false"]);
-    }
+    let env: Vec<(&str, &str)> = index.map(|i| ("GIT_INDEX_FILE", i)).into_iter().collect();
+    let mut argv = vec!["git", "-c", "user.name=Anywhere", "-c", "user.email=handoff@anywhere.local"];
     argv.extend_from_slice(args);
-    run(host, cwd, &argv)
+    run_with(host, cwd, &env, &argv)
 }
 
 /// The branch `cwd` is on, its commit, and the commit of its uncommitted changes, made through the scratch index at
@@ -56,14 +50,29 @@ fn snapshot(host: &dyn Host, cwd: &str, index: &str) -> Result<(String, String, 
 pub fn pack(host: &dyn Host, cwd: &str, id: &str) -> Result<Pack, String> {
     let dir = format!("{}/handoff", host.shared().map_err(|e| e.to_string())?);
     host.mkdir(&dir).map_err(|e| e.to_string())?;
-    // A pack the app was quit in the middle of left its scratch here; one under way in another channel is younger.
-    _ = run(host, &dir, &["find", ".", "-maxdepth", "1", "-mmin", "+60", "(", "-name", "*.index", "-o", "-name", "*.pack", ")", "-delete"]);
     let (index, file) = (format!("{dir}/{id}.index"), format!("{dir}/{id}.pack"));
+    clear_quit(host, &dir, &format!("{id}.pack"));
     let packed = bundle(host, cwd, id, &index, &file);
     for scratch in [&index, &file] {
         _ = host.remove(scratch);
     }
     packed
+}
+
+/// How old the scratch of a pack must be before another pack clears it.
+const QUIT_MS: i64 = 60 * 60 * 1000;
+
+/// Removes the scratch in `dir` that a pack the app was quit in the middle of left; one under way in another channel is
+/// younger. Age is by the host's clock: `mine`, this pack's own file, is written first and gives the time there.
+fn clear_quit(host: &dyn Host, dir: &str, mine: &str) {
+    if host.write(&format!("{dir}/{mine}"), b"").is_err() {
+        return;
+    }
+    let Ok(entries) = host.list(dir) else { return };
+    let Some(now) = entries.iter().find(|e| e.name == mine).map(|e| e.mtime) else { return };
+    for e in entries.iter().filter(|e| (e.name.ends_with(".index") || e.name.ends_with(".pack")) && e.mtime < now - QUIT_MS) {
+        _ = host.remove(&format!("{dir}/{}", e.name));
+    }
 }
 
 fn bundle(host: &dyn Host, cwd: &str, id: &str, index: &str, file: &str) -> Result<Pack, String> {
@@ -121,7 +130,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "find and touch are a unix host's")]
     fn packing_leaves_nothing_behind_and_clears_an_old_quit_pack_but_not_one_under_way() {
         let (_root, mac, _) = repos("tidy", "feat");
         let host = mac_of(&mac);
@@ -129,7 +137,8 @@ mod tests {
         let dir = format!("{}/handoff", host.shared);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(format!("{dir}/quit.pack"), "left by a pack the app was quit in").unwrap();
-        assert!(std::process::Command::new("touch").args(["-t", "200001010000", &format!("{dir}/quit.pack")]).status().unwrap().success());
+        let quit = std::fs::File::options().write(true).open(format!("{dir}/quit.pack")).unwrap();
+        quit.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60)).unwrap();
         std::fs::write(format!("{dir}/other-channel.pack"), "a pack under way in another channel").unwrap();
         pack(&host, &mac, "t1").unwrap();
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();

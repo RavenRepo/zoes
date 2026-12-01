@@ -39,7 +39,7 @@ impl Desktop {
             Tab::Term(id) => self.summary(id),
             _ => None,
         });
-        let menu = agent.filter(|a| (self.chat_shown(&a.terminal_id) && self.can_fork(a)) || self.can_hand_off(a)).map(|a| a.id.clone());
+        let menu = agent.filter(|a| (self.chat_shown(&a.terminal_id) && self.can_fork(a)) || self.can_hand_off()).map(|a| a.id.clone());
         let lead = match (agent, head) {
             (Some(a), _) => provider_icon(&a.provider, 14., ink).into_any_element(),
             (None, Some(Tab::Doc(Doc::Commit(_)))) => icon("diff-multiple", 14., ink).into_any_element(),

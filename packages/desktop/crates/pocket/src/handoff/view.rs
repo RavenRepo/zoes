@@ -83,7 +83,6 @@ fn tag_view(t: Tag) -> AnyElement {
         Tag::Ready => row.text_color(SUCCESS_TEXT).child(ui::seal(13.)).child("Ready"),
         Tag::NotReady => row.text_color(WAITING_TEXT).child("Not ready"),
         Tag::SummaryOnly => row.text_color(WAITING_TEXT).child("Summary only"),
-        Tag::Unsupported => row.text_color(TEXT_3).child("Not supported yet"),
     }
     .into_any_element()
 }
@@ -210,7 +209,7 @@ impl HandoffState {
         let t = tag(h.probe(), conversation);
         let mut body = vec![title, sub(format!("“{}” · {}", s.title, s.agent_name)), label("Host".into()), boxed(rows)];
         if let Some(p) = h.probe().filter(|p| !p.problems.is_empty()) {
-            body.push(label(if t == Tag::Unsupported { host_name.clone() } else { format!("Fix on {host_name}, then check again") }));
+            body.push(label(format!("Fix on {host_name}, then check again")));
             body.push(boxed(p.problems.iter().enumerate().map(|(i, problem)| self.fix_row(i, problem, &picked, &host_name, &s.agent_name, cx)).collect()));
         } else if let Some(why) = &s.why_not {
             body.push(
@@ -279,9 +278,7 @@ impl HandoffState {
                     cx.notify();
                 }))
             }
-            Primary::Waiting | Primary::Unsupported => {
-                button("handoff-go", Variant::Primary, if conversation { "Move" } else { "Review summary…" }).opacity(0.4).cursor_default()
-            }
+            Primary::Waiting => button("handoff-go", Variant::Primary, if conversation { "Move" } else { "Review summary…" }).opacity(0.4).cursor_default(),
         };
         body.push(foot(vec![cancel, go]));
         sheet(body)
@@ -320,11 +317,23 @@ impl HandoffState {
                         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
                 )
         });
-        let host = host.to_string();
-        let terminal = ui::button(SharedString::from(format!("handoff-terminal-{i}")), Variant::Secondary, Some("terminal"), "Open terminal")
-            .h(px(26.))
-            .text_size(px(12.))
-            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(HandoffEvent::OpenShell(host.clone()))));
+        let action = match problem {
+            Problem::Offline => None,
+            Problem::Outdated { id, .. } => {
+                let id = id.clone();
+                Some(
+                    ui::button(SharedString::from(format!("handoff-update-{i}")), Variant::Secondary, None, "Update")
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(HandoffEvent::UpdateHost(id.clone())))),
+                )
+            }
+            _ => {
+                let host = host.to_string();
+                Some(
+                    ui::button(SharedString::from(format!("handoff-terminal-{i}")), Variant::Secondary, Some("terminal"), "Open terminal")
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(HandoffEvent::OpenShell(host.clone())))),
+                )
+            }
+        };
         div()
             .flex()
             .gap(px(10.))
@@ -340,7 +349,7 @@ impl HandoffState {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(problem.title(host_name, agent)))
                     .children(problem.why().map(|w| div().mt(px(1.)).text_size(px(12.5)).text_color(TEXT_3).child(w)))
                     .children(command)
-                    .when(!matches!(problem, Problem::Offline | Problem::Windows), |d| d.child(div().mt(px(8.)).flex().child(terminal))),
+                    .children(action.map(|a| div().mt(px(8.)).flex().child(a.h(px(26.)).text_size(px(12.))))),
             )
             .into_any_element()
     }

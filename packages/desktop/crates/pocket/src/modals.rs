@@ -38,13 +38,17 @@ impl Desktop {
     }
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.overlay.take() {
+        let closed = self.overlay.take();
+        match closed {
             Some(Overlay::Handoff) => self.handoff_closed(cx),
             Some(Overlay::Confirm) => _ = self.confirm.update(cx, |c, _| c.clear()),
             _ => {}
         }
         self.host_finder.update(cx, |f, _| f.drop_finder());
         self.refocus(window, cx);
+        if closed == Some(Overlay::Confirm) {
+            self.reopen_handoff(window, cx);
+        }
     }
 
     pub(crate) fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {

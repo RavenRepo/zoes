@@ -96,9 +96,9 @@ func Stat(path string) (Info, error) {
 	return Info{Exists: true, Dir: info.IsDir(), Size: info.Size(), Mtime: info.ModTime().UnixMilli()}, nil
 }
 
-// Read is up to max bytes of path (ReadMax when max is 0), its full size, and
-// whether that was more.
-func Read(path string, max int64) (data []byte, size int64, truncated bool, err error) {
+// Read is up to max bytes of path from offset (ReadMax when max is 0), its full
+// size, and whether more follows.
+func Read(path string, offset, max int64) (data []byte, size int64, truncated bool, err error) {
 	if max <= 0 {
 		max = ReadMax
 	}
@@ -111,11 +111,16 @@ func Read(path string, max int64) (data []byte, size int64, truncated bool, err 
 	if err != nil {
 		return nil, 0, false, err
 	}
+	if offset > 0 {
+		if _, err = f.Seek(offset, io.SeekStart); err != nil {
+			return nil, 0, false, err
+		}
+	}
 	data, err = io.ReadAll(io.LimitReader(f, max))
 	if err != nil {
 		return nil, 0, false, err
 	}
-	return data, info.Size(), info.Size() > int64(len(data)), nil
+	return data, info.Size(), info.Size() > offset+int64(len(data)), nil
 }
 
 // Write replaces path's content, or with create makes it and fails if it exists.

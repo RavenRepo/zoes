@@ -47,7 +47,7 @@ func Read(full, rel string, max int) proto.FsRead {
 	if image {
 		max = ImageMax
 	}
-	data, _, truncated, err := hostop.Read(full, int64(max))
+	data, _, truncated, err := hostop.Read(full, 0, int64(max))
 	if err != nil {
 		r.Kind = "unreadable"
 		return r

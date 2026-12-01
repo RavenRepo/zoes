@@ -1,5 +1,7 @@
 # Handoff between any two machines
 
+> Decisions 5, 10 and 13 are replaced by `2026-12-01-windows-handoff.md`, which brings Windows in.
+
 ## Why
 
 Handoff moves a session from this Mac to a connected host. It can't move one from a host to another host, or from a host back to this Mac. The source is always this Mac:

@@ -5,7 +5,7 @@ mod cheer;
 mod view;
 
 use crate::desktop::Desktop;
-use crate::desktop::chrome::Overlay;
+use crate::desktop::chrome::{Confirm, Overlay};
 use crate::spaces::Space;
 use crate::util::basename;
 use futures::StreamExt;
@@ -31,7 +31,8 @@ const POLL: Duration = Duration::from_millis(500);
 /// How many polls a connected host's pocketd gets to answer before it reads as not ready.
 const CONNECT_TRIES: usize = 20;
 const FORK_HISTORY_CAP: &str = "fork.history.v1";
-const APPEND_CAP: &str = "fs.append.v1";
+/// What a host's pocketd needs to take part in a handoff, from either end.
+const HANDOFF_NEEDS: [&str; 2] = [hosts::remote::PORTABLE, "fs.append.v1"];
 
 /// The session handed off, as it was when the sheet opened.
 #[derive(Clone, Debug, Default)]
@@ -81,14 +82,11 @@ pub(crate) enum Tag {
     Ready,
     NotReady,
     SummaryOnly,
-    /// It runs Windows: nothing to fix there, nothing to move to yet.
-    Unsupported,
 }
 
 pub(crate) fn tag(probe: Option<&Probe>, conversation: bool) -> Tag {
     match probe {
         None => Tag::Checking,
-        Some(p) if p.problems.contains(&Problem::Windows) => Tag::Unsupported,
         Some(p) if !p.ready() => Tag::NotReady,
         Some(_) if conversation => Tag::Ready,
         Some(_) => Tag::SummaryOnly,
@@ -129,7 +127,6 @@ pub(crate) enum Primary {
     WriteSummary,
     /// The host is still being checked.
     Waiting,
-    Unsupported,
 }
 
 /// `drafted`: the desktop had a conversation to draft the summary from.
@@ -140,7 +137,6 @@ pub(crate) fn primary(tag: Tag, drafted: bool) -> Primary {
         Tag::Ready => Primary::HandOff,
         Tag::SummaryOnly if drafted => Primary::ReviewSummary,
         Tag::SummaryOnly => Primary::WriteSummary,
-        Tag::Unsupported => Primary::Unsupported,
     }
 }
 
@@ -149,9 +145,9 @@ pub(crate) fn gone<'a>(destination: &'a str, source: Option<&'a str>, online: im
     std::iter::once(destination).chain(source).find(|m| !online(m))
 }
 
-/// Whether a machine whose pocketd reports `os` can take part in a handoff.
-fn takes_part(os: Option<&str>) -> bool {
-    os != Some("windows")
+/// Whether a host's pocketd with `caps` can take part in a handoff.
+fn up_to_date(caps: &[String]) -> bool {
+    HANDOFF_NEEDS.iter().all(|need| caps.iter().any(|c| c == need))
 }
 
 /// A step's result.
@@ -269,6 +265,11 @@ impl Handoff {
         self.host.as_deref() == Some(host) || (self.source.machine() == host && run.uses_source())
     }
 
+    /// Whether a check found `host` needs an update, so it is checked again once it is back.
+    pub fn awaits_update(&self, host: &str) -> bool {
+        self.stage == Stage::Pick && self.probes.values().any(|p| p.problems.iter().any(|q| matches!(q, Problem::Outdated { id, .. } if id == host)))
+    }
+
     /// Picks the first host in `online` unless the picked one still is.
     pub fn keep_host(&mut self, online: &[String]) {
         if !self.host.as_ref().is_some_and(|h| online.contains(h)) {
@@ -338,6 +339,7 @@ pub(crate) enum HandoffEvent {
     Check,
     Start,
     OpenShell(String),
+    UpdateHost(String),
     Cancel,
     Retry,
     OpenHandedOff,
@@ -434,19 +436,18 @@ pub(crate) fn host_of(id: &str) -> Option<&str> {
 /// `None` while a host isn't connected.
 fn machine(id: &str) -> Option<Arc<dyn handoff::Host>> {
     if id == THIS_MAC {
-        return Some(Arc::new(handoff::Local { home: crate::modals::form::home(), shared: crate::modals::form::shared() }));
+        return Some(Arc::new(handoff::Local {
+            home: crate::modals::form::home(),
+            shared: crate::modals::form::shared(),
+            var: |name| std::env::var(name).ok(),
+        }));
     }
     hosts::remote::connected(id).map(|c| c as Arc<dyn handoff::Host>)
 }
 
-/// This Mac first, unless it runs Windows, then the hosts in `online`; never `source`, the machine the session is on.
-fn destinations(source: &str, online: Vec<String>, here: bool) -> Vec<String> {
-    here.then(|| THIS_MAC.to_string()).into_iter().chain(online).filter(|id| id != source).collect()
-}
-
-/// Whether a session in the desktop's `cwd` can move: Windows machines, whose paths don't start at `/`, can't yet.
-fn movable(cwd: &str) -> bool {
-    hosts::split(cwd).1.starts_with('/')
+/// This machine first, then the hosts in `online`; never `source`, the machine the session is on.
+fn destinations(source: &str, online: Vec<String>) -> Vec<String> {
+    std::iter::once(THIS_MAC.to_string()).chain(online).filter(|id| id != source).collect()
 }
 
 /// Whether the host's session shows the conversation: open under its id, and holding its messages when they're awaited.
@@ -455,14 +456,14 @@ fn shows_conversation(opened: bool, awaits: bool, items: usize) -> bool {
 }
 
 impl Desktop {
-    /// Whether agent `s` can be handed off: a session not on Windows, on a desktop that may start sessions.
-    pub(crate) fn can_hand_off(&self, s: &agents::Summary) -> bool {
-        !self.agents.observe_only() && movable(&s.cwd)
+    /// Whether a session can be handed off: only from a desktop that may start sessions.
+    pub(crate) fn can_hand_off(&self) -> bool {
+        !self.agents.observe_only()
     }
 
     pub(crate) fn destinations(&self, source: &str) -> Vec<String> {
         let online = self.fleet.hosts.list.iter().filter(|h| self.fleet.hosts.links.online(&h.id)).map(|h| h.id.clone()).collect();
-        destinations(source, online, !cfg!(windows))
+        destinations(source, online)
     }
 
     pub(crate) fn machine_label(&self, id: &str) -> String {
@@ -482,7 +483,7 @@ impl Desktop {
                 online,
             }
         };
-        let mut hosts: Vec<HostRow> = (!cfg!(windows)).then(|| row(THIS_MAC, String::new(), true)).into_iter().collect();
+        let mut hosts = vec![row(THIS_MAC, String::new(), true)];
         hosts.extend(self.fleet.hosts.list.iter().map(|h| row(&h.id, h.address(), self.fleet.hosts.links.online(&h.id))));
         let (names, capturing) = (self.store.sidebar.space_names.clone(), self.capturing);
         self.handoff.update(cx, |h, _| h.show(hosts, names, capturing));
@@ -499,6 +500,7 @@ impl Desktop {
             HandoffEvent::Check => self.check_hosts(cx),
             HandoffEvent::Start => self.start_handoff(cx),
             HandoffEvent::OpenShell(id) => self.open_host_shell(id, window, cx),
+            HandoffEvent::UpdateHost(id) => self.update_from_handoff(id, cx),
             HandoffEvent::Cancel => self.cancel_handoff(window, cx),
             HandoffEvent::Retry => self.retry_handoff(cx),
             HandoffEvent::OpenHandedOff => self.open_handed_off(window, cx),
@@ -511,7 +513,7 @@ impl Desktop {
         if self.handoff.read(cx).open.as_ref().is_some_and(|h| h.run.is_some() && (h.source.agent == id || h.stage == Stage::Moving)) {
             return self.open(Overlay::Handoff, window, cx);
         }
-        if self.agents.get(id).is_none_or(|s| !self.can_hand_off(s)) {
+        if self.agents.get(id).is_none() || !self.can_hand_off() {
             return;
         }
         let loaded = self.agents.loaded.contains(id);
@@ -583,7 +585,10 @@ impl Desktop {
             Some(h.generation)
         });
         let Some(generation) = checking else { return };
+        let source_name = self.machine_label(source.machine());
         for id in online {
+            let name = self.machine_label(&id);
+            let source_name = source_name.clone();
             let on_machine: Vec<String> = projects.iter().map(|p| machine_of(p)).filter(|(m, _)| *m == id).map(|(_, p)| p.to_string()).collect();
             let s = source.clone();
             let host = id.clone();
@@ -602,12 +607,22 @@ impl Desktop {
                     client = hosts::remote::connected(&host);
                 }
                 let status = client.and_then(|c| c.status().ok());
-                if !takes_part(status.as_ref().map(|i| i.os.as_str())) {
-                    return (Probe { project: None, problems: vec![Problem::Windows] }, vec![]);
+                let (from, path) = machine_of(&s.cwd);
+                // This machine's steps run here, not through its pocketd. A host that didn't answer is found offline below.
+                let mut outdated = vec![];
+                if host != THIS_MAC && status.as_ref().is_some_and(|i| !up_to_date(&i.caps)) {
+                    outdated.push(Problem::Outdated { id: host.clone(), name });
+                }
+                if let Some(c) = host_of(from).and_then(hosts::remote::connected)
+                    && c.caps().is_ok_and(|caps| !up_to_date(&caps))
+                {
+                    outdated.push(Problem::Outdated { id: from.to_string(), name: source_name });
+                }
+                if !outdated.is_empty() {
+                    return (Probe { project: None, problems: outdated }, vec![]);
                 }
                 let caps = status.map(|i| i.caps).unwrap_or_default();
                 let Some(destination) = machine(&host) else { return (Probe { project: None, problems: vec![Problem::Offline] }, vec![]) };
-                let (from, path) = machine_of(&s.cwd);
                 let source = machine(from);
                 let origin = source.as_ref().and_then(|m| handoff::pack::origin(&**m, path));
                 let w = Wanted { origin: origin.as_deref(), repo: &s.repo, branch: &s.branch, agent: Some(&s.provider) };
@@ -743,7 +758,6 @@ impl Desktop {
             Step::Conversation => {
                 let (Some(placed), Some(session), Some(origin)) = (placed, source.session.clone(), origin) else { return };
                 let missing = format!("{} has no copy of the conversation", self.machine_label(from));
-                let framed = caps.iter().any(|c| c == APPEND_CAP);
                 let (tx, mut rx) = mpsc::unbounded();
                 cx.spawn(async move |this, cx| {
                     while let Some(sent) = rx.next().await {
@@ -760,7 +774,7 @@ impl Desktop {
                         let from = handoff::transcript::paths(&*origin, &path);
                         let from: Vec<&str> = from.iter().map(String::as_str).collect();
                         let mut sent = |done, of| _ = tx.unbounded_send((done, of));
-                        handoff::transcript::carry(&*origin, &*client, &t, &from, &placed.path, framed, &mut sent).map(|_| Landed::Carried)
+                        handoff::transcript::carry(&*origin, &*client, &t, &from, &placed.path, &mut sent).map(|_| Landed::Carried)
                     },
                     cx,
                 );
@@ -906,9 +920,28 @@ impl Desktop {
         }
     }
 
+    /// A Windows host's update closes its terminals, so it asks first, as Settings does. The ask covers the sheet
+    /// without closing it, and `reopen_handoff` brings the sheet back however the ask is closed.
+    fn update_from_handoff(&mut self, id: &str, cx: &mut Context<Self>) {
+        match self.fleet.hosts.list.iter().find(|h| h.id == id && h.windows) {
+            Some(_) => self.ask(Confirm::UpdateHost { id: id.into(), name: self.machine_label(id), windows: true }, cx),
+            None => self.install_host(id, true, cx),
+        }
+    }
+
+    /// Shows the sheet again after a confirm that covered it: a closed sheet keeps its handoff only while it moves.
+    pub(crate) fn reopen_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() && self.handoff.read(cx).open.as_ref().is_some_and(|h| h.stage != Stage::Moving) {
+            self.open(Overlay::Handoff, window, cx);
+        }
+    }
+
     pub(crate) fn handoff_host_back(&mut self, host: &str, cx: &mut Context<Self>) {
-        if self.handoff.read(cx).open.as_ref().is_some_and(|h| h.stopped_on(host)) {
+        let open = self.handoff.read(cx).open.as_ref();
+        if open.is_some_and(|h| h.stopped_on(host)) {
             self.retry_handoff(cx);
+        } else if open.is_some_and(|h| h.awaits_update(host)) {
+            self.check_hosts(cx);
         }
     }
 
@@ -997,7 +1030,7 @@ impl Desktop {
 mod tests {
     use super::{
         Awaiting, FORK_HISTORY_CAP, Handoff, Landed, Mark, Primary, Run, Source, Stage, THIS_MAC, Tag, destinations, free_to_close, gone, key_on, machine_of,
-        mark, movable, primary, shows_conversation, tag, takes_part,
+        mark, primary, shows_conversation, tag, up_to_date,
     };
     use handoff::Step;
     use handoff::checks::{Probe, Problem};
@@ -1051,7 +1084,7 @@ mod tests {
         assert_eq!(tag(None, true), Tag::Checking);
         assert_eq!(tag(Some(&ready()), true), Tag::Ready);
         assert_eq!(tag(Some(&ready()), false), Tag::SummaryOnly);
-        let missing = Probe { project: None, problems: vec![Problem::NoProject { repo: "app".into(), origin: None }] };
+        let missing = Probe { project: None, problems: vec![Problem::NoProject { repo: "app".into(), origin: None, into: "/home/dev/code/app".into() }] };
         assert_eq!(tag(Some(&missing), true), Tag::NotReady);
     }
 
@@ -1178,10 +1211,9 @@ mod tests {
     #[test]
     fn a_session_moves_to_this_mac_or_any_connected_host_but_never_to_its_own_machine() {
         let online = || vec!["devbox".to_string(), "mini".to_string()];
-        assert_eq!(destinations(THIS_MAC, online(), true), vec!["devbox", "mini"]);
-        assert_eq!(destinations("devbox", online(), true), vec![THIS_MAC, "mini"]);
-        assert_eq!(destinations("devbox", vec!["devbox".into()], true), vec![THIS_MAC]);
-        assert_eq!(destinations("devbox", online(), false), vec!["mini"], "a desktop on Windows can't take one");
+        assert_eq!(destinations(THIS_MAC, online()), vec!["devbox", "mini"]);
+        assert_eq!(destinations("devbox", online()), vec![THIS_MAC, "mini"]);
+        assert_eq!(destinations("devbox", vec!["devbox".into()]), vec![THIS_MAC]);
     }
 
     #[test]
@@ -1193,11 +1225,9 @@ mod tests {
     }
 
     #[test]
-    fn a_session_on_a_host_moves_but_one_on_windows_does_not() {
-        assert!(movable("/Users/me/app"));
-        assert!(movable("//devbox/home/dev/app"));
-        assert!(!movable("//winbox/C:/Users/me/app"));
-        assert!(!movable(r"C:\Users\me\app"));
+    fn a_session_on_windows_names_its_machine_like_any_other() {
+        assert_eq!(machine_of("//winbox/C:/Users/me/app"), ("winbox", "C:/Users/me/app"));
+        assert_eq!(machine_of(r"C:\Users\me\app"), (THIS_MAC, r"C:\Users\me\app"));
     }
 
     #[test]
@@ -1222,13 +1252,21 @@ mod tests {
     }
 
     #[test]
-    fn a_windows_machine_reads_not_supported_with_nothing_to_press_while_others_take_part() {
-        let windows = Probe { project: None, problems: vec![Problem::Windows] };
-        assert_eq!(tag(Some(&windows), true), Tag::Unsupported);
-        assert_eq!(primary(Tag::Unsupported, true), Primary::Unsupported);
-        assert!(!takes_part(Some("windows")));
-        assert!(takes_part(Some("darwin")) && takes_part(Some("linux")));
-        assert!(takes_part(None), "a pocketd that didn't answer is found offline by the probe instead");
+    fn a_host_without_the_portable_ops_or_append_reads_outdated_and_is_checked_again_once_back() {
+        let caps = |c: &[&str]| c.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(up_to_date(&caps(&["exec.v1", "fs.append.v1", "host.portable.v1"])));
+        assert!(!up_to_date(&caps(&["exec.v1", "fs.append.v1"])));
+        assert!(!up_to_date(&caps(&["host.portable.v1"])));
+        let outdated = Probe { project: None, problems: vec![Problem::Outdated { id: "winbox".into(), name: "PC".into() }] };
+        assert_eq!(tag(Some(&outdated), true), Tag::NotReady);
+        assert_eq!(primary(Tag::NotReady, true), Primary::CheckAgain);
+        assert_eq!(outdated.problems[0].title("mini", "Claude Code"), "Anywhere on PC needs an update");
+        let mut h = Handoff::new(Source::default(), Some("winbox".into()));
+        h.probes.insert("winbox".into(), outdated);
+        assert!(h.awaits_update("winbox"));
+        assert!(!h.awaits_update("devbox"));
+        h.stage = Stage::Moving;
+        assert!(!h.awaits_update("winbox"), "only the pick sheet checks again");
     }
 
     #[test]

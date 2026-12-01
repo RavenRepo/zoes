@@ -75,6 +75,15 @@ type Msg struct {
 	Mtime     int64          `json:"mtime,omitempty"`
 	Truncated bool           `json:"truncated,omitempty"`
 	Trashed   string         `json:"trashed,omitempty"`
+	// Offset is where fs.read starts.
+	Offset int64 `json:"offset,omitempty"`
+	// Names asks env.get for these variables, and Values answers with those set.
+	Names  []string          `json:"names,omitempty"`
+	Values map[string]string `json:"values,omitempty"`
+	// Roots, Name and MaxDepth ask fs.find; Path answers it.
+	Roots    []string `json:"roots,omitempty"`
+	Name     string   `json:"name,omitempty"`
+	MaxDepth int      `json:"maxDepth,omitempty"`
 	// Token is auth's owner token.
 	Token    string             `json:"token,omitempty"`
 	Accounts []accounts.Account `json:"accounts,omitempty"`
@@ -428,7 +437,7 @@ func (s *Server) handle(c *Conn, who peer.Principal) {
 				c.Send(Msg{Ev: "stats", ID: m.ID, Stats: &st})
 			}()
 			continue
-		case "exec", "fs.list", "fs.stat", "fs.read":
+		case "exec", "fs.list", "fs.stat", "fs.read", "env.get", "fs.realpath", "fs.find":
 			go func() { c.Reply(m, s.hostOp(ctx, m)) }()
 			continue
 		case "fs.write", "fs.append", "fs.mkdir", "fs.rename", "fs.remove", "fs.trash":

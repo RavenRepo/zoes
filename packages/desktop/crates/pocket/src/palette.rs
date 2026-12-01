@@ -552,7 +552,7 @@ impl Desktop {
     /// Hand off the session in the focused pane, when it can be.
     fn handoff_entry(&self, cx: &App) -> Option<Entry> {
         let Some(Tab::Term(terminal)) = self.pane_tab(self.focused_pane(cx), cx) else { return None };
-        let s = self.summary(&terminal).filter(|s| self.can_hand_off(s))?;
+        let s = self.summary(&terminal).filter(|_| self.can_hand_off())?;
         let title =
             if self.handoff.read(cx).moving(&s.id) { crate::handoff::menu_label(true).to_string() } else { format!("Move “{}” to a host…", s.title) };
         let projects = self.projects(cx);

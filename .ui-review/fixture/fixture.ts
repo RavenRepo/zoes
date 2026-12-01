@@ -36,6 +36,7 @@
 // FIXTURE_HANDOFF_WORKING=1 has the Codex session mid-turn; FIXTURE_HANDOFF_BRANCH_TAKEN=1 gives devbox's clone its own fix/restore-handoff;
 // FIXTURE_HANDOFF_NO_HISTORY=1 starts the agent there without a conversation; FIXTURE_HANDOFF_CHAT=1 opens the Codex session as a chat;
 // FIXTURE_HANDOFF_PROVIDER=<agent> runs it on that agent instead.
+// FIXTURE_HANDOFF_WINDOWS=1 has devbox report Windows; FIXTURE_HANDOFF_OUTDATED=1 leaves fs.append and the portable ops out of its caps.
 // FIXTURE_EXTRA_HOSTS=n adds n more hosts, box-1…box-n, all retrying.
 // FIXTURE_HOST_STATUS_FAILS=n refuses devbox's first n status asks, as a pocketd still starting does.
 // This Mac and devbox answer `stats` with readings a second apart however fast they're asked: devbox runs hot (CPU near 90%, memory
@@ -65,7 +66,7 @@
 // FIXTURE_REFUSE_QUEUE=1 refuses every queue edit, cancel, reorder and send-now as pocketd does once the entry went out.
 // FIXTURE_REFUSE_STOP=1 refuses every stop the same way; FIXTURE_STOP_MS delays a stop's interrupted result, as Claude's lags. FIXTURE_CHUNKS sets how many 30ms chunks a reply streams in (default 40).
 // The "agents" and "agents-chat" scenarios' pocketd says all ten agents are installed; any other names none, as one older than the eight new ones.
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 
@@ -223,7 +224,7 @@ const handoffTurns = Array.from({ length: 38 }, (_, i) => ({
 const FIX_SESSION = "th-fix";
 type HandoffHost = { id: string; home: string; os: string; signedOut: boolean; clone: boolean };
 const handoffHosts: HandoffHost[] = [
-  { id: "devbox", home: devHome, os: "linux", signedOut: !!process.env.FIXTURE_HANDOFF_SIGNED_OUT, clone: !process.env.FIXTURE_HANDOFF_NO_CLONE },
+  { id: "devbox", home: devHome, os: process.env.FIXTURE_HANDOFF_WINDOWS ? "windows" : "linux", signedOut: !!process.env.FIXTURE_HANDOFF_SIGNED_OUT, clone: !process.env.FIXTURE_HANDOFF_NO_CLONE },
   ...(process.env.FIXTURE_HANDOFF_HOSTS ? [{ id: "mac-mini", home: join(dir, "mac-mini"), os: "darwin", signedOut: true, clone: true }, { id: "gpu-box", home: join(dir, "gpu-box"), os: "linux", signedOut: false, clone: false }] : []),
 ];
 if (process.env.FIXTURE_HANDOFF) {
@@ -812,15 +813,36 @@ const handoffState = (tree: string) => {
 };
 // devbox as a real folder: what pocketd's exec and fs ops do there, with its agents' sign-in faked. False for an op it leaves to the rest.
 let dropped = false;
-const handoffOp = (op: { op: string; path: string; cwd: string; argv: string[]; data: string; stdin?: string; parents: boolean; recursive: boolean }, reply: (msg: object) => void, h = handoffHosts[0]) => {
+type HandoffOp = { op: string; path: string; cwd: string; argv: string[]; env?: string[]; data: string; stdin?: string; parents: boolean; recursive: boolean; offset?: number; max?: number; names?: string[]; roots?: string[]; name?: string };
+// fs.find's walk: the first file under dir named like glob, following links.
+const findUnder = (dir: string, glob: RegExp, seen = new Set<string>()): string | undefined => {
+  let real: string;
+  try { real = realpathSync(dir); } catch { return undefined; }
+  if (seen.has(real)) return undefined;
+  seen.add(real);
+  const dirs: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const path = `${dir}/${name}`;
+    const st = statSync(path, { throwIfNoEntry: false });
+    if (st?.isDirectory()) dirs.push(path);
+    else if (st && glob.test(name)) return path;
+  }
+  for (const d of dirs) {
+    const found = findUnder(d, glob, seen);
+    if (found) return found;
+  }
+};
+const handoffOp = (op: HandoffOp, reply: (msg: object) => void, h = handoffHosts[0]) => {
   const b64 = (s: string | Uint8Array) => Buffer.from(s).toString("base64");
   const fail = (e: unknown) => reply({ ev: "error", error: String((e as Error).message ?? e) });
-  if (op.op === "status") reply({ ev: "status", status: { hostId: h.id, os: h.os, arch: "arm64", userHome: h.home, shell: "/bin/bash", name: h.id, caps: ["exec.v1", "fs.v1", "fork.history.v1"] } });
+  const caps = ["exec.v1", "fs.v1", "fork.history.v1", ...(process.env.FIXTURE_HANDOFF_OUTDATED ? [] : ["fs.append.v1", "host.portable.v1"])];
+  if (op.op === "status") reply({ ev: "status", status: { hostId: h.id, os: h.os, arch: "arm64", userHome: h.home, shell: "/bin/bash", name: h.id, caps } });
   else if (op.op === "exec" && ["codex", "claude"].includes(op.argv[0])) {
     const out = op.argv[0] === "claude" ? JSON.stringify({ loggedIn: true, projectsDirectory: join(h.home, ".claude", "projects") }) : "Logged in using ChatGPT";
     reply(h.signedOut ? { ev: "exec", code: 1, stderr: b64("Not logged in\n") } : { ev: "exec", stdout: b64(out) });
   } else if (op.op === "exec") {
-    const r = Bun.spawnSync(op.argv, { cwd: op.cwd, stdin: op.stdin ? Buffer.from(op.stdin, "base64") : undefined, env: { ...process.env, HOME: h.home, GIT_CONFIG_NOSYSTEM: "1" } });
+    const env = Object.fromEntries((op.env ?? []).map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]));
+    const r = Bun.spawnSync(op.argv, { cwd: op.cwd, stdin: op.stdin ? Buffer.from(op.stdin, "base64") : undefined, env: { ...process.env, HOME: h.home, GIT_CONFIG_NOSYSTEM: "1", ...env } });
     reply({ ev: "exec", code: r.exitCode, stdout: b64(r.stdout), stderr: b64(r.stderr) });
   } else if (op.op === "fs.stat") {
     try {
@@ -843,7 +865,27 @@ const handoffOp = (op: { op: string; path: string; cwd: string; argv: string[]; 
   } else if (op.op === "fs.remove") {
     try { rmSync(op.path, { recursive: op.recursive }); reply({}); } catch (e) { fail(e); }
   } else if (op.op === "fs.read") {
-    try { reply({ data: b64(readFileSync(op.path)) }); } catch (e) { fail(e); }
+    try {
+      const all = readFileSync(op.path);
+      const from = op.offset ?? 0;
+      const part = all.subarray(from, op.max ? from + op.max : undefined);
+      reply({ data: b64(part), size: all.length, truncated: all.length > from + part.length });
+    } catch (e) { fail(e); }
+  } else if (op.op === "fs.append") {
+    try { appendFileSync(op.path, Bun.zstdDecompressSync(Buffer.from(op.data, "base64"))); reply({}); } catch (e) { fail(e); }
+  } else if (op.op === "fs.list") {
+    try {
+      reply({ entries: readdirSync(op.path).map((name) => {
+        const st = statSync(join(op.path, name));
+        return { name, dir: st.isDirectory(), size: st.size, mtime: Math.floor(st.mtimeMs) };
+      }) });
+    } catch (e) { fail(e); }
+  } else if (op.op === "env.get") reply({ values: {} });
+  else if (op.op === "fs.realpath") {
+    try { reply({ path: realpathSync(op.path) }); } catch (e) { fail(e); }
+  } else if (op.op === "fs.find") {
+    const glob = new RegExp(`^${(op.name ?? "").replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`);
+    reply({ path: (op.roots ?? []).map((r) => findUnder(r, glob)).find(Boolean) ?? "" });
   } else return false;
   return true;
 };
