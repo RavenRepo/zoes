@@ -135,6 +135,22 @@ func serve(sock, handed string) error {
 		log.Printf("events: %v; serving without them", err)
 	}
 	defer evs.Close()
+	if launchd {
+		// Before the version line goes in, as the cut would race it.
+		capLaunchdLog(home)
+		go func() {
+			t := time.NewTicker(10 * time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					capLaunchdLog(home)
+				}
+			}
+		}()
+	}
 	if launchd && config.Release() {
 		// The bundled plist can't name a log path under ~, so launchd drops stderr.
 		if f, err := os.OpenFile(filepath.Join(home, "logs", "launchd.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
@@ -678,5 +694,12 @@ func rescanOnChange(ctx context.Context, reg *registry.Registry, projects *works
 			}
 			projects.Changed()
 		}
+	}
+}
+
+// capLaunchdLog holds launchd.log under pocketd.log's 5 MB.
+func capLaunchdLog(home string) {
+	if err := crashreport.Cap(home, 5<<20); err != nil {
+		log.Printf("launchd.log: %v", err)
 	}
 }

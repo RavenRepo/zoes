@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -202,5 +203,67 @@ func TestACrashGoesToSentryAsAnEnvelope(t *testing.T) {
 	}
 	if send("", nil) != "no_key" || send("https://host/7", nil) != "no_key" {
 		t.Fatal("a missing or keyless DSN didn't read as no_key")
+	}
+}
+
+const noise = "pocketd(88062) MallocStackLogging: can't turn off malloc stack logging because it was not enabled.\n"
+
+func TestACappedLogKeepsTakingWritesAndItsNewestCrashWithItsVersion(t *testing.T) {
+	h := home(t, consented+strings.Repeat(noise, 100)+goPanic)
+	held, err := os.OpenFile(filepath.Join(h, "logs", "launchd.log"), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if err := Cap(h, 4096); err != nil {
+		t.Fatal(err)
+	}
+	held.WriteString("after\n")
+	b, _ := os.ReadFile(filepath.Join(h, "logs", "launchd.log"))
+	if len(b) > 4096 || !strings.HasPrefix(string(b), consented) || !strings.HasSuffix(string(b), goPanic+"after\n") {
+		t.Fatalf("log of %d bytes = %q", len(b), b)
+	}
+	Replay(h, true)
+	if r := records(t, h); len(r) != 1 || r[0]["payload"].(map[string]any)["app"] != "0.1.70" {
+		t.Fatalf("records = %v", r)
+	}
+	if err := Cap(h, 4096); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := os.ReadFile(filepath.Join(h, "logs", "launchd.log")); string(again) != string(b) {
+		t.Fatalf("a log under the cap changed: %q", again)
+	}
+}
+
+func TestACrashReplayedBeforeTheCapIsNotSentAgainAndOneAfterIs(t *testing.T) {
+	h := home(t, consented+strings.Repeat(noise, 100)+goPanic)
+	Replay(h, true)
+	if err := Cap(h, 4096); err != nil {
+		t.Fatal(err)
+	}
+	Replay(h, true)
+	appendLog(t, h, goFatal)
+	Replay(h, true)
+	if r := records(t, h); len(r) != 2 || r[1]["payload"].(map[string]any)["where"] != "concurrent map writes" {
+		t.Fatalf("records = %v", r)
+	}
+}
+
+func TestAMissingLogIsNothingToCap(t *testing.T) {
+	if err := Cap(t.TempDir(), 4096); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestALogThatCantBeReadIsAnErrorNotLeftToGrow(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs file modes")
+	}
+	h := home(t, "pocketd 0.1.70\n")
+	if err := os.Chmod(filepath.Join(h, "logs", "launchd.log"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := Cap(h, 4096); err == nil {
+		t.Fatal("Cap on an unreadable launchd.log returned nil")
 	}
 }

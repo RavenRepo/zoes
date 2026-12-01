@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 
+	"pocketd/internal/config"
 	"pocketd/internal/lock"
 	"pocketd/internal/ops"
 )
@@ -82,5 +83,20 @@ func TestSigtermStopsCleanlyAndStatsCountsTheRun(t *testing.T) {
 	var rep struct{ Events int }
 	if json.Unmarshal([]byte(out), &rep); code != 0 || rep.Events != 2 {
 		t.Fatalf("exit %d: %s", code, out)
+	}
+}
+
+func TestAServiceStartCutsAnOverlongLaunchdLogAndKeepsItsLastCrash(t *testing.T) {
+	head := "pocketd 0.1.50\npocketd telemetry.crashes=true\n"
+	crash := "panic: boom\n\ngoroutine 1 [running]:\nmain.main()\n\t/src/main.go:9 +0x10\n"
+	noise := strings.Repeat("pocketd(88062) MallocStackLogging: can't turn off malloc stack logging because it was not enabled.\n", 60000)
+	h := Start(t, func(h *Harness) {
+		os.MkdirAll(filepath.Join(h.Home, "logs"), 0o700)
+		os.WriteFile(filepath.Join(h.Home, "logs", "launchd.log"), []byte(head+noise+crash), 0o600)
+		h.Env = append(h.Env, "XPC_SERVICE_NAME="+config.Label())
+	})
+	b, _ := os.ReadFile(filepath.Join(h.Home, "logs", "launchd.log"))
+	if len(b) > 5<<20 || !strings.HasPrefix(string(b), head) || !strings.Contains(string(b), crash) {
+		t.Fatalf("launchd.log of %d bytes starts %q", len(b), b[:min(len(b), 80)])
 	}
 }

@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -53,11 +55,16 @@ func NewConsent(home string) *Consent { return &Consent{home: home} }
 // Told marks the choice in launchd.log, so a crash after it is known to have been captured with consent, and replays
 // once per run on the first word: a pocketd the desktop never reaches sends nothing.
 func (c *Consent) Told(on bool) {
+	logMu.Lock()
 	appendLine(filepath.Join(c.home, "logs", "launchd.log"), fmt.Sprintf("%s%t", consentMark, on))
+	logMu.Unlock()
 	c.replay.Do(func() { go Replay(c.home, on) })
 }
 
 const consentMark = "pocketd telemetry.crashes="
+
+// logMu stops Cap rewriting launchd.log and its mark in the middle of unread or Told.
+var logMu sync.Mutex
 
 // Replay sends the crashes written to home/logs/launchd.log since the last call that were captured with consent, if
 // on, and remembers how far it read either way, so turning reports on later never sends an old crash.
@@ -80,6 +87,8 @@ func Replay(home string, on bool) {
 // unread is the whole log, for the version and consent marks before the offset kept in mark, and that offset, which it
 // moves to the end. A log shorter than the mark was started again, so it reads from the top.
 func unread(log, mark string) (string, int, error) {
+	logMu.Lock()
+	defer logMu.Unlock()
 	data, err := os.ReadFile(log)
 	if err != nil {
 		return "", 0, err
@@ -92,6 +101,55 @@ func unread(log, mark string) (string, int, error) {
 		return "", 0, err
 	}
 	return string(data), from, nil
+}
+
+// Cap cuts home/logs/launchd.log down to its newest limit/2 bytes once it passes limit. launchd and the processes
+// pocketd starts hold it open for append, so it's cut in place: a renamed file would keep taking their writes. The
+// version and consent lines in force at the cut go back on top, so a kept crash parses as it did, and the replay mark
+// moves with the text, so each crash is still sent once.
+func Cap(home string, limit int64) error {
+	logMu.Lock()
+	defer logMu.Unlock()
+	log := filepath.Join(home, "logs", "launchd.log")
+	data, err := os.ReadFile(log)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil || int64(len(data)) <= limit {
+		return err
+	}
+	cut := len(data) - int(limit/2)
+	cut += bytes.IndexByte(data[cut:], '\n') + 1
+	_, version, consented := parse(string(data[:cut]))
+	var head string
+	if version != "" {
+		head = "pocketd " + version + "\n"
+	}
+	if consented {
+		head += consentMark + "true\n"
+	}
+	// By path, as Windows can't truncate through a handle opened for append.
+	if err := os.Truncate(log, 0); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(head + string(data[cut:]))
+	f.Close()
+	if err != nil {
+		return err
+	}
+	mark := log + ".reported"
+	if from, err := strconv.Atoi(strings.TrimSpace(readString(mark))); err == nil {
+		kept := 0
+		if from > cut {
+			kept = from - cut + len(head)
+		}
+		return os.WriteFile(mark, []byte(strconv.Itoa(kept)), 0o600)
+	}
+	return nil
 }
 
 func readString(path string) string {
@@ -111,6 +169,12 @@ var (
 )
 
 func Parse(text string) []Crash {
+	out, _, _ := parse(text)
+	return out
+}
+
+// parse also gives the version and consent that the text ends under, which apply to whatever is written after it.
+func parse(text string) ([]Crash, string, bool) {
 	var out []Crash
 	var cur *Crash
 	version, consented := "", false
@@ -166,7 +230,7 @@ func Parse(text string) []Crash {
 			out[i].Where = firstOwnFrame(out[i].Frames)
 		}
 	}
-	return out
+	return out, version, consented
 }
 
 func firstOwnFrame(frames []Frame) string {
