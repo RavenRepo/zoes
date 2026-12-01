@@ -62,9 +62,4 @@ struct NewSessionTests {
         #expect(AgentPopover.name("grok") == "Grok")
         #expect(AgentPopover.name("hermes") == "Hermes")
     }
-
-    @Test("a project keeps its tint")
-    func tint() {
-        #expect(ProjectChip.tint("Ferry") == ProjectChip.tint("Ferry"))
-    }
 }

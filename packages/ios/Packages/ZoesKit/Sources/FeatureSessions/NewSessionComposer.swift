@@ -131,7 +131,7 @@ extension NewSessionView {
         HStack(spacing: Space.s) {
             Button { toggle(.project) } label: {
                 ComposerPill(project?.name ?? "No project", state: open == .project ? .open : .closed, surface: true) {
-                    if let project { ProjectChip(name: project.name) } else { Icon.folder.image(size: 14).foregroundStyle(Palette.text.color) }
+                    if let project { ProjectIcon(face(project.name), size: 16).accessibilityHidden(true) } else { Icon.folder.image(size: 14).foregroundStyle(Palette.text.color) }
                 }
             }
             .buttonStyle(.plain)
@@ -253,7 +253,7 @@ extension NewSessionView {
 
     private var projectChoices: some View {
         let own = workspace.ownProjects.map { item in
-            CardChoice(id: item.path, title: item.name, checked: item.path == draft.project, leading: AnyView(ProjectChip(name: item.name, size: 20))) {
+            CardChoice(id: item.path, title: item.name, checked: item.path == draft.project, leading: AnyView(ProjectIcon(face(item.name), size: 20).accessibilityHidden(true))) {
                 draft.pick(project: item.path)
                 open = nil
             }
