@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.74
+
+- feat(desktop): show Activity as status groups with a docked preview (#515): (7d522870)
+- feat(ios): New Session's project picker shows each project's icon (#516): (89412f46)
+- feat: name the cursor-agent provider "Cursor CLI" (#513): (ca429832)
+- fix(pocketd): launchd.log stays under 5 MB (#512): (28f6d161)
+- fix(pocketd): read an agent's environment on Windows (#511): (d9c42eb3)
+- fix(desktop): offer to update an out-of-date host from the delete toast (#510): (ea54321c)
+- fix(desktop): the Processes list keeps the wheel until it reaches an end (#505): (e0cca9dc)
+- feat(ios): show onboarding slides before pairing (#504): (955250c4)
+- fix(desktop): keep a host's install panel inside its pick highlight (#503): (c8247474)
+- fix(ios): scroll from rows, match the desktop's threads, keep menus on screen (#499): (b4653bd5)
+- feat: hand a session off to and from Windows (#502): (700f65d3)
+- fix(desktop): keep Settings › Hosts metric cards readable when a host runs hot (#501): (4268b724)
+- fix(chat): a /goal sent mid-turn can run now, and Stop keeps it (#500): (b51e37f5)
+
 ## 0.1.73
 
 - fix(pocketd): finish a worktree delete that its subagents' cleanup races (#497): (7a0e4de9)
