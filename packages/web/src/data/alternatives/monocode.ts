@@ -54,7 +54,7 @@ export default {
 		{ q: "Is Zoes a free MonoCode alternative?", a: "Yes. Both are free and MIT licensed, and they support nearly the same agents. Zoes adds a status on every session, a Needs you inbox, a Board and automations, with no account and no paid tier." },
 		{ q: "Does Zoes run on Windows?", a: "Not as a desktop app. MonoCode ships production apps for Windows, macOS and Linux; Zoes's desktop app is for macOS 13 or later and Linux x86_64. Zoes can still reach a Windows machine as an SSH host, with its sessions in the same sidebar." },
 		{ q: "Can I use my Claude Code subscription with Zoes?", a: "Yes. Neither app sells tokens: MonoCode works with subscriptions you already have, and Zoes runs the Claude Code CLI you signed in to, so your own plan or API key pays. Settings › Accounts can hold more than one Claude Code account and shows its usage." },
-		{ q: "Does Zoes support Devin?", a: "No. Zoes supports ten agent CLIs: Claude Code, Codex, Cursor, Grok Build, OpenCode, Pi, omp, fx, Hermes Agent and Antigravity. MonoCode's list adds Devin." },
+		{ q: "Does Zoes support Devin?", a: "No. Zoes supports ten agent CLIs: Claude Code, Codex, Cursor CLI, Grok Build, OpenCode, Pi, omp, fx, Hermes Agent and Antigravity. MonoCode's list adds Devin." },
 		{ q: "Can an agent start other sessions in Zoes?", a: "Yes. A chat session can delegate work to other sessions, each in its own worktree and possibly with a different agent, and read their results. The zoes command and its skill also let Claude Code and Codex start sessions and add tickets." },
 	],
 	cta: "Run the same agents with status, review and a Board. Free and MIT.",

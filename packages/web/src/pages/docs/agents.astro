@@ -42,7 +42,7 @@ import Docs from "../../layouts/Docs.astro";
 					<tbody>
 						<tr><td>Claude Code</td><td><code>claude</code></td><td><a href="https://claude.com/product/claude-code">Claude Code install page</a></td><td><code>claude auth login</code></td></tr>
 						<tr><td>Codex</td><td><code>codex</code></td><td><a href="https://developers.openai.com/codex/cli">Codex CLI install page</a></td><td><code>codex login</code></td></tr>
-						<tr><td>Cursor</td><td><code>cursor-agent</code></td><td><code>curl https://cursor.com/install -fsS | bash</code></td><td><code>cursor-agent login</code></td></tr>
+						<tr><td>Cursor CLI</td><td><code>cursor-agent</code></td><td><code>curl https://cursor.com/install -fsS | bash</code></td><td><code>cursor-agent login</code></td></tr>
 						<tr><td>Grok Build</td><td><code>grok</code></td><td><code>curl -fsSL https://x.ai/cli/install.sh | bash</code></td><td><code>grok login</code></td></tr>
 						<tr><td>OpenCode</td><td><code>opencode</code></td><td><code>npm i -g opencode-ai</code></td><td><code>opencode auth login</code></td></tr>
 						<tr><td>Pi</td><td><code>pi</code></td><td><code>npm i -g @earendil-works/pi-coding-agent</code></td><td>Run <code>pi</code> and type <code>/login</code></td></tr>
@@ -66,7 +66,7 @@ import Docs from "../../layouts/Docs.astro";
 					<tbody>
 						<tr><td>Claude Code</td><td><code>claude</code></td><td>Yes</td><td>Yes, through Claude Code hooks</td><td>Claude Code stream JSON</td></tr>
 						<tr><td>Codex</td><td><code>codex</code></td><td>Yes</td><td>Yes, from Codex session events</td><td>Codex app-server</td></tr>
-						<tr><td>Cursor</td><td><code>cursor</code></td><td>Yes</td><td>No</td><td>Agent Client Protocol</td></tr>
+						<tr><td>Cursor CLI</td><td><code>cursor</code></td><td>Yes</td><td>No</td><td>Agent Client Protocol</td></tr>
 						<tr><td>Grok Build</td><td><code>grok</code></td><td>Yes</td><td>No</td><td>Agent Client Protocol</td></tr>
 						<tr><td>OpenCode</td><td><code>opencode</code></td><td>Yes</td><td>No</td><td>Agent Client Protocol</td></tr>
 						<tr><td>Pi</td><td><code>pi</code></td><td>Yes</td><td>No</td><td>Pi RPC mode</td></tr>
@@ -84,7 +84,7 @@ import Docs from "../../layouts/Docs.astro";
 				<ul>
 					<li>Pi and omp never ask before they use a tool, so their sessions always run with <strong>Full</strong> access.</li>
 					<li>Codex doesn't start in plan mode. The other agents can.</li>
-					<li>Claude Code and Codex chats can <a href="/docs/delegation">delegate work to other sessions</a>. Cursor, Grok Build, OpenCode, fx, Hermes Agent, and Antigravity chats can when the agent supports MCP servers over HTTP. Pi and omp can't.</li>
+					<li>Claude Code and Codex chats can <a href="/docs/delegation">delegate work to other sessions</a>. Cursor CLI, Grok Build, OpenCode, fx, Hermes Agent, and Antigravity chats can when the agent supports MCP servers over HTTP. Pi and omp can't.</li>
 				</ul>
 
 				<h2 id="agent-settings">Agent settings</h2>

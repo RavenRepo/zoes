@@ -2,7 +2,7 @@
 
 # Zoes
 
-Watch and drive many coding agents (Claude Code, Codex, Cursor, Grok Build, OpenCode, Pi, and more) in one app. Runs on macOS and Linux, with an iPhone app to answer agents away from your desk.
+Watch and drive many coding agents (Claude Code, Codex, Cursor CLI, Grok Build, OpenCode, Pi, and more) in one app. Runs on macOS and Linux, with an iPhone app to answer agents away from your desk.
 
 <p>
   <a href="https://getanywhere.dev">Website</a> ·

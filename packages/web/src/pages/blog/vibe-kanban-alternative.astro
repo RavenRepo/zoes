@@ -27,7 +27,7 @@ import Blog from "../../layouts/Blog.astro";
 				{ "@type": "Question", "name": "What is a good Vibe Kanban alternative?", "acceptedAnswer": { "@type": "Answer", "text": "First check whether you need one: Vibe Kanban is open source, community maintained and still released, and its local workspaces keep working. If you want a native desktop app instead, Zoes is a free, MIT-licensed option with a Board where each started ticket gets its own git worktree and agent session. It has no web UI, inline diff comments or preview browser." } },
 				{ "@type": "Question", "name": "Is Vibe Kanban still maintained?", "acceptedAnswer": { "@type": "Answer", "text": "Yes, by its community. bloop, the company behind it, shut down on 10 April 2026 and said the project will live on, open source and community maintained. Remote services such as kanban issues, comments, projects and organisations were removed after 30 days, and local workspaces keep working. Version 0.1.46 was published on GitHub on 15 November 2026." } },
 				{ "@type": "Question", "name": "Does Zoes have a kanban board for coding agents?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. The Board holds tickets for every project. A ticket has a title, a prompt, an agent, a project and a base branch, and optionally a priority and a label. A started ticket waits in Queued until a slot is free, then gets its own worktree and session. It runs up to 4 tickets at once by default, adjustable from 1 to 8." } },
-				{ "@type": "Question", "name": "Which agents does Zoes support?", "acceptedAnswer": { "@type": "Answer", "text": "Ten agent CLIs that you install and sign in to yourself: Claude Code, Codex, Cursor, Grok Build, OpenCode, Pi, omp, fx, Hermes Agent and Antigravity. A ticket can use any of them." } },
+				{ "@type": "Question", "name": "Which agents does Zoes support?", "acceptedAnswer": { "@type": "Answer", "text": "Ten agent CLIs that you install and sign in to yourself: Claude Code, Codex, Cursor CLI, Grok Build, OpenCode, Pi, omp, fx, Hermes Agent and Antigravity. A ticket can use any of them." } },
 				{ "@type": "Question", "name": "Is Zoes free?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. Zoes is MIT licensed, with no account, no cloud tier and no premium tier. It runs the agent CLIs you already use." } }
 			]
 		},
@@ -107,7 +107,7 @@ zoes ticket delete &lt;id&gt;</code></pre>
 						<tr><td>Board</td><td>Tickets across projects, eight status columns, 1 to 8 running at once</td><td>Kanban issues in the README; the shutdown post lists kanban issues among the removed remote services</td></tr>
 						<tr><td>Isolation</td><td>Own git worktree and session per started ticket</td><td>Git worktree and branch per workspace</td></tr>
 						<tr><td>Several repos in one task</td><td>No. One project per ticket</td><td>Yes, a workspace can hold several repositories</td></tr>
-						<tr><td>Agents</td><td>Ten: Claude Code, Codex, Cursor, Grok Build, OpenCode, Pi, omp, fx, Hermes Agent, Antigravity</td><td>10+: Claude Code, Codex, Gemini CLI, GitHub Copilot, Amp, Cursor, OpenCode, Droid, CCR, Qwen Code, and agents from the ACP registry</td></tr>
+						<tr><td>Agents</td><td>Ten: Claude Code, Codex, Cursor CLI, Grok Build, OpenCode, Pi, omp, fx, Hermes Agent, Antigravity</td><td>10+: Claude Code, Codex, Gemini CLI, GitHub Copilot, Amp, Cursor, OpenCode, Droid, CCR, Qwen Code, and agents from the ACP registry</td></tr>
 						<tr><td>Diff review</td><td>Yes, beside the session, including against a branch</td><td>Yes, unified or side by side</td></tr>
 						<tr><td>Inline diff comments</td><td>No. GitHub review comments can be sent to the agent from the pull request card</td><td>Yes, collected and sent to the agent</td></tr>
 						<tr><td>Preview browser</td><td>No</td><td>Yes, with devtools, inspect mode and device modes</td></tr>
@@ -156,7 +156,7 @@ zoes ticket delete &lt;id&gt;</code></pre>
 					<h3>Does Zoes have a kanban board for coding agents?</h3>
 					<p>Yes. The Board holds tickets for every project. A ticket has a title, a prompt, an agent, a project and a base branch, and optionally a priority and a label. A started ticket waits in Queued until a slot is free, then gets its own worktree and session. It runs up to 4 tickets at once by default, adjustable from 1 to 8.</p>
 					<h3>Which agents does Zoes support?</h3>
-					<p>Ten agent CLIs that you install and sign in to yourself: Claude Code, Codex, Cursor, Grok Build, OpenCode, Pi, omp, fx, Hermes Agent and Antigravity. A ticket can use any of them.</p>
+					<p>Ten agent CLIs that you install and sign in to yourself: Claude Code, Codex, Cursor CLI, Grok Build, OpenCode, Pi, omp, fx, Hermes Agent and Antigravity. A ticket can use any of them.</p>
 					<h3>Is Zoes free?</h3>
 					<p>Yes. Zoes is MIT licensed, with no account, no cloud tier and no premium tier. It runs the agent CLIs you already use.</p>
 				</section>

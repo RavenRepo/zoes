@@ -2,7 +2,7 @@ package providers
 
 var Cursor = Spec{
 	ID:        "cursor",
-	Name:      "Cursor",
+	Name:      "Cursor CLI",
 	Command:   "cursor-agent",
 	Transport: ACP,
 	Efforts:   []string{},

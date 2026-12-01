@@ -44,7 +44,7 @@ const cycle = () => { steps.forEach((li, i) => li.classList.toggle('on', still |
 cycle();
 if (!still) setInterval(cycle, 1600);
 
-const AGENT_NAMES = [['claude', 'Claude Code'], ['openai', 'Codex'], ['cursor', 'Cursor'], ['grok', 'Grok Build'], ['opencode', 'OpenCode'], ['pi', 'Pi'], ['omp', 'omp'], ['fx', 'fx'], ['hermes', 'Hermes Agent'], ['antigravity', 'Antigravity']];
+const AGENT_NAMES = [['claude', 'Claude Code'], ['openai', 'Codex'], ['cursor', 'Cursor CLI'], ['grok', 'Grok Build'], ['opencode', 'OpenCode'], ['pi', 'Pi'], ['omp', 'omp'], ['fx', 'fx'], ['hermes', 'Hermes Agent'], ['antigravity', 'Antigravity']];
 const track = document.querySelector('.agent-list');
 const items = AGENT_NAMES.map(([icon, name]) => `<span class="agent-item">${AW.ic(icon, 18)}${name}</span>`).join('');
 // Twice over, hidden from screen readers the second time, so the marquee loops without a seam.
