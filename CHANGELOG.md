@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.73
+
+- fix(pocketd): finish a worktree delete that its subagents' cleanup races (#497): (7a0e4de9)
+- feat(desktop): show each host's live resources in Settings › Hosts (#496): (f13b2fce)
+- feat(ios): rebuild the iPhone app to the new design (#494): (5ef7a5a0)
+- fix(pocketd): show a resumed workflow's agents under its own call (#495): (49220495)
+- feat(release): serve downloads and updates from dl.zoes.dev (#493): (8336b603)
+
 ## 0.1.72
 
 - feat(desktop): hand a session off from any machine to any other (#490): (8b995401)
