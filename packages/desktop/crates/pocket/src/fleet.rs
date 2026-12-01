@@ -568,6 +568,20 @@ impl Desktop {
         self.show_section(crate::settings::Section::Hosts, cx);
     }
 
+    /// Opens Settings › Hosts on host `id` and asks to update it, as its row's Update does; only shows the row when the
+    /// host is gone or already installing, where an Update would do nothing.
+    pub(crate) fn offer_update(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_hosts(window, cx);
+        self.settings.update(cx, |s, cx| {
+            s.monitor.watch.select(id);
+            cx.notify();
+        });
+        let installing = self.fleet.installs.get(id).is_some_and(|l| l.outcome.is_none());
+        let Some(host) = self.fleet.hosts.list.iter().find(|h| h.id == id).filter(|_| !installing) else { return };
+        let windows = host.windows;
+        self.ask(crate::desktop::chrome::Confirm::UpdateHost { id: id.into(), name: self.host_name(id), windows }, cx);
+    }
+
     /// An older pocketd, without hosts.v1, answered: it links no hosts, so the saved ones only show.
     pub(crate) fn hosts_read_only(&self) -> bool {
         !self.agents.caps.is_empty() && !self.agents.hosts_offered()

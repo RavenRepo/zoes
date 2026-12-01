@@ -148,7 +148,7 @@ pub enum Event {
     /// What deleting a worktree takes, or why pocketd couldn't tell.
     WorktreeInspected {
         request: String,
-        reply: Result<crate::worktrees::Inspected, String>,
+        reply: Result<crate::worktrees::Inspected, crate::worktrees::Refusal>,
     },
     WorktreeDeleted {
         request: String,

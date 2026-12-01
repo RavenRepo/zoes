@@ -42,7 +42,7 @@ pub struct InspectedTree {
     pub terminals: usize,
 }
 
-/// pocketd's refusal of a delete; `path` names the worktree whose teardown failed.
+/// pocketd's refusal of an inspect or delete; `path` names the worktree whose teardown failed.
 #[derive(Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Refusal {
@@ -68,8 +68,10 @@ pub(super) fn decode(kind: &str, raw: &str) -> Option<Event> {
     let request = f.id.clone();
     match kind {
         "project.list" => Some(Event::Projects(f.projects)),
-        "worktree.inspect" => Some(Event::WorktreeInspected { request, reply: serde_json::from_str(raw).map_err(|e| e.to_string()) }),
-        "error" if f.id.starts_with(INSPECT) => Some(Event::WorktreeInspected { request, reply: Err(f.message) }),
+        "worktree.inspect" => {
+            Some(Event::WorktreeInspected { request, reply: serde_json::from_str(raw).map_err(|e| Refusal { message: e.to_string(), ..Default::default() }) })
+        }
+        "error" if f.id.starts_with(INSPECT) => Some(Event::WorktreeInspected { request, reply: Err(serde_json::from_str(raw).unwrap_or_default()) }),
         "ack" if f.id.starts_with(DELETE) => Some(Event::WorktreeDeleted { request, reply: Ok(()) }),
         "error" if f.id.starts_with(DELETE) => Some(Event::WorktreeDeleted { request, reply: Err(serde_json::from_str(raw).unwrap_or_default()) }),
         _ => None,
@@ -113,9 +115,9 @@ mod tests {
             "error",
             r#"{"type":"error","id":"wtinspect-4","code":"host_outdated","message":"Can't delete worktrees on devbox: Anywhere there is out of date. Update it on devbox, then try again."}"#,
         );
-        assert!(
-            matches!(refused, Some(Event::WorktreeInspected { reply: Err(m), .. }) if m == "Can't delete worktrees on devbox: Anywhere there is out of date. Update it on devbox, then try again.")
-        );
+        assert!(matches!(refused, Some(Event::WorktreeInspected { reply: Err(r), .. }) if r.code == "host_outdated"));
+        let uncoded = decode("error", r#"{"type":"error","id":"wtinspect-5","message":"no such worktree"}"#);
+        assert!(matches!(uncoded, Some(Event::WorktreeInspected { reply: Err(r), .. }) if r.message == "no such worktree"));
         assert!(decode("ack", r#"{"type":"ack","id":"registry-5"}"#).is_none());
         assert!(decode("error", r#"{"type":"error","id":"create-6","message":"no"}"#).is_none());
     }

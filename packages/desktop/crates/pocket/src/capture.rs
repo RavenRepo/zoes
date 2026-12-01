@@ -42,7 +42,7 @@ const RICH: &str = "Plan for the **parser** fix, see https://docs.rs/nom and [th
 const RICH_SENT: &str = "Fix the **parser**, see [the notes](https://example.com/notes)\n- [x] read `lexer.rs`\n```rust\nfn quiet() {}\n```";
 const RICH_FILE: &str = "/repo/docs/Parser notes.pdf";
 
-const STEPS: [(&str, Step); 356] = [
+const STEPS: [(&str, Step); 357] = [
     ("session", session),
     ("chat", chat_session),
     ("delegate", |d, window, cx| {
@@ -1195,6 +1195,10 @@ const STEPS: [(&str, Step); 356] = [
         let removal = crate::removal::Removal { project, tree: w.path, branch: Some(w.branch), delete_branch: true, teardown: true };
         d.ask(Confirm::DeleteWorktree { removal, takes: crate::removal::Inspection { dirty: 2, lost: 3, ..Default::default() } }, cx);
         cx.notify();
+    }),
+    // FIXTURE_HOST_GH's worktree on devbox, whose pocketd (FIXTURE_HOST_AGENTS) can't delete worktrees.
+    ("delete-host-worktree", |d, _, cx| {
+        d.ask_delete_worktree("//devbox/home/dev/code/app-ios".into(), "//devbox/home/dev/code/app-ios-login".into(), cx);
     }),
     ("error", |d, _, cx| d.fail("Couldn't save placeholder.tsx: Permission denied (os error 13)", cx)),
     ("update-ready", |d, _, _| d.updates.update = Update::Ready { version: "0.2.0".into() }),

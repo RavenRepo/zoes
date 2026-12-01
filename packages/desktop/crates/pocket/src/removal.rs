@@ -1,5 +1,6 @@
 use crate::desktop::Desktop;
 use crate::desktop::chrome::Confirm;
+use crate::desktop::toast::Failure;
 use crate::util::basename;
 use agents::worktrees::{Inspected, Refusal};
 use gpui_kit::*;
@@ -106,12 +107,19 @@ fn inspected(project: String, tree: String, reply: &Inspected, delete_branch: bo
     (Removal { project, tree, delete_branch: delete_branch && branch.is_some(), branch, teardown: true }, takes)
 }
 
-/// What a delete aimed at a pocketd without `worktrees.v1` says: `host`'s name, or `None` for this Mac's.
-fn outdated(host: Option<&str>) -> String {
+/// What a delete aimed at a pocketd without `worktrees.v1` shows; on a host, an offer to update it.
+fn outdated(host: Option<(&str, String)>) -> Failure {
     match host {
-        Some(name) => format!("Can't delete worktrees on {name}: Zoes there is out of date. Update it on {name}, then try again."),
-        None => agents::OUTDATED.into(),
+        Some((id, name)) => {
+            Failure { message: format!("Can't delete worktrees on {name}: its Zoes is out of date. Update the host, then try again."), update: Some(id.into()) }
+        }
+        None => agents::OUTDATED.to_string().into(),
     }
+}
+
+/// What pocketd's refusal of an inspect or delete on `host` shows: its own message, unless the host is out of date.
+fn refused(refusal: Refusal, host: Option<(&str, String)>) -> Failure {
+    if refusal.code == "host_outdated" { outdated(host) } else { refusal.message.into() }
 }
 
 /// Whether "Delete worktree and branch" may take `branch`: not a detached tree, nor a trunk branch.
@@ -142,7 +150,7 @@ impl Desktop {
         }
         let host = hosts::split(&asked.tree).0;
         if self.agents.deletes_outdated(host) {
-            return self.fail(outdated(host.map(|h| self.host_name(h)).as_deref()), cx);
+            return self.fail_with(outdated(self.named(host)), cx);
         }
         match self.outbox.worktree_inspect(&asked.tree) {
             Some(request) => _ = self.removals.asked.insert(request, asked),
@@ -150,11 +158,16 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn on_inspected(&mut self, request: String, reply: Result<Inspected, String>, cx: &mut Context<Self>) {
+    /// `host` with the name the sidebar shows it by; none for this Mac.
+    fn named<'a>(&self, host: Option<&'a str>) -> Option<(&'a str, String)> {
+        host.map(|h| (h, self.host_name(h)))
+    }
+
+    pub(crate) fn on_inspected(&mut self, request: String, reply: Result<Inspected, Refusal>, cx: &mut Context<Self>) {
         let Some(asked) = self.removals.asked.remove(&request) else { return };
         let reply = match reply {
             Ok(reply) => reply,
-            Err(e) => return self.fail(e, cx),
+            Err(r) => return self.fail_with(refused(r, self.named(hosts::split(&asked.tree).0)), cx),
         };
         let (removal, takes) = inspected(asked.project, asked.tree, &reply, self.store.worktree.delete_branch);
         if asked.quiet && !takes.loses_kept(&removal) {
@@ -193,7 +206,7 @@ impl Desktop {
                 let failed = if r.path.is_empty() { removal.tree.clone() } else { r.path };
                 self.ask(Confirm::TeardownFailed { removal, failed, tail: r.detail }, cx);
             }
-            Err(r) => self.fail(r.message, cx),
+            Err(r) => self.fail_with(refused(r, self.named(hosts::split(&removal.tree).0)), cx),
         }
         self.refresh_git(cx);
         cx.notify();
@@ -224,8 +237,9 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Asked, Inspection, Removal, Removals, branch_deletable, dispose, inspected, outdated};
-    use agents::worktrees::{Inspected, InspectedTree};
+    use super::{Asked, Inspection, Removal, Removals, branch_deletable, dispose, inspected, outdated, refused};
+    use crate::desktop::toast::Failure;
+    use agents::worktrees::{Inspected, InspectedTree, Refusal};
 
     fn tree(path: &str, main: bool) -> git::Worktree {
         git::Worktree { path: path.into(), branch: String::new(), main, made: false, created: None }
@@ -264,9 +278,23 @@ mod tests {
     }
 
     #[test]
-    fn a_delete_on_a_pocketd_too_old_to_do_it_names_its_host() {
-        assert_eq!(outdated(Some("devbox")), "Can't delete worktrees on devbox: Zoes there is out of date. Update it on devbox, then try again.");
-        assert_eq!(outdated(None), agents::OUTDATED);
+    fn a_delete_on_a_host_too_old_to_do_it_names_the_host_and_offers_to_update_it() {
+        let shown = outdated(Some(("h1", "devbox".into())));
+        assert_eq!(shown.message, "Can't delete worktrees on devbox: its Zoes is out of date. Update the host, then try again.");
+        assert_eq!(shown.update.as_deref(), Some("h1"));
+        assert_eq!(outdated(None), Failure { message: agents::OUTDATED.into(), update: None }, "this Mac's pocketd updates by restarting");
+    }
+
+    #[test]
+    fn a_host_refusing_a_delete_as_out_of_date_offers_the_same_update() {
+        let refusal = |code: &str| Refusal {
+            code: code.into(),
+            message: "Can't delete worktrees on 100.64.0.7: Anywhere there is out of date.".into(),
+            ..Default::default()
+        };
+        let host = || Some(("h1", "devbox".to_string()));
+        assert_eq!(refused(refusal("host_outdated"), host()), outdated(host()));
+        assert_eq!(refused(refusal("busy"), host()), Failure { message: refusal("busy").message, update: None });
     }
 
     #[test]

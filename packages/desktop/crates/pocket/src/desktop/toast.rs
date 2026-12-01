@@ -5,6 +5,7 @@ use crate::git_ui::pull_request::PrSide;
 use crate::region::notify_after_draw;
 use gpui_kit::*;
 use theme::*;
+use ui::Variant;
 use workspace::Tab;
 
 /// The pane tab strip's height.
@@ -20,12 +21,26 @@ pub(crate) struct Frame {
 
 pub(crate) enum ToastEvent {
     UndoTrash,
+    UpdateHost(String),
+}
+
+/// What the error toast says, and the host its Update host button updates when updating that host would fix it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Failure {
+    pub message: String,
+    pub update: Option<String>,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self { message, update: None }
+    }
 }
 
 impl EventEmitter<ToastEvent> for Toasts {}
 
 pub(crate) struct Toasts {
-    error: Option<String>,
+    error: Option<Failure>,
     pr: Entity<PrSide>,
     frame: Frame,
     _subs: Vec<Subscription>,
@@ -37,8 +52,8 @@ impl Toasts {
         Self { error: None, pr, frame: Frame::default(), _subs }
     }
 
-    pub(crate) fn fail(&mut self, message: String, cx: &mut Context<Self>) {
-        self.error = Some(message);
+    pub(crate) fn fail(&mut self, failure: Failure, cx: &mut Context<Self>) {
+        self.error = Some(failure);
         cx.notify();
     }
 
@@ -62,7 +77,7 @@ impl Toasts {
     }
 
     fn error_toast(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let message = self.error.as_ref()?;
+        let Failure { message, update } = self.error.as_ref()?;
         let mark =
             div().mt(px(1.)).size(px(18.)).flex().flex_none().items_center().justify_center().rounded(px(9.)).bg(FAILED).child(icon("x-bold", 9., WHITE));
         let dismiss = div()
@@ -77,6 +92,14 @@ impl Toasts {
             .hover(|s| s.bg(FILL_3))
             .child(icon("x", 12., TEXT_3))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_error(cx)));
+        let update = update.clone().map(|id| {
+            ui::button("error-toast-update", Variant::Secondary, None, "Update host").h(px(26.)).px(px(10.)).rounded(px(7.)).text_size(px(12.5)).on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.clear_error(cx);
+                    cx.emit(ToastEvent::UpdateHost(id.clone()));
+                }),
+            )
+        });
         let toast = self
             .float(ui::pop(div()).id("error-toast"), if self.frame.deleting.is_some() { 56. } else { 16. })
             .w(px(300.))
@@ -89,7 +112,19 @@ impl Toasts {
             .rounded(px(14.))
             .occlude()
             .child(mark)
-            .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(6.)).text_size(px(13.)).text_color(TEXT).child(message.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(6.))
+                    .text_size(px(13.))
+                    .text_color(TEXT)
+                    .child(message.clone())
+                    .children(update),
+            )
             .child(dismiss);
         Some(toast.with_animation("error-toast-in", Animation::new(MENU_IN).with_easing(ease_out_quint()), |d, t| d.opacity(t)))
     }
@@ -152,11 +187,16 @@ impl Render for Toasts {
 impl Desktop {
     /// Shows `message` as an error toast; inside Settings, in Settings' own stack, since the main view's isn't on screen there.
     pub(crate) fn fail(&self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.fail_with(message.into().into(), cx);
+    }
+
+    /// Shows `failure` as an error toast; inside Settings without its Update host button, as Hosts there updates hosts.
+    pub(crate) fn fail_with(&self, failure: Failure, cx: &mut Context<Self>) {
         if self.screen == crate::desktop::chrome::Screen::Settings {
-            let toast = crate::settings::toasts::Toast::failed(message, None);
+            let toast = crate::settings::toasts::Toast::failed(failure.message, None);
             return self.settings.update(cx, |s, cx| s.toast(toast, cx));
         }
-        self.toasts.update(cx, |t, cx| t.fail(message.into(), cx));
+        self.toasts.update(cx, |t, cx| t.fail(failure, cx));
     }
 
     pub(crate) fn toasts_view(&self, cx: &mut Context<Self>) -> Entity<Toasts> {
@@ -171,9 +211,10 @@ impl Desktop {
         self.toasts.clone()
     }
 
-    pub(crate) fn on_toasts_event(&mut self, _: &Entity<Toasts>, ev: &ToastEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_toasts_event(&mut self, _: &Entity<Toasts>, ev: &ToastEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             ToastEvent::UndoTrash => _ = self.undo_trash(cx),
+            ToastEvent::UpdateHost(id) => self.offer_update(id, window, cx),
         }
     }
 }
