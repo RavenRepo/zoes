@@ -191,12 +191,14 @@ pub(crate) fn listed_agents(offered: &[&'static str], current: &[&str]) -> Vec<&
 /// How long a server gets to list its models before it's stopped.
 const ANSWER_WITHIN: Duration = Duration::from_secs(45);
 
-/// What `argv` printed, run where a session would be with `input` on stdin; a server is stopped at its `answer`.
+/// What `argv` printed, run where a session would be with `input` on stdin; a server is stopped at its `answer`. It
+/// runs on the `PATH` pocketd found the agent on, as an installer may add its folder only in `.zshrc`.
 fn list_models(argv: &[String], input: &str, answer: Option<fn(&str) -> bool>) -> Result<String, String> {
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let path: Vec<_> = daemon::pocketd_login_path().map(|p| ("PATH".to_string(), p)).into_iter().collect();
     match answer {
-        Some(answer) => daemon::run_login_until(&argv, &home(), input, answer, ANSWER_WITHIN),
-        None => daemon::run_login(&argv, &home(), input),
+        Some(answer) => daemon::run_login_until_env(&argv, &home(), input, path, answer, ANSWER_WITHIN),
+        None => daemon::run_login_env(&argv, &home(), input, path),
     }
 }
 

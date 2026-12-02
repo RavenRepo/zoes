@@ -49,6 +49,8 @@ pub struct Msg {
     #[serde(rename = "autoSwitch")]
     pub auto_switch: Option<bool>,
     pub unchanged: bool,
+    /// What `env.get` found of the names it was asked.
+    pub values: std::collections::BTreeMap<String, String>,
 }
 
 /// The part of pocketd's `status` reply Settings reads.
@@ -440,7 +442,27 @@ fn run_in(shell: &str, env: Vec<(String, String)>, argv: &[&str], cwd: &str, inp
 /// `input` and stays open until a line is the `answer` or `timeout` passes, then the server is killed with whatever it started.
 /// What it printed up to its answer.
 pub fn run_login_until(argv: &[&str], cwd: &str, input: &str, answer: impl Fn(&str) -> bool, timeout: Duration) -> Result<String, String> {
-    run_until(login_shell(), terminal_env(), argv, cwd, input, answer, timeout)
+    run_login_until_env(argv, cwd, input, Vec::new(), answer, timeout)
+}
+
+/// [`run_login_until`] with `extra` added to the environment.
+pub fn run_login_until_env(
+    argv: &[&str],
+    cwd: &str,
+    input: &str,
+    extra: Vec<(String, String)>,
+    answer: impl Fn(&str) -> bool,
+    timeout: Duration,
+) -> Result<String, String> {
+    let mut env = terminal_env();
+    env.extend(extra);
+    run_until(login_shell(), env, argv, cwd, input, answer, timeout)
+}
+
+/// The `PATH` of pocketd's login environment. pocketd reads it from an interactive login shell, so it holds what
+/// `.zshrc` adds, which the non-interactive shell [`run_login`] starts never reads.
+pub fn pocketd_login_path() -> Option<String> {
+    request(&json!({"op": "env.get", "names": ["PATH"]})).ok()?.values.remove("PATH")
 }
 
 fn run_until(
@@ -711,6 +733,24 @@ mod tests {
         assert_eq!(first_that_runs(Some("/bin/bash".into()), installed), "/bin/bash");
         assert_eq!(first_that_runs(None, |s| s == "/bin/bash"), "/bin/bash");
         assert_eq!(first_that_runs(Some("".into()), |_| false), "/bin/sh");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_cli_on_no_login_path_runs_on_the_path_given() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = std::env::temp_dir().join(format!("pocket-given-path-{}", std::process::id()));
+        std::fs::create_dir_all(&bin).unwrap();
+        let cli = bin.join("pocket-given-path-cli");
+        std::fs::write(&cli, "#!/bin/sh\necho listed\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = || vec![("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.display()))];
+        let argv = ["pocket-given-path-cli"];
+        let bare = run_login(&argv, "/", "");
+        let given = (run_login_env(&argv, "/", "", path()), run_login_until_env(&argv, "/", "", path(), |_| true, Duration::from_secs(10)));
+        std::fs::remove_dir_all(&bin).unwrap();
+        assert!(bare.is_err(), "the login shell's own PATH doesn't hold it");
+        assert_eq!(given, (Ok("listed".to_string()), Ok("listed".to_string())));
     }
 
     #[test]
