@@ -1,4 +1,4 @@
-// Package awake keeps the Mac from idle sleep while an agent is working or needs you.
+// Package awake keeps the host from idle sleep while an agent is working or needs you.
 package awake
 
 import (

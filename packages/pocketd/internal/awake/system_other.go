@@ -1,12 +1,6 @@
-//go:build !darwin
+//go:build !darwin && !linux
 
 package awake
 
-// System is the platform's sleep holder. Off macOS there is none yet:
-// a headless host doesn't idle-sleep.
+// System is the platform's sleep holder. Off macOS and Linux there is none yet.
 func System() Sleeper { return none{} }
-
-type none struct{}
-
-func (none) Hold(string) error { return nil }
-func (none) Release() error    { return nil }
