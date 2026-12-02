@@ -76,7 +76,7 @@ impl Desktop {
         if let Some(placed) = self.sidebar.read(cx).placement.borrow().as_ref() {
             return placed.projects.clone();
         }
-        let placeable = self.git_done > 0 || project::all_listed(&self.store.projects, &self.worktrees, readable);
+        let placeable = self.git_refresh.done > 0 || project::all_listed(&self.store.projects, &self.worktrees, readable);
         let hidden = hidden_terminals(&self.agents.list, &self.terminals.read(cx).sessions.items);
         let sessions = if placeable { self.terminals.read(cx).sessions.items.as_slice() } else { &[] };
         project::projects(&self.store.projects, sessions.iter().filter(|s| !hidden.contains(s.info.id.as_str())).map(|s| s.info.cwd.as_str()), &self.worktrees)
@@ -98,7 +98,7 @@ impl Desktop {
                 let trees = task.await;
                 this.update(cx, |d, cx| {
                     // A finished refresh_git has listed them already.
-                    if d.git_done == 0 {
+                    if d.git_refresh.done == 0 {
                         d.worktrees.entry(p).or_insert(trees);
                         cx.notify();
                     }
@@ -113,7 +113,7 @@ impl Desktop {
     /// made, so its session shows in its project without waiting for `refresh_git` to read every tree.
     pub(crate) fn look_up_trees(&mut self, cx: &mut Context<Self>) {
         // Until every project is listed, each session would look unheld.
-        if self.git_done == 0 && !project::all_listed(&self.store.projects, &self.worktrees, readable) {
+        if self.git_refresh.done == 0 && !project::all_listed(&self.store.projects, &self.worktrees, readable) {
             return;
         }
         let cwds: Vec<&str> = self.terminals.read(cx).sessions.items.iter().map(|s| s.info.cwd.as_str()).filter(|c| readable(c)).collect();
@@ -123,7 +123,7 @@ impl Desktop {
                 let trees = task.await;
                 this.update(cx, |d, cx| {
                     let Some(main) = trees.iter().find(|w| w.main).map(|w| w.path.clone()).filter(|m| d.store.projects.contains(m)) else { return };
-                    d.tree_lookups.listed(&main, d.git_run);
+                    d.tree_lookups.listed(&main, d.git_refresh.run);
                     d.worktrees.insert(main, trees);
                     cx.notify();
                 })
@@ -298,8 +298,19 @@ impl Desktop {
     }
 
     pub fn refresh_git(&mut self, cx: &mut Context<Self>) {
-        let cwds = self.git_cwds(cx);
-        let projects = self.store.projects.clone();
+        self.refresh_git_reading(Reach::All(None), cx);
+    }
+
+    pub(crate) fn poll_git(&mut self, tick: u64, cx: &mut Context<Self>) {
+        let due = self.git_refresh.cadence.due(tick, self.store.general.git_every());
+        let reach = if due { Reach::All(Some(self.git_refresh.cadence.started(tick))) } else { Reach::ThisMac };
+        self.refresh_git_reading(reach, cx);
+    }
+
+    fn refresh_git_reading(&mut self, reach: Reach, cx: &mut Context<Self>) {
+        let hosts = !matches!(reach, Reach::ThisMac);
+        let cwds = project::reads(self.git_cwds(cx), hosts, |c| on_host(c)).read;
+        let project::Reads { read: projects, left: skipped } = project::reads(self.store.projects.clone(), hosts, |p| on_host(p));
         let shown = self.store.files.clone();
         let files: Vec<_> = self
             .preview
@@ -312,7 +323,10 @@ impl Desktop {
                 Some((*p, f, changed, pane.stamp))
             })
             .collect();
+        let files = project::reads(files, hosts, |(_, f, _, _)| on_host(f)).read;
         let root = self.cwd(cx);
+        let root_on_host = root.as_deref().is_some_and(on_host);
+        let read_root = root.clone().filter(|_| hosts || !root_on_host);
         let known: BTreeSet<String> = self
             .store
             .tracked
@@ -321,12 +335,13 @@ impl Desktop {
             .cloned()
             .chain(self.worktrees.values().flatten().filter(|w| !w.main).map(|w| w.path.clone()))
             .collect();
+        let known = project::reads(known, hosts, |t| on_host(t)).read;
         let (untracked, options) = (self.store.git.untracked, self.diff.options);
         let diffs: Vec<_> =
             self.diff.views(cx).filter_map(|(p, v)| Some((p, v.followed_file()?.to_string(), v.at.clone(), v.open.clone(), v.lines.clone()))).collect();
-        let dirs = self.explorer.read(cx).listed_dirs(self.explore_root(cx).as_deref());
-        self.git_run += 1;
-        let run = self.git_run;
+        let dirs = project::reads(self.explorer.read(cx).listed_dirs(self.explore_root(cx).as_deref()), hosts, |d| on_host(&d.to_string_lossy())).read;
+        self.git_refresh.run += 1;
+        let run = self.git_refresh.run;
         let task = cx.background_executor().spawn(async move {
             let repos: Vec<(String, Option<Repo>)> = cwds
                 .into_iter()
@@ -335,11 +350,12 @@ impl Desktop {
                     (c, r)
                 })
                 .collect();
-            let diffs: Vec<_> = root
+            let diffs: Vec<_> = read_root
                 .map(|cwd| diffs.into_iter().map(|(p, path, at, open, shown)| (p, diff::read_diff(&cwd, path, at, open, options, &shown))).collect())
                 .unwrap_or_default();
             let tree = util::list_dirs(dirs, &shown);
-            let (projects, unread): (Vec<String>, Vec<String>) = projects.into_iter().partition(|p| readable(p));
+            let (projects, mut unread): (Vec<String>, Vec<String>) = projects.into_iter().partition(|p| readable(p));
+            unread.extend(skipped);
             let worktrees: HashMap<String, Vec<git::Worktree>> = projects
                 .into_iter()
                 .map(|p| {
@@ -354,10 +370,10 @@ impl Desktop {
         cx.spawn(async move |this, cx| {
             let (repos, diffs, tree, worktrees, unread, files, gone) = task.await;
             this.update(cx, |d, cx| {
-                if run != d.git_run {
+                if run != d.git_refresh.run {
                     return;
                 }
-                d.git_done = run;
+                d.git_refresh.done = run;
                 // Before `worktrees` is replaced, while it still places their terminals.
                 for t in &gone {
                     if d.store.is_scratch(t) {
@@ -370,10 +386,19 @@ impl Desktop {
                 keep.extend(d.tree_lookups.since(run));
                 let worktrees = project::refreshed(worktrees, &d.worktrees, &keep);
                 d.renames.relisted(d.worktrees.values().flatten(), worktrees.values().flatten(), Instant::now());
-                let repos_changed = merge_repos(&mut d.repos, repos);
+                let (host_repos, repos): (Vec<_>, Vec<_>) = repos.into_iter().partition(|(c, _)| on_host(c));
+                let (host_tree, tree): (HashMap<_, _>, HashMap<_, _>) = tree.into_iter().partition(|(dir, _)| on_host(&dir.to_string_lossy()));
                 let root = d.explore_root(cx);
-                let tree_changed = d.explorer.update(cx, |e, cx| e.land_tree(tree, root.as_deref().map(std::path::Path::new), cx));
-                let mut changed = !gone.is_empty() || repos_changed || tree_changed || worktrees != d.worktrees;
+                let root = root.as_deref().map(std::path::Path::new);
+                let mut changed = project::Landed::default();
+                changed.note(false, gone.iter().any(|t| !on_host(t)));
+                changed.note(true, gone.iter().any(|t| on_host(t)));
+                changed.note(false, project::trees_changed(&d.worktrees, &worktrees, |p| !on_host(p)));
+                changed.note(true, project::trees_changed(&d.worktrees, &worktrees, on_host));
+                changed.note(false, merge_repos(&mut d.repos, repos));
+                changed.note(true, merge_repos(&mut d.repos, host_repos));
+                changed.note(false, d.explorer.update(cx, |e, cx| e.land_tree(tree, root, cx)));
+                changed.note(true, d.explorer.update(cx, |e, cx| e.land_tree(host_tree, root, cx)));
                 d.worktrees = worktrees;
                 d.activity_changed(cx);
                 if d.screen == Screen::Board {
@@ -381,29 +406,35 @@ impl Desktop {
                 }
                 d.poll_prs(cx);
                 d.detect_gh_account(cx);
-                if d.side == Side::Changes && d.sidebar.read(cx).panel_open() {
+                if d.side == Side::Changes && d.sidebar.read(cx).panel_open() && (hosts || !d.cwd(cx).as_deref().is_some_and(on_host)) {
                     d.load_compare(cx);
                 }
                 for (pane, file) in files {
-                    changed |= d.preview.update(cx, |p, _| p.state.apply(pane, file));
+                    let on = on_host(&file.0);
+                    changed.note(on, d.preview.update(cx, |p, _| p.state.apply(pane, file)));
                 }
                 for (pane, load) in diffs {
-                    changed |= d.diff.apply(pane, load, cx);
+                    changed.note(root_on_host, d.diff.apply(pane, load, cx));
                 }
-                if changed {
+                if let Reach::All(polled) = reach {
+                    d.git_refresh.cadence.finished(polled, changed.hosts);
+                }
+                if changed.any() {
                     cx.notify();
                 }
             })
             .ok();
         })
         .detach();
-        self.refresh_graph(cx);
+        if hosts || !root_on_host {
+            self.refresh_graph(cx);
+        }
     }
 
     /// Reads only the tree on screen, so a switch shows its changes without waiting for `refresh_git` to read every tree.
     pub(crate) fn load_shown_repo(&mut self, cx: &mut Context<Self>) {
         let Some(cwd) = self.cwd(cx) else { return };
-        let (run, untracked) = (self.git_run, self.store.git.untracked);
+        let (run, untracked) = (self.git_refresh.run, self.store.git.untracked);
         let task = cx.background_executor().spawn({
             let cwd = cwd.clone();
             async move { git::read(&hosts::runner_for(&cwd), &cwd, untracked) }
@@ -412,7 +443,7 @@ impl Desktop {
             let repo = task.await;
             this.update(cx, |d, cx| {
                 // A newer refresh or a stage reads the index after this one did.
-                if run == d.git_run && d.cwd(cx).as_ref() == Some(&cwd) && merge_repos(&mut d.repos, vec![(cwd, repo)]) {
+                if run == d.git_refresh.run && d.cwd(cx).as_ref() == Some(&cwd) && merge_repos(&mut d.repos, vec![(cwd, repo)]) {
                     cx.notify();
                 }
             })
@@ -475,6 +506,16 @@ impl Desktop {
         }
         cx.notify();
     }
+}
+
+#[derive(Clone, Copy)]
+enum Reach {
+    ThisMac,
+    All(Option<project::Poll>),
+}
+
+fn on_host(key: &str) -> bool {
+    hosts::split(key).0.is_some()
 }
 
 /// Whether git can read `p` now: it is on this Mac, or on a connected host.

@@ -112,9 +112,231 @@ pub fn tree_of(cwd: &str, worktrees: &Worktrees, tracked: impl Fn(&str) -> bool,
     worktree_of(cwd, worktrees, tracked).map(|w| w.path.clone()).or_else(|| project_of(cwd, &projects(), worktrees).cloned())
 }
 
+/// What a refresh reads of `all`, and what it leaves for a later run: everything when `remote_due`, else only what is on this Mac.
+pub fn reads<T>(all: impl IntoIterator<Item = T>, remote_due: bool, remote: impl Fn(&T) -> bool) -> Reads<T> {
+    let (read, left) = all.into_iter().partition(|item| remote_due || !remote(item));
+    Reads { read, left }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Reads<T> {
+    pub read: Vec<T>,
+    pub left: Vec<T>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Landed {
+    pub this_mac: bool,
+    pub hosts: bool,
+}
+
+impl Landed {
+    pub fn note(&mut self, on_host: bool, changed: bool) {
+        *(if on_host { &mut self.hosts } else { &mut self.this_mac }) |= changed;
+    }
+
+    pub fn any(&self) -> bool {
+        self.this_mac || self.hosts
+    }
+}
+
+pub fn trees_changed(old: &Worktrees, new: &Worktrees, of: impl Fn(&str) -> bool) -> bool {
+    let pick = |all: &Worktrees| all.iter().filter(|(p, _)| of(p)).map(|(p, w)| (p.clone(), w.clone())).collect::<Worktrees>();
+    pick(old) != pick(new)
+}
+
+#[derive(Debug, Default)]
+pub struct GitRefresh {
+    pub run: u64,
+    pub done: u64,
+    pub cadence: GitCadence,
+}
+
+/// When a host's part of `refresh_git` is due: every `base` ticks, backing off to every `MAX_TICKS` while refreshes find nothing there.
+#[derive(Debug, Default)]
+pub struct GitCadence {
+    quiet: u32,
+    last: Option<u64>,
+    epoch: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Poll(u64);
+
+impl GitCadence {
+    const MAX_TICKS: u64 = 30;
+
+    fn interval(&self, base: u64) -> u64 {
+        let base = base.max(1);
+        base.saturating_mul(1u64 << self.quiet.min(8)).min(Self::MAX_TICKS.max(base))
+    }
+
+    pub fn due(&self, tick: u64, base: u64) -> bool {
+        self.last.is_none_or(|last| tick.saturating_sub(last) >= self.interval(base))
+    }
+
+    pub fn started(&mut self, tick: u64) -> Poll {
+        self.last = Some(tick);
+        Poll(self.epoch)
+    }
+
+    pub fn finished(&mut self, polled: Option<Poll>, changed: bool) {
+        match polled {
+            None if changed => self.quiet = 0,
+            None => {}
+            Some(poll) if poll.0 == self.epoch => self.quiet = if changed { 0 } else { self.quiet.saturating_add(1) },
+            Some(_) => {}
+        }
+    }
+
+    /// Something the refresh shows may have changed: the next tick reads at once, at the base interval again.
+    pub fn wake(&mut self) {
+        self.quiet = 0;
+        self.last = None;
+        self.epoch += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn quiet_reads(base: u64, first: u64, until: u64) -> Vec<u64> {
+        let mut cadence = GitCadence::default();
+        let mut reads = Vec::new();
+        for tick in first..=until {
+            if cadence.due(tick, base) {
+                let poll = cadence.started(tick);
+                cadence.finished(Some(poll), tick == first);
+                reads.push(tick);
+            }
+        }
+        reads
+    }
+
+    #[test]
+    fn a_quiet_project_is_read_at_twice_the_gap_each_time_up_to_thirty_ticks() {
+        assert_eq!(quiet_reads(2, 0, 100), [0, 2, 6, 14, 30, 60, 90]);
+    }
+
+    #[test]
+    fn a_base_of_thirty_or_more_is_kept() {
+        assert_eq!(quiet_reads(30, 0, 100), [0, 30, 60, 90]);
+        assert_eq!(quiet_reads(45, 0, 200), [0, 45, 90, 135, 180]);
+    }
+
+    #[test]
+    fn battery_saver_reads_every_ten_then_twenty_then_thirty_ticks() {
+        assert_eq!(quiet_reads(10, 0, 100), [0, 10, 30, 60, 90]);
+    }
+
+    #[test]
+    fn a_change_returns_the_gap_to_the_base() {
+        let mut c = GitCadence::default();
+        for tick in [0, 2, 6] {
+            let poll = c.started(tick);
+            c.finished(Some(poll), false);
+        }
+        assert!(!c.due(13, 2));
+        let poll = c.started(14);
+        c.finished(Some(poll), true);
+        assert!(!c.due(15, 2));
+        assert!(c.due(16, 2));
+    }
+
+    #[test]
+    fn waking_makes_the_next_tick_due_and_returns_the_gap_to_the_base() {
+        let mut c = GitCadence::default();
+        for tick in [0, 2, 6, 14, 30] {
+            let poll = c.started(tick);
+            c.finished(Some(poll), false);
+        }
+        assert!(!c.due(31, 2));
+        c.wake();
+        assert!(c.due(31, 2));
+        let poll = c.started(31);
+        c.finished(Some(poll), false);
+        assert!(!c.due(32, 2));
+        assert!(c.due(35, 2));
+    }
+
+    #[test]
+    fn the_gap_stops_growing_however_many_refreshes_find_nothing() {
+        let mut c = GitCadence::default();
+        let poll = c.started(0);
+        for _ in 0..1000 {
+            c.finished(Some(poll), false);
+        }
+        assert!(!c.due(29, 2));
+        assert!(c.due(30, 2));
+    }
+
+    #[test]
+    fn refreshes_the_poll_did_not_begin_never_grow_the_gap() {
+        let mut c = GitCadence::default();
+        let poll = c.started(0);
+        c.finished(Some(poll), true);
+        for _ in 0..10 {
+            c.finished(None, false);
+        }
+        assert!(c.due(2, 2));
+    }
+
+    #[test]
+    fn a_refresh_the_poll_did_not_begin_that_finds_a_change_returns_the_gap_to_the_base() {
+        let mut c = GitCadence::default();
+        for tick in [0, 2, 6, 14] {
+            let poll = c.started(tick);
+            c.finished(Some(poll), false);
+        }
+        assert!(!c.due(16, 2));
+        c.finished(None, true);
+        assert!(c.due(16, 2));
+    }
+
+    #[test]
+    fn a_poll_already_under_way_when_woken_does_not_undo_the_wake() {
+        let mut c = GitCadence::default();
+        for tick in [0, 2, 6] {
+            let poll = c.started(tick);
+            c.finished(Some(poll), false);
+        }
+        let in_flight = c.started(14);
+        c.wake();
+        c.finished(Some(in_flight), false);
+        assert!(c.due(15, 2));
+        let poll = c.started(15);
+        c.finished(Some(poll), false);
+        assert!(c.due(19, 2));
+        assert!(!c.due(18, 2));
+    }
+
+    #[test]
+    fn a_refresh_right_after_a_wake_that_finds_nothing_leaves_the_gap_at_the_base() {
+        let mut c = GitCadence::default();
+        for tick in [0, 2, 6] {
+            let poll = c.started(tick);
+            c.finished(Some(poll), false);
+        }
+        c.wake();
+        c.finished(None, false);
+        let poll = c.started(7);
+        c.finished(Some(poll), false);
+        assert!(!c.due(8, 2));
+        assert!(c.due(11, 2));
+    }
+
+    #[test]
+    fn a_change_counts_toward_the_side_it_was_found_on() {
+        let mut landed = Landed::default();
+        landed.note(true, false);
+        landed.note(false, true);
+        assert_eq!(landed, Landed { this_mac: true, hosts: false });
+        landed.note(true, true);
+        landed.note(false, false);
+        assert_eq!(landed, Landed { this_mac: true, hosts: true });
+        assert!(!Landed::default().any());
+    }
 
     fn trees(project: &str, paths: &[&str]) -> Worktrees {
         let list = paths
@@ -127,6 +349,54 @@ mod tests {
 
     fn list(paths: &[&str]) -> Vec<String> {
         paths.iter().map(|p| p.to_string()).collect()
+    }
+
+    fn on_host(key: &str) -> bool {
+        key.starts_with("//")
+    }
+
+    #[test]
+    fn a_run_not_due_for_hosts_reads_only_this_mac_and_leaves_the_rest() {
+        let all = list(&["/a/foo", "//devbox/app", "/a/bar", "//box2/x"]);
+        assert_eq!(reads(all.clone(), false, |k| on_host(k)), Reads { read: list(&["/a/foo", "/a/bar"]), left: list(&["//devbox/app", "//box2/x"]) });
+        assert_eq!(reads(all.clone(), true, |k| on_host(k)), Reads { read: all, left: Vec::new() });
+    }
+
+    #[test]
+    fn with_nothing_on_a_host_every_run_reads_all_in_order_and_leaves_nothing() {
+        let all = list(&["/b", "/a", "/c"]);
+        for due in [true, false] {
+            assert_eq!(reads(all.clone(), due, |k| on_host(k)), Reads { read: all.clone(), left: Vec::new() });
+        }
+    }
+
+    #[test]
+    fn worktrees_of_a_host_left_unread_stay_listed_and_their_trees_are_not_gone() {
+        let mut old = trees("/a/foo", &["/a/foo", "/a/wt"]);
+        old.extend(trees("//devbox/app", &["//devbox/app", "//devbox/wt"]));
+        let projects = reads(list(&["/a/foo", "//devbox/app"]), false, |k| on_host(k));
+        let listed: Worktrees = projects.read.iter().map(|p| (p.clone(), old[p].clone())).collect();
+        let known = reads(list(&["/a/wt", "//devbox/wt"]), false, |k| on_host(k)).read;
+        let unvisited = |t: &str| {
+            assert!(!on_host(t), "{t} is on a host this run didn't read");
+            false
+        };
+        assert_eq!(vanished(known, &listed, unvisited), ["/a/wt"; 0]);
+        let kept = refreshed(listed, &old, &projects.left);
+        assert_eq!(kept, old);
+        assert!(!trees_changed(&old, &kept, on_host));
+    }
+
+    #[test]
+    fn only_the_hosts_worktrees_count_toward_a_hosts_change() {
+        let old = trees("/a/foo", &["/a/foo"]);
+        let mut new = old.clone();
+        new.extend(trees("//devbox/app", &["//devbox/app"]));
+        assert!(trees_changed(&old, &new, on_host));
+        assert!(!trees_changed(&old, &new, |k| !on_host(k)));
+        let local = trees("/a/foo", &["/a/foo", "/a/wt"]);
+        assert!(!trees_changed(&old, &local, on_host));
+        assert!(trees_changed(&old, &local, |k| !on_host(k)));
     }
 
     #[test]

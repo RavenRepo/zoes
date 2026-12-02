@@ -184,6 +184,11 @@ impl Desktop {
             self.removals.forget(host);
         }
         self.agents.apply_from(host, ev);
+        if let (Some(before), Some(project)) = (&listed, &self.project)
+            && turn_changed(before, &self.agents.list, |cwd| self.project_of(cwd, &self.projects(cx)) == Some(project))
+        {
+            self.git_refresh.cadence.wake();
+        }
         self.chat_entries_steered(cx);
         if let Some(agent) = paged {
             self.handoff_paged(&agent, window, cx);
@@ -393,6 +398,11 @@ pub(crate) fn exited_terminal(list: &[Summary], ev: &Event) -> Option<String> {
     (a.status == "closed" && known.restore != "failed").then(|| known.terminal_id.clone())
 }
 
+fn turn_changed(before: &[Summary], after: &[Summary], in_project: impl Fn(&str) -> bool) -> bool {
+    let started_or_moved = after.iter().any(|a| before.iter().find(|b| b.id == a.id).is_none_or(|b| Status::of(b) != Status::of(a)) && in_project(&a.cwd));
+    started_or_moved || before.iter().any(|b| !after.iter().any(|a| a.id == b.id) && in_project(&b.cwd))
+}
+
 /// The agents `before` held that `after` doesn't: closed, or left out of a host's full list after a reconnect.
 fn gone(before: &[Summary], after: &[Summary]) -> Vec<String> {
     before.iter().filter(|a| !after.iter().any(|x| x.id == a.id)).map(|a| a.id.clone()).collect()
@@ -413,7 +423,7 @@ pub(crate) fn upgrade_toast(prev: Option<&Host>, next: &Host) -> Option<String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{ALLOW, Alerts, DENY, Notice, body, exited_terminal, gone, stop_failed, upgrade_toast, wants_banner};
+    use super::{ALLOW, Alerts, DENY, Notice, body, exited_terminal, gone, stop_failed, turn_changed, upgrade_toast, wants_banner};
     use crate::status::Status;
     use agents::{Agents, Event, Host, Permission, Summary};
     use store::Notifications;
@@ -430,6 +440,21 @@ mod tests {
         assert_eq!(gone(&before, &after.list), ["a", "c"]);
         after.apply_from(None, Event::Agent(Box::new(agent("b", "closed"))));
         assert_eq!(gone(&before[1..2], &after.list), ["b"]);
+    }
+
+    #[test]
+    fn a_turn_starting_or_ending_in_the_project_is_a_change_but_a_push_that_leaves_status_alone_is_not() {
+        let in_app = |cwd: &str| cwd.starts_with("/app");
+        let at = |id: &str, status: &str, cwd: &str| Summary { cwd: cwd.into(), ..agent(id, status) };
+        let before = [at("a", "idle", "/app"), at("b", "working", "/other")];
+        let titled = Summary { title: "renamed".into(), ..at("a", "idle", "/app") };
+        assert!(!turn_changed(&before, &[titled, before[1].clone()], in_app));
+        assert!(turn_changed(&before, &[at("a", "working", "/app"), before[1].clone()], in_app));
+        assert!(turn_changed(&before, &[at("a", "idle", "/app"), at("b", "idle", "/other")], |_| true));
+        assert!(!turn_changed(&before, &[at("a", "idle", "/app"), at("b", "idle", "/other")], in_app));
+        assert!(turn_changed(&before, &[before[0].clone(), before[1].clone(), at("c", "working", "/app")], in_app));
+        assert!(turn_changed(&before, &[before[1].clone()], in_app));
+        assert!(!turn_changed(&before, &[before[0].clone()], in_app));
     }
 
     #[test]

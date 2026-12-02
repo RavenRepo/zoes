@@ -653,6 +653,7 @@ impl Desktop {
     pub(crate) fn chat_command(&mut self, agent: &str, c: Command, cx: &mut Context<Self>) {
         match c {
             Command::Send(text) => {
+                self.git_refresh.cadence.wake();
                 let working = self.agents.get(agent).is_some_and(|a| self.chat_busy(a, cx));
                 if working && self.agents.holds_queue(agent) {
                     self.outbox.prompt_queued(agent, &text);

@@ -108,8 +108,7 @@ pub struct Desktop {
     pub(crate) open_in: Entity<OpenIn>,
     pub(crate) browsers: Browsers,
     pub(crate) explorer: Entity<Explorer>,
-    pub(crate) git_run: u64,
-    pub(crate) git_done: u64,
+    pub(crate) git_refresh: ::project::GitRefresh,
     pub(crate) activity: Entity<Activity>,
     pub(crate) handoff: Entity<crate::handoff::HandoffState>,
     pub(crate) automations: Entity<Automations>,
@@ -253,6 +252,7 @@ impl Desktop {
                 }
                 if window.is_window_active() {
                     this.reload_themes(cx);
+                    this.git_refresh.cadence.wake();
                 }
             }),
             cx.observe_window_appearance(window, |this, window, cx| this.set_appearance(window.appearance(), window, cx)),
@@ -328,8 +328,7 @@ impl Desktop {
             graph,
             commit: Commits::default(),
             explorer,
-            git_run: 0,
-            git_done: 0,
+            git_refresh: ::project::GitRefresh::default(),
             toasts,
             root,
             terminal: TerminalViewState::new(cx),
@@ -404,6 +403,7 @@ impl Desktop {
         self.screen = Screen::Sessions;
         self.new_form.update(cx, |f, cx| f.set_shown(false, cx));
         self.worktree = Some(tree.to_string());
+        self.git_refresh.cadence.wake();
     }
 
     pub fn select_project(&mut self, p: String, cx: &mut Context<Self>) {
@@ -437,6 +437,7 @@ impl Desktop {
         self.new_form.update(cx, |f, cx| f.set_shown(false, cx));
         if moved || self.worktree != tree {
             self.worktree = tree;
+            self.git_refresh.cadence.wake();
             self.refresh_git(cx);
             self.load_shown_repo(cx);
             self.load_explorer_root(cx);

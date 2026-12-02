@@ -620,7 +620,7 @@ impl Desktop {
         self.sync_changes(cx);
         self.sync_explorer(cx);
         // Drops refreshes already running: they read the index from before this change.
-        self.git_run += 1;
+        self.git_refresh.run += 1;
         cx.notify();
         let task = cx.background_executor().spawn(async move { git::set_staged(&hosts::runner_for(&cwd), &cwd, &paths, staged) });
         cx.spawn(async move |this, cx| {

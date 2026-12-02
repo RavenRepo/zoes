@@ -682,6 +682,16 @@ mod tests {
     }
 
     #[test]
+    fn folders_a_refresh_left_unread_keep_their_listing() {
+        let host = PathBuf::from("//devbox/r");
+        let open = HashMap::from([(host.clone(), vec![entry(false, "//devbox/r/a.rs")]), ("/r".into(), vec![entry(false, "/r/a.rs")])]);
+        let fresh = HashMap::from([("/r".into(), vec![entry(false, "/r/b.rs")])]);
+        let tree = merge_tree(fresh, &open, Some(&host));
+        assert_eq!(tree[&host], vec![entry(false, "//devbox/r/a.rs")]);
+        assert_eq!(tree[Path::new("/r")], vec![entry(false, "/r/b.rs")]);
+    }
+
+    #[test]
     fn a_refresh_brings_the_root_listing_even_before_anything_is_open() {
         let fresh = HashMap::from([("/r".into(), vec![entry(false, "/r/a.rs")]), ("/old".into(), vec![entry(false, "/old/b.rs")])]);
         let tree = merge_tree(fresh.clone(), &HashMap::new(), Some(Path::new("/r")));

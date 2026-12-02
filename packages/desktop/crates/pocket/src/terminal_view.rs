@@ -255,6 +255,7 @@ impl Desktop {
             drop(t);
             cx.notify();
         }
+        self.git_refresh.cadence.wake();
         self.daemon.input(pane, bytes);
     }
 

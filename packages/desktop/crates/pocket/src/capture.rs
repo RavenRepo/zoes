@@ -2169,7 +2169,7 @@ fn reset(d: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>) {
 async fn settle(cx: &mut AsyncApp, window: AnyWindowHandle, desktop: &Entity<Desktop>, ms: u64) {
     cx.background_executor().timer(Duration::from_millis(ms)).await;
     for _ in 0..50 {
-        if desktop.read_with(cx, |d, cx| d.git_done == d.git_run && !d.graph.read(cx).busy()) {
+        if desktop.read_with(cx, |d, cx| d.git_refresh.done == d.git_refresh.run && !d.graph.read(cx).busy()) {
             break;
         }
         cx.background_executor().timer(Duration::from_millis(100)).await;
