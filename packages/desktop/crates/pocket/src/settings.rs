@@ -385,8 +385,6 @@ pub struct Settings {
     pub(crate) starting: Option<std::time::Instant>,
     pub(crate) glass: Entity<SliderState>,
     pub(crate) background_dim: Entity<SliderState>,
-    /// What `logs/telemetry.jsonl` last held, newest first, read when the Privacy page opens.
-    pub(crate) sent: Vec<telemetry::Record>,
     pub(crate) store: Arc<Store>,
     pub(crate) live: Arc<::agents::Agents>,
     pub(crate) side: Side,
@@ -475,7 +473,6 @@ impl Settings {
             starting: None,
             glass,
             background_dim,
-            sent: Vec::new(),
             store: Arc::new(store.settings_view()),
             live: Arc::default(),
             side: Side::default(),
@@ -1431,24 +1428,6 @@ impl Desktop {
         if section == Section::Accounts {
             self.refresh_accounts(cx);
         }
-        if section == Section::Privacy {
-            self.load_sent(cx);
-        }
-    }
-
-    fn load_sent(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = cx.try_global::<crate::privacy::Reports>().map(|r| r.0.log_path().to_path_buf()) else { return };
-        cx.spawn(async move |this, cx| {
-            let sent = cx.background_executor().spawn(async move { telemetry::log::recent(&path, 20) }).await;
-            this.update(cx, |d, cx| {
-                d.settings.update(cx, |s, cx| {
-                    s.sent = sent;
-                    cx.notify();
-                })
-            })
-            .ok();
-        })
-        .detach();
     }
 
     pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
