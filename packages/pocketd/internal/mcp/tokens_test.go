@@ -3,6 +3,7 @@ package mcp
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"pocketd/internal/orch"
 )
@@ -51,5 +52,57 @@ func TestAFreshTokenForATerminalRevokesItsOlderOnes(t *testing.T) {
 	}
 	if _, err := tokens.Resolve(other); err != nil {
 		t.Errorf("another terminal's token: %v", err)
+	}
+}
+
+func TestALiveSessionsTokenOutlastsADayIdleWhileAClosedOnesExpires(t *testing.T) {
+	store, err := orch.OpenPath(filepath.Join(t.TempDir(), "orchestrator.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	tokens := NewTokens(store)
+	tokens.Live = func(terminal string) bool { return terminal == "live" }
+	live, _ := tokens.Issue("live", "claude")
+	gone, _ := tokens.Issue("gone", "claude")
+	start := time.Now()
+	tokens.now = func() time.Time { return start.Add(IdleExpiry + time.Hour) }
+	if _, err := tokens.Resolve(live); err != nil {
+		t.Errorf("a live session's token after a day idle: %v", err)
+	}
+	if _, err := tokens.Resolve(gone); err != ErrBadToken {
+		t.Errorf("a closed session's token after a day idle still works: %v", err)
+	}
+	tokens.now = func() time.Time { return start.Add(IdleExpiry + 2*time.Hour) }
+	if _, err := tokens.Resolve(live); err != nil {
+		t.Errorf("a live session's token an hour after its renewal: %v", err)
+	}
+}
+
+func TestATokenThatExpiredComesBackWhileItsSessionIsLive(t *testing.T) {
+	store, err := orch.OpenPath(filepath.Join(t.TempDir(), "orchestrator.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	tokens := NewTokens(store)
+	live := false
+	tokens.Live = func(string) bool { return live }
+	token, _ := tokens.Issue("t1", "claude")
+	start := time.Now()
+	tokens.now = func() time.Time { return start.Add(IdleExpiry + time.Hour) }
+	if _, err := tokens.Resolve(token); err != ErrBadToken {
+		t.Fatalf("a day idle with no live session: %v", err)
+	}
+	live = true
+	if _, err := tokens.Resolve(token); err != nil {
+		t.Errorf("once its session is live: %v", err)
+	}
+	stale := token
+	if token, _ = tokens.Issue("t1", "claude"); token == stale {
+		t.Fatal("same token issued twice")
+	}
+	if _, err := tokens.Resolve(stale); err != ErrBadToken {
+		t.Errorf("a revoked token of a live session still works: %v", err)
 	}
 }

@@ -22,6 +22,9 @@ const IdleExpiry = 24 * time.Hour
 type Tokens struct {
 	store *orch.Store
 	now   func() time.Time
+	// Live says whether terminal still runs a session. Its token never idles out: the
+	// session keeps the config it was launched with, and only a relaunch writes a new one.
+	Live func(terminal string) bool
 
 	mu   sync.Mutex
 	seen map[string]time.Time // last use in this process, on the monotonic clock
@@ -63,7 +66,8 @@ type Grant struct {
 var ErrBadToken = errors.New("bad or expired token")
 
 // Resolve checks token and marks it alive. A token idle past IdleExpiry, by
-// wall clock or by the monotonic clock, whichever says longer, expires.
+// wall clock or by the monotonic clock, whichever says longer, expires unless
+// its terminal is Live, which also brings back one that expired before.
 func (t *Tokens) Resolve(token string) (Grant, error) {
 	if token == "" {
 		return Grant{}, ErrBadToken
@@ -73,7 +77,7 @@ func (t *Tokens) Resolve(token string) (Grant, error) {
 	var last int64
 	var expired, revoked bool
 	err := t.store.DB().QueryRow(`SELECT session_id, agent, last_alive, expired, revoked FROM tokens WHERE hash = ?`, h).Scan(&g.Terminal, &g.Agent, &last, &expired, &revoked)
-	if errors.Is(err, sql.ErrNoRows) || expired || revoked {
+	if errors.Is(err, sql.ErrNoRows) || revoked {
 		return Grant{}, ErrBadToken
 	}
 	if err != nil {
@@ -87,15 +91,22 @@ func (t *Tokens) Resolve(token string) (Grant, error) {
 	}
 	t.seen[h] = now
 	t.mu.Unlock()
-	if idle > IdleExpiry {
-		t.store.Tx(func(tx *orch.Tx) error {
-			_, err := tx.Exec(`UPDATE tokens SET expired = 1 WHERE hash = ?`, h)
-			return err
-		})
+	stale := expired || idle > IdleExpiry
+	if stale && (t.Live == nil || !t.Live(g.Terminal)) {
+		if !expired {
+			t.store.Tx(func(tx *orch.Tx) error {
+				_, err := tx.Exec(`UPDATE tokens SET expired = 1 WHERE hash = ?`, h)
+				return err
+			})
+		}
 		return Grant{}, ErrBadToken
 	}
+	renew := `UPDATE tokens SET last_alive = ? WHERE hash = ?`
+	if stale {
+		renew = `UPDATE tokens SET last_alive = ?, expired = 0 WHERE hash = ?`
+	}
 	t.store.Tx(func(tx *orch.Tx) error {
-		_, err := tx.Exec(`UPDATE tokens SET last_alive = ? WHERE hash = ?`, now.UnixMilli(), h)
+		_, err := tx.Exec(renew, now.UnixMilli(), h)
 		return err
 	})
 	return g, nil

@@ -77,6 +77,7 @@ func openOrchestrator(home string, settings *config.Settings, reg *agent.Registr
 		}
 	}
 	o.host = &orchhost.Host{Registry: reg, Tokens: mcp.NewTokens(store), StateDir: filepath.Join(home, "state")}
+	o.host.Tokens.Live = func(terminal string) bool { _, ok := o.host.SessionIn(terminal); return ok }
 	if o.ln != nil {
 		o.host.URL = fmt.Sprintf("http://127.0.0.1:%d/mcp", port)
 		mcp.HookBase = fmt.Sprintf("http://127.0.0.1:%d", port)

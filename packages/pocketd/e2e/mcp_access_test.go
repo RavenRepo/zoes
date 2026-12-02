@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"pocketd/internal/ops"
 )
@@ -37,6 +39,28 @@ func TestAnMCPTokenOfASessionThatClosedIsRefusedWith401(t *testing.T) {
 	h.Ops().Send(ops.Msg{Op: "close", ID: term})
 	phone.WaitStatus(agent, "closed")
 	h.eventually("its token revoked", func() bool { return toolsListStatus(t, url, auth) == http.StatusUnauthorized })
+}
+
+func TestAnMCPTokenOfASessionStillRunningWorksAfterADayIdle(t *testing.T) {
+	h, _, term, _ := chatClaude(t)
+	url, auth := anywhereOf(t, h, term)
+	if got := toolsListStatus(t, url, auth); got != http.StatusOK {
+		t.Fatalf("fresh: status %d", got)
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(h.Home, "state", "orchestrator.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	dayAgo := time.Now().Add(-25 * time.Hour).UnixMilli()
+	for _, set := range []string{"last_alive = ?", "last_alive = ?, expired = 1"} {
+		if _, err := db.Exec(`UPDATE tokens SET `+set+` WHERE session_id = ? AND revoked = 0`, dayAgo, term); err != nil {
+			t.Fatal(err)
+		}
+		if got := toolsListStatus(t, url, auth); got != http.StatusOK {
+			t.Errorf("after SET %s: status %d, want 200", set, got)
+		}
+	}
 }
 
 func TestAStartThatResumesNoAgentsRevokesTheTokensOfTheSessionsItClosesAndRemovesTheirConfig(t *testing.T) {
