@@ -120,7 +120,8 @@ pub fn trash(path: &Path) -> Option<PathBuf> {
 }
 
 /// Moves `path` to the Trash of the pocketd `client` reaches: where it landed, `None` when that pocketd isn't there,
-/// refused or didn't answer in time, or when `path` isn't UTF-8 and so can't be named to it.
+/// refused, didn't answer in time or answered without saying where it landed, or when `path` isn't UTF-8 and so can't
+/// be named to it.
 #[cfg(any(target_os = "linux", all(test, unix)))]
 fn trash_by(client: &hosts::remote::Client, path: &Path) -> Option<PathBuf> {
     client.trash_raw(path.to_str()?).ok().filter(|p| !p.is_empty()).map(PathBuf::from)
@@ -369,7 +370,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn a_reply_that_doesnt_say_where_the_file_landed_trashes_nothing() {
+    fn a_reply_that_doesnt_say_where_the_file_landed_gives_none() {
         let client = pocketd("unnamed", |m| Some(serde_json::json!({"ev": "fs.trash", "id": m["id"]})));
         assert_eq!(super::trash_by(&client, Path::new("/w/app/notes.md")), None);
     }
