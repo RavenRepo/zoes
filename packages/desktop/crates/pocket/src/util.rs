@@ -123,7 +123,7 @@ pub fn trash(path: &Path) -> Option<PathBuf> {
 /// refused or didn't answer in time, or when `path` isn't UTF-8 and so can't be named to it.
 #[cfg(any(target_os = "linux", all(test, unix)))]
 fn trash_by(client: &hosts::remote::Client, path: &Path) -> Option<PathBuf> {
-    client.trash_raw(path.to_str()?).ok().map(PathBuf::from)
+    client.trash_raw(path.to_str()?).ok().filter(|p| !p.is_empty()).map(PathBuf::from)
 }
 
 /// How long a commit, push or `gh` call on a host gets.
@@ -356,11 +356,22 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_name_that_isnt_utf8_is_never_sent_to_pocketd() {
-        let client =
-            pocketd("non-utf8", |m| Some(serde_json::json!({"ev": "fs.trash", "id": m["id"], "trashed": "/home/me/.local/share/Trash/files/note-\u{FFFD}"})));
+        let sock = std::env::temp_dir().join(format!("pocket-trash-non-utf8-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock);
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client = hosts::remote::Client::new("local", sock.clone());
         assert_eq!(super::trash_by(&client, Path::new(OsStr::from_bytes(b"/w/app/note-\xFF"))), None);
-        // The stand-in unlinks its socket once something connects, so finding it here means nothing asked.
-        assert!(std::fs::remove_file(std::env::temp_dir().join(format!("pocket-trash-non-utf8-{}.sock", std::process::id()))).is_ok());
+        let connected = listener.accept().map(|_| ()).map_err(|e| e.kind());
+        std::fs::remove_file(&sock).unwrap();
+        assert_eq!(connected, Err(std::io::ErrorKind::WouldBlock));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_reply_that_doesnt_say_where_the_file_landed_trashes_nothing() {
+        let client = pocketd("unnamed", |m| Some(serde_json::json!({"ev": "fs.trash", "id": m["id"]})));
+        assert_eq!(super::trash_by(&client, Path::new("/w/app/notes.md")), None);
     }
 
     #[test]
