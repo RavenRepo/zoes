@@ -119,11 +119,11 @@ pub fn trash(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Has the pocketd `client` reaches move `path` to its Trash: where it landed, `None` when that pocketd isn't there,
-/// refused or didn't answer in time.
+/// Moves `path` to the Trash of the pocketd `client` reaches: where it landed, `None` when that pocketd isn't there,
+/// refused or didn't answer in time, or when `path` isn't UTF-8 and so can't be named to it.
 #[cfg(any(target_os = "linux", all(test, unix)))]
 fn trash_by(client: &hosts::remote::Client, path: &Path) -> Option<PathBuf> {
-    client.trash(&path.to_string_lossy()).ok().map(|key| PathBuf::from(hosts::split(&key).1))
+    client.trash_raw(path.to_str()?).ok().map(PathBuf::from)
 }
 
 /// How long a commit, push or `gh` call on a host gets.
@@ -189,7 +189,9 @@ mod tests {
     use super::{ago, ago_long, drawn_cards, first_line, folder, initials, list_dir, mark, tilde, tilde_in, untilde_in};
     #[cfg(unix)]
     use std::{
+        ffi::OsStr,
         io::{BufRead, BufReader, Write},
+        os::unix::ffi::OsStrExt,
         path::Path,
     };
     use store::ProjectIcon;
@@ -339,6 +341,26 @@ mod tests {
     fn a_pocketd_that_hangs_up_before_answering_trashes_nothing() {
         let client = pocketd("hangup", |_| None);
         assert_eq!(super::trash_by(&client, Path::new("/w/app/notes.md")), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_backslash_in_a_file_name_stays_in_where_it_landed() {
+        let client = pocketd("backslash", |m| {
+            assert_eq!(m["path"].as_str(), Some(r"/w/app/a\b.txt"));
+            Some(serde_json::json!({"ev": "fs.trash", "id": m["id"], "trashed": r"/home/me/.local/share/Trash/files/a\b.txt"}))
+        });
+        assert_eq!(super::trash_by(&client, Path::new(r"/w/app/a\b.txt")), Some(r"/home/me/.local/share/Trash/files/a\b.txt".into()));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_name_that_isnt_utf8_is_never_sent_to_pocketd() {
+        let client =
+            pocketd("non-utf8", |m| Some(serde_json::json!({"ev": "fs.trash", "id": m["id"], "trashed": "/home/me/.local/share/Trash/files/note-\u{FFFD}"})));
+        assert_eq!(super::trash_by(&client, Path::new(OsStr::from_bytes(b"/w/app/note-\xFF"))), None);
+        // The stand-in unlinks its socket once something connects, so finding it here means nothing asked.
+        assert!(std::fs::remove_file(std::env::temp_dir().join(format!("pocket-trash-non-utf8-{}.sock", std::process::id()))).is_ok());
     }
 
     #[test]
