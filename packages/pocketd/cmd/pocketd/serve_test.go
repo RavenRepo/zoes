@@ -96,9 +96,9 @@ func TestStoppingTheKeeperReleasesItsHoldBeforeReturning(t *testing.T) {
 	}
 }
 
-type countSleeper struct{ released atomic.Int32 }
+type countSleeper struct{ holds, released atomic.Int32 }
 
-func (s *countSleeper) Hold(context.Context, string) error { return nil }
+func (s *countSleeper) Hold(context.Context, string) error { s.holds.Add(1); return nil }
 func (s *countSleeper) Release() error                     { s.released.Add(1); return nil }
 
 func TestAShutdownJoinsTheKeeperAFailedUpgradeResumed(t *testing.T) {
@@ -147,6 +147,28 @@ func TestAShutdownJoinsTheKeeperAFailedUpgradeResumed(t *testing.T) {
 	}
 	if err := join(); err != nil { // a second join, as a deferred one after an explicit stop, returns at once
 		t.Fatal(err)
+	}
+}
+
+func TestAnUpgradeThatFailsAfterAShutdownJoinedStartsNoKeeper(t *testing.T) {
+	s := &countSleeper{}
+	k := &awake.Keeper{S: s, Enabled: func() bool { return true }, Linger: func() time.Duration { return time.Hour }, After: time.After}
+	kick := make(chan struct{}, 1)
+	busy := func() bool { return true }
+	ctx := context.Background()
+	handover, resume, join := overExec(ctx, k, kick, busy, keep(ctx, k, kick, busy), func() {}, func() {})
+	if err := handover(); err != nil {
+		t.Fatal(err)
+	}
+	if err := join(); err != nil {
+		t.Fatal(err)
+	}
+
+	resume() // the exec failed while pocketd was already shutting down
+
+	time.Sleep(300 * time.Millisecond)
+	if got := s.holds.Load(); got != 0 {
+		t.Fatalf("%d holds, want none: nothing would join the keeper that took them", got)
 	}
 }
 

@@ -976,24 +976,29 @@ func keep(ctx context.Context, k *awake.Keeper, kick <-chan struct{}, busy func(
 // fails, or the keeper couldn't let go and the upgrade stops before the exec, resume runs it
 // again and kicks it; it starts from any hold it couldn't let go. join stops whichever keeper
 // is current, so a shutdown gives a stopped or EOF-deaf helper its kill too: pocketd's exit
-// alone closes cat's stdin, which doesn't end one.
+// alone closes cat's stdin, which doesn't end one. Once join has run, resume starts no keeper.
 func overExec(ctx context.Context, k *awake.Keeper, kick chan struct{}, busy func() bool, stop func() error, handover, resume func()) (_ func() error, _ func(), join func() error) {
 	var mu sync.Mutex // the upgrade swaps stop while a shutdown may join it
-	current := func() func() error {
+	joined := false
+	current := func(joining bool) func() error {
 		mu.Lock()
 		defer mu.Unlock()
+		joined = joined || joining
 		return stop
 	}
-	return func() error { handover(); return current()() }, func() {
+	again := func() {
 		resume()
 		mu.Lock()
-		stop = keep(ctx, k, kick, busy)
+		if !joined { // else pocketd is on its way out, and nothing would join a new keeper
+			stop = keep(ctx, k, kick, busy)
+		}
 		mu.Unlock()
 		select {
 		case kick <- struct{}{}:
 		default:
 		}
-	}, func() error { return current()() }
+	}
+	return func() error { handover(); return current(false)() }, again, func() error { return current(true)() }
 }
 
 // tick marks each minute pocketd is up while keeping the Mac awake; stats reads gaps as unreachable time.
