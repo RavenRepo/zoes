@@ -14,9 +14,11 @@ type fakeSleeper struct {
 	fail  *atomic.Bool // Hold fails while set
 }
 
+// Hold reads fail before it reports the call, so a test that has seen the call can change fail without racing this one.
 func (s fakeSleeper) Hold(context.Context, string) error {
+	fail := s.fail.Load()
 	s.calls <- "hold"
-	if s.fail.Load() {
+	if fail {
 		return errors.New("refused")
 	}
 	return nil
@@ -282,4 +284,24 @@ func TestKeeperKeepsThePendingRetryWhenAKicksHoldFails(t *testing.T) {
 	r.lost <- struct{}{}
 	r.expect(t, "release")
 	r.retried(t, 2*time.Second)
+}
+
+func TestKeeperKeepsRetryingWhileAWantedHoldKeepsFailing(t *testing.T) {
+	r := start(t)
+	r.fail.Store(true)
+	r.set(true) // the first kick's failed Hold arms a retry; the second's keeps it
+	r.expect(t, "hold")
+	r.expect(t, "hold")
+	retry := r.retried(t, time.Second)
+	retry <- time.Now()
+	r.expect(t, "hold")
+	retry = r.retried(t, 2*time.Second)
+	r.fail.Store(false)
+	retry <- time.Now()
+	r.expect(t, "hold")
+	r.set(true)
+	r.none(t)
+	if got := r.heldNow(t); len(got) != 1 || !got[0] {
+		t.Fatalf("OnHeld %v, want [true]", got)
+	}
 }

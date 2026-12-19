@@ -34,8 +34,9 @@ const retryFirst, retryMost = time.Second, time.Minute
 // A Sleeper that can lose its hold on its own says so on Lost(); Run then reports
 // the hold gone and checks again after a backoff. A kick still checks at once. One that takes the
 // hold back drops the pending retry; one after which nothing wants a hold (keeping awake off, or
-// nothing busy) drops it and starts the backoff over, as does stopping Run. Only a kick whose
-// Hold failed keeps it. Stopping Run also ends a Hold in progress, and returns what Release says:
+// nothing busy) drops it and starts the backoff over, as does stopping Run. A Hold that failed,
+// on a kick or a retry, keeps the pending retry or arms the next, so Run keeps trying while a
+// hold is wanted and missing. Stopping Run also ends a Hold in progress, and returns what Release says:
 // an error means S may still own a child, which an exec would leave unreaped.
 func (k *Keeper) Run(ctx context.Context, kick <-chan struct{}, busy func() bool) error {
 	var linger, retry <-chan time.Time
@@ -81,14 +82,20 @@ func (k *Keeper) Run(ctx context.Context, kick <-chan struct{}, busy func() bool
 		}
 		return false
 	}
+	arm := func() {
+		retry = k.After(wait)
+		wait = min(2*wait, retryMost)
+	}
 	// settle drops a pending retry the check made moot: once held, or once nothing wants a hold, when
-	// the next loss starts the backoff over. A wanted Hold that failed keeps the retry.
+	// the next loss starts the backoff over. A wanted Hold that failed keeps the retry, or arms one.
 	settle := func(wanted bool) {
-		if !wanted {
-			wait = retryFirst
-		}
-		if k.held || !wanted {
+		switch {
+		case !wanted:
+			retry, wait = nil, retryFirst
+		case k.held:
 			retry = nil
+		case retry == nil:
+			arm()
 		}
 	}
 	for {
@@ -104,8 +111,7 @@ func (k *Keeper) Run(ctx context.Context, kick <-chan struct{}, busy func() bool
 			linger = nil
 			set(false)
 			if retry == nil {
-				retry = k.After(wait)
-				wait = min(2*wait, retryMost)
+				arm()
 			}
 		case <-retry:
 			retry = nil
