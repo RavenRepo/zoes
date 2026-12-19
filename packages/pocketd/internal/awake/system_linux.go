@@ -99,7 +99,8 @@ func (s *Logind) start(ctx context.Context, what, reason string) error {
 		return err
 	}
 	var stderr bytes.Buffer
-	cmd := exec.Command(s.Path, "--what="+what, "--who=pocketd", "--why="+reason, "--mode=block", "cat")
+	// --no-ask-password: polkit refuses at once rather than ask a desktop agent for a password nobody gives.
+	cmd := exec.Command(s.Path, "--what="+what, "--who=pocketd", "--why="+reason, "--mode=block", "--no-ask-password", "cat")
 	cmd.Stderr = &stderr
 	// A grandchild still holding stderr mustn't keep Wait, and so the reaper, from returning once the child exits.
 	cmd.WaitDelay = answerWithin
