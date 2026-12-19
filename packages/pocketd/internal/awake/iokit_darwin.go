@@ -42,6 +42,11 @@ func (s *IOKit) Hold(ctx context.Context, reason string) error {
 		return fmt.Errorf("IOPMAssertionCreateWithName: %#x", uint32(r))
 	}
 	s.held = true
+	if err := ctx.Err(); err != nil {
+		// A cancel wins over a grant that raced it. One Release can't drop stays held for the next Release.
+		s.Release()
+		return err
+	}
 	return nil
 }
 
