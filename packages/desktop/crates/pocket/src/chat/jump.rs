@@ -80,6 +80,9 @@ pub(super) fn jump_visibility(was_shown: bool, distance: f32, busy: bool) -> boo
     !busy && distance > if was_shown { 2. } else { 320. }
 }
 
+/// The strip at the chat's bottom the pill floats in.
+pub(super) const PILL_BAND: f32 = 44.;
+
 /// "↓ Scroll to bottom", floating just above the composer.
 pub(super) fn pill(on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
     let face = div()

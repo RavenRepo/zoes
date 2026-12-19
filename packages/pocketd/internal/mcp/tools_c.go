@@ -10,18 +10,22 @@ import (
 
 func groupC() []Tool {
 	return []Tool{
-		{Name: "anywhere_background_wait", Group: "C",
+		{Name: "zoes_background_wait", Group: "C",
 			Description: "Keep this session Working after its turn ends while background tasks you started run (their ids). They release on their end notification or after 6 hours. waiting false clears them. Claude and OpenCode only.",
 			Schema:      `{"type":"object","properties":{"taskIds":{"type":"array","items":{"type":"string"}},"waiting":{"type":"boolean"}}}`,
 			Run:         backgroundWait},
-		{Name: "anywhere_workflow_stop", Group: "C",
-			Description: "Stop a Claude background workflow by the taskId anywhere_thread_read's activity view gives its call. Claude only.",
+		{Name: "zoes_workflow_stop", Group: "C",
+			Description: "Stop a Claude background workflow by the taskId zoes_thread_read's activity view gives its call. Claude only.",
 			Schema:      `{"type":"object","required":["taskId"],"properties":{"threadId":{"type":"string"},"taskId":{"type":"string"}}}`,
 			Run:         workflowStop},
-		{Name: "anywhere_thread_organize", Group: "C",
+		{Name: "zoes_thread_organize", Group: "C",
 			Description: "Pin, unpin, mark unread (back to Done) or archive (close; history is kept 15 days) a session.",
 			Schema:      `{"type":"object","required":["action"],"properties":{"threadId":{"type":"string"},"action":{"type":"string","enum":["pin","unpin","mark_unread","archive","snooze","settle"]}}}`,
 			Run:         threadOrganize},
+		{Name: "html_render", Group: "C",
+			Description: "Show a finished HTML page (chart, diagram, mockup, report) in this chat, as a card the user opens. Give html for a self-contained page (inline <style> and <script>), or path to an .html file you wrote. Don't restate the page in your reply.",
+			Schema:      `{"type":"object","required":["title"],"properties":{"title":{"type":"string","description":"What the page shows, at most 200 characters."},"html":{"type":"string","description":"A whole HTML document, at most 512 KB."},"path":{"type":"string","description":"An .html file, absolute or under your folder."}}}`,
+			Run:         htmlRender},
 	}
 }
 
@@ -48,7 +52,7 @@ func backgroundWait(ctx context.Context, c *Call) (any, error) {
 	if waiting && len(matched) == 0 {
 		return map[string]any{"matched": matched, "unmatched": unmatched}, nil
 	}
-	r, err := c.Host.Engine().DispatchWait(orch.NewCommand("", orch.CmdBackgroundHold, c.Caller.ID, orch.HoldPayload{TaskIDs: matched, Waiting: waiting}), 10*time.Second)
+	r, err := c.dispatchWait(orch.NewCommand("", orch.CmdBackgroundHold, c.Caller.ID, orch.HoldPayload{TaskIDs: matched, Waiting: waiting}), 10*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +77,7 @@ func workflowStop(ctx context.Context, c *Call) (any, error) {
 	if err := ceiling(c, sum); err != nil {
 		return nil, err
 	}
-	if _, err := c.Host.Engine().DispatchWait(orch.NewCommand("", orch.CmdWorkflowStop, sum.ID, orch.StopTaskPayload{TaskID: p.TaskID}), 15*time.Second); err != nil {
+	if _, err := c.dispatchWait(orch.NewCommand("", orch.CmdWorkflowStop, sum.ID, orch.StopTaskPayload{TaskID: p.TaskID}), 15*time.Second); err != nil {
 		return nil, err
 	}
 	return map[string]any{"threadId": sum.ID, "link": Link(sum.ID), "taskId": p.TaskID, "status": "stop_requested"}, nil
@@ -94,7 +98,7 @@ func threadOrganize(ctx context.Context, c *Call) (any, error) {
 	if err := ceiling(c, sum); err != nil {
 		return nil, err
 	}
-	if _, err := c.Host.Engine().DispatchWait(orch.NewCommand("", orch.CmdSessionOrganize, sum.ID, orch.OrganizePayload{Action: p.Action}), 10*time.Second); err != nil {
+	if _, err := c.dispatchWait(orch.NewCommand("", orch.CmdSessionOrganize, sum.ID, orch.OrganizePayload{Action: p.Action}), 10*time.Second); err != nil {
 		return nil, err
 	}
 	return map[string]any{"threadId": sum.ID, "action": p.Action, "link": Link(sum.ID)}, nil

@@ -2,9 +2,9 @@ use super::catalog::{Look, Setting};
 use super::fields::filter_matches;
 use super::side::Machine;
 use super::{HostsAct, Settings, SettingsEvent, dropdown, focus_ring};
+use crate::machines::tile;
 use crate::modals::form::{home, shared};
 use crate::settings::toasts::Toast;
-use crate::spaces::header::tile;
 use crate::util::tilde;
 use agents::hosts::Link;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -106,9 +106,9 @@ impl MachineState {
 pub(crate) fn machine_state(link: Option<&Link>) -> MachineState {
     match link {
         Some(Link::Online { .. }) => MachineState::Connected,
-        Some(Link::Connecting) => MachineState::Connecting,
+        Some(Link::Connecting | Link::Waking) => MachineState::Connecting,
         // pocketd keeps trying, but until a try lands nothing there answers.
-        Some(Link::Retrying(_) | Link::Failed(_) | Link::Unknown) | None => MachineState::Offline,
+        Some(Link::Retrying(_) | Link::Failed(_) | Link::Asleep | Link::Unknown) | None => MachineState::Offline,
     }
 }
 
@@ -762,12 +762,12 @@ mod tests {
 
     fn fleet() -> Vec<Entry<'static>> {
         vec![
-            entry("anywhere", "/Users/me/code/anywhere", None),
+            entry("zoes", "/Users/me/code/zoes", None),
             entry("api", "/srv/api", Some("build")),
             entry("web", "/Users/mini/web", Some("mini")),
             entry("docs", "/Users/me/code/docs", None),
             entry("api", "/srv/api", Some("pc")),
-            entry("anywhere", "/srv/anywhere", Some("build")),
+            entry("zoes", "/srv/zoes", Some("build")),
         ]
     }
 
@@ -796,7 +796,7 @@ mod tests {
         assert_eq!(rows(&on(Some("build")), "/srv"), [1, 5]);
         assert_eq!(rows(&Scope::All, "mac-mini"), [2]);
         assert!(rows(&on(Some("mini")), "mac-mini").is_empty(), "within one machine its name says nothing");
-        assert_eq!(rows(&Scope::All, "anywhere build"), [5]);
+        assert_eq!(rows(&Scope::All, "zoes build"), [5]);
     }
 
     #[test]
@@ -898,11 +898,11 @@ mod tests {
 
     fn grouped_fleet() -> Vec<Entry<'static>> {
         vec![
-            entry("anywhere", "/Users/me/code/anywhere", None),
+            entry("zoes", "/Users/me/code/zoes", None),
             entry("api", "/srv/api", Some("build")),
             entry("web", "/Users/mini/web", Some("mini")),
             entry("docs", "/Users/me/code/docs", None),
-            entry("anywhere", "/srv/anywhere", Some("build")),
+            entry("zoes", "/srv/zoes", Some("build")),
         ]
     }
 
@@ -944,7 +944,7 @@ mod tests {
         assert_eq!(only("docs"), [3]);
         assert_eq!(only("/srv"), [1, 4]);
         assert_eq!(only("mac-mini"), [2]);
-        assert_eq!(only("anywhere build"), [4]);
+        assert_eq!(only("zoes build"), [4]);
         assert!(only("nothing").is_empty());
     }
 

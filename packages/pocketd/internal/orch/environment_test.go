@@ -324,68 +324,6 @@ func TestAHostChildPromptedOnItsHostOpensAFollowUpAndATurnOfItsOwnDoesNot(t *tes
 	}
 }
 
-func TestHiringABotLaunchesItOnClaudeAndKeepsItsRoleAcrossARestart(t *testing.T) {
-	st := parentState("working", 0)
-	st.Target = agents("claude")
-	d, err := decide(st, NewCommand("c", CmdDelegate, "p", DelegatePayload{Agent: "claude", Brief: "build it", Bot: "dev"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := d.Delegations[0]; got.Bot != "dev" || got.Agent != "claude" {
-		t.Errorf("task = %+v, want a claude dev", got)
-	}
-	if p := launchPayload(t, d.Effects[0]); p.Bot != "dev" || p.Agent != "claude" || p.Parent != "p" {
-		t.Errorf("launch = %+v, want a claude dev under p", p)
-	}
-
-	dir := t.TempDir()
-	s, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if err := s.Tx(func(tx *Tx) error { return putDelegation(tx, d.Delegations[0]) }); err != nil {
-		t.Fatal(err)
-	}
-	if ts, err := s.Delegations(`task_id = ?`, d.Delegations[0].TaskID); err != nil || len(ts) != 1 || ts[0].Bot != "dev" {
-		t.Fatalf("stored %+v, %v", ts, err)
-	}
-}
-
-func TestOnlyAHireableBotOnClaudeHereCanBeHired(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		p    DelegatePayload
-		code string
-	}{
-		{"the PM", DelegatePayload{Agent: "claude", Brief: "x", Bot: "pm"}, CodeInvalid},
-		{"a role there isn't", DelegatePayload{Agent: "claude", Brief: "x", Bot: "intern"}, CodeInvalid},
-		{"a bot on codex", DelegatePayload{Agent: "codex", Brief: "x", Bot: "dev"}, CodeInvalid},
-		{"a bot on a host", DelegatePayload{Agent: "claude", Brief: "x", Bot: "dev", Environment: "devbox"}, CodeUnsupported},
-	} {
-		st := parentState("working", 0)
-		st.Target = agents(c.p.Agent)
-		_, err := decide(st, NewCommand("c", CmdDelegate, "p", c.p))
-		if err == nil || AsFailure(err).Code != c.code {
-			t.Errorf("%s: %v, want %s", c.name, err, c.code)
-		}
-	}
-}
-
-func TestABotsDelegationThatHiresNoBotIsRefusedAndNamesTheBotsItMayHire(t *testing.T) {
-	st := parentState("working", 0)
-	st.Session.Bot = "pm"
-	st.Target = agents("claude")
-	_, err := decide(st, NewCommand("c", CmdDelegate, "p", DelegatePayload{Agent: "claude", Brief: "Implement the login form", Role: "implementation"}))
-	if f := AsFailure(err); f == nil || f.Code != CodeInvalid || !strings.Contains(f.Message, "tech-lead, dev, designer, qa, devops") {
-		t.Fatalf("a PM's delegation with no bot: %v", err)
-	}
-	d, err := decide(st, NewCommand("c", CmdDelegate, "p", DelegatePayload{Agent: "claude", Brief: "Implement the login form", Bot: "dev"}))
-	if err != nil || launchPayload(t, d.Effects[0]).Bot != "dev" {
-		t.Fatalf("a PM hiring a dev: %v", err)
-	}
-}
-
 func TestASessionThatIsNoBotStillDelegatesWithoutABot(t *testing.T) {
 	st := parentState("working", 0)
 	st.Target = agents("claude")
@@ -409,5 +347,39 @@ func TestABotStartsNoSessionAndNoForkOutsideItsTeam(t *testing.T) {
 		if _, err := decide(st, cmd); AsFailure(err) == nil || AsFailure(err).Code != CodeInvalid {
 			t.Errorf("%s by a bot: %v", cmd.Kind, err)
 		}
+	}
+}
+
+func TestAPlacementStillWaitingInPocketdRestartsItsLaunchAfterACrash(t *testing.T) {
+	s := openTest(t)
+	putSession(t, s, Session{ID: "parent", Agent: "claude", Access: "full", Status: "working", Project: "p"})
+	e := NewEngine(s, nil)
+	defer e.Close()
+	e.Agent = func(string) AgentInfo { return AgentInfo{Known: true, Access: []string{"full"}} }
+	r, err := e.Dispatch(NewCommand("waiting", CmdDelegate, "parent", DelegatePayload{TaskID: "queued-task", Agent: "claude", Brief: "tests", Environment: "auto"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`UPDATE outbox SET state='running' WHERE id=?`, r.Effects[0]); err != nil {
+		t.Fatal(err)
+	}
+	e.RecoverLaunch = func(id string) bool { return id == "queued-task" }
+	if err = e.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	if _, state, _ := e.Result(r.Effects[0]); state != "pending" {
+		t.Fatal(state)
+	}
+}
+
+func TestAPlacedTaskReportsTheAccessItsMachineActuallyAllowed(t *testing.T) {
+	st := parentState("working", 0)
+	st.Task = &Delegation{TaskID: "task", ParentID: "p", Status: TaskStarting, Access: "full"}
+	d, err := decide(st, NewCommand("started", CmdDelegateStarted, "p", TaskPayload{TaskID: "task", ChildID: "vps/child", Environment: "vps", MachineName: "vps", Access: "edits"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Delegations[0].Access != "edits" {
+		t.Fatal(d.Delegations[0].Access)
 	}
 }

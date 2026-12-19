@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"pocketd/internal/config"
 	"pocketd/internal/hosts"
@@ -21,6 +22,10 @@ import (
 // fakeSSH makes pocketd's ssh, in its login env too, e2e/fakessh reaching as its host whatever h.Home/remote leads to.
 func fakeSSH(h *Harness) {
 	launchReady("")(h)
+	// macOS path_helper in /etc/zprofile puts /usr/bin/ssh before our fake after .zshenv.
+	if err := os.WriteFile(filepath.Join(h.Home, ".zprofile"), []byte(`source "$HOME/.zshenv"`), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
 	remote := filepath.Join(h.Home, "remote")
 	sh := fmt.Sprintf("export FAKESSH_HOME='%s'\n", remote)
 	for name, line := range map[string]string{".zshenv": sh, ".bash_profile": sh, ".profile": sh, ".config/fish/config.fish": fmt.Sprintf("set -gx FAKESSH_HOME '%s'\n", remote)} {
@@ -305,4 +310,46 @@ func savedHosts(home string) ([]hosts.Host, error) {
 	}
 	defer db.Close()
 	return hosts.Load(db)
+}
+
+func TestAHostThatRefusedTheKeyRetriesWhenAClientSaysHello(t *testing.T) {
+	host := Start(t, asHost)
+	mac := Start(t, fakeSSH)
+	reach(t, mac, host)
+	keys := filepath.Join(host.UserHome(), ".fakessh-no-keys")
+	if err := os.WriteFile(keys, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	owner := mac.Owner(proto.CapHosts)
+	addDevbox(owner)
+	waitLink(owner, "devbox", proto.LinkFailed, "auth")
+	os.Remove(keys)
+	// pocketd waits 10s after a first refusal before it tries the key again.
+	time.Sleep(10 * time.Second)
+	// As agents and the zoes CLI say hello: without hosts.v1, and from no phone.
+	mac.Owner(proto.CapBoard)
+	time.Sleep(time.Second)
+	owner.Send(map[string]any{"type": "host.list", "id": "list"})
+	if f := answer(owner, "list", nil); len(f.Hosts) != 1 || f.Hosts[0].Link.State != proto.LinkFailed {
+		t.Fatalf("an agent's hello retried: %+v", f.Hosts)
+	}
+	mac.Owner(proto.CapHosts)
+	waitLink(owner, "devbox", proto.LinkOnline, "")
+}
+
+func TestAHelloTooSoonAfterARefusalRetriesOnceTheWaitIsOver(t *testing.T) {
+	host := Start(t, asHost)
+	mac := Start(t, fakeSSH)
+	reach(t, mac, host)
+	keys := filepath.Join(host.UserHome(), ".fakessh-no-keys")
+	if err := os.WriteFile(keys, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	owner := mac.Owner(proto.CapHosts)
+	addDevbox(owner)
+	waitLink(owner, "devbox", proto.LinkFailed, "auth")
+	os.Remove(keys)
+	mac.Owner(proto.CapHosts)
+	time.Sleep(5 * time.Second)
+	waitLink(owner, "devbox", proto.LinkOnline, "")
 }

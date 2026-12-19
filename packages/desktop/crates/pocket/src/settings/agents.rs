@@ -71,6 +71,8 @@ pub(super) const ROWS: &[Setting] = &[
         |s, i| s.agents.send_now = i == 0,
     )
     .hint("Paste only lets you edit before sending"),
+    Setting::switch("suggest-next", "Composer", "Suggest a next message", |s| s.agents.suggest_next, |s, on| s.agents.suggest_next = on)
+        .hint("After a reply, an empty composer shows a likely follow-up. Tab inserts it. Each guess is a short model call on your account"),
     Setting::choice(
         "add-to-chat-to",
         "Composer",
@@ -116,7 +118,7 @@ fn access_index(access: &str) -> usize {
     ACCESSES.iter().position(|a| *a == access).unwrap_or(0)
 }
 
-/// What a provider's row says under its name: how Anywhere reads its status and which statuses that gives, as "Hooks ·
+/// What a provider's row says under its name: how Zoes reads its status and which statuses that gives, as "Hooks ·
 /// Needs you, Done, Failed". An agent that never asks has no Needs you, and says why. `found` is where it was found.
 pub(super) fn status_line(source: &str, never_asks: bool, found: Option<&str>) -> String {
     let [needs, done, failed] = [Status::NeedsYou, Status::Done, Status::Failed].map(Status::label);
@@ -125,7 +127,7 @@ pub(super) fn status_line(source: &str, never_asks: bool, found: Option<&str>) -
     std::iter::once(source.to_string()).chain([reports]).chain(found.map(String::from)).collect::<Vec<_>>().join(" \u{b7} ")
 }
 
-/// How Anywhere reads a provider's status, for its page's Status row.
+/// How Zoes reads a provider's status, for its page's Status row.
 pub(super) fn status_source(provider: &str) -> String {
     let how = providers::known(provider).status_via;
     let [needs, done, failed] = [Status::NeedsYou, Status::Done, Status::Failed].map(Status::label);
@@ -194,7 +196,8 @@ impl Settings {
             LaunchPick::PROVIDERS.into_iter().enumerate().filter(|(_, p)| listed.contains(p)).map(|(i, p)| (i, self.installed(p))).collect();
         let (found, missing) = split_installed(&listed);
         let default = self.store.agents.default_agent(&self.live);
-        let rows: Vec<Div> = found.iter().enumerate().map(|(row, i)| self.provider_row(*i, row > 0, default, cx)).collect();
+        let rows: Vec<Stateful<Div>> =
+            found.iter().enumerate().map(|(row, i)| self.provider_row(*i, row == 0, missing.is_empty() && row + 1 == found.len(), default, cx)).collect();
         let fold = (!missing.is_empty()).then(|| {
             let open = self.agents_view.unfolded;
             let toggle = div()
@@ -207,6 +210,8 @@ impl Settings {
                 .cursor_pointer()
                 .tab_index(0)
                 .hover(|d| d.bg(FILL_1))
+                .when(rows.is_empty(), |d| d.rounded_t(px(super::CARD_RADIUS)))
+                .when(!open, |d| d.rounded_b(px(super::CARD_RADIUS)))
                 .text_size(px(12.5))
                 .text_color(TEXT_2)
                 .child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., TEXT_4))
@@ -221,7 +226,7 @@ impl Settings {
         div().flex().flex_col().children(rows).children(fold).children(missing_rows)
     }
 
-    fn provider_row(&mut self, i: usize, divider: bool, default: &str, cx: &mut Context<Self>) -> Div {
+    fn provider_row(&mut self, i: usize, first: bool, last: bool, default: &str, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = LaunchPick::PROVIDERS[i];
         let on = !self.store.agents.disabled.contains(p);
         let line = status_line(providers::known(p).status_source, self.live.provider_info(p).never_asks(), None);
@@ -273,13 +278,16 @@ impl Settings {
             .child(icon("chevron-right", 13., TEXT_4))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_provider(i, window, cx)));
         div()
+            .id(("provider-row", i))
             .px(px(14.))
             .py(px(9.))
             .flex()
             .items_center()
             .gap(px(12.))
             .hover(|d| d.bg(FILL_1))
-            .when(divider, |d| d.border_t(px(0.5)).border_color(SEPARATOR))
+            .when(first, |d| d.rounded_t(px(super::CARD_RADIUS)))
+            .when(!first, |d| d.border_t(px(0.5)).border_color(SEPARATOR))
+            .when(last, |d| d.rounded_b(px(super::CARD_RADIUS)))
             .child(name_area)
             .child(ring_around(switch, 9.))
             .child(self.provider_more(i, p == default, on, cx))

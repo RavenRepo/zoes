@@ -22,7 +22,7 @@ use store::{LaunchPick, ProjectIcon, RepoConfig};
 use theme::*;
 use ui::Variant;
 
-const SHEET_TOP: f32 = 48.;
+pub(crate) const SHEET_TOP: f32 = 48.;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Source {
@@ -58,6 +58,7 @@ enum Menu {
 #[derive(Default)]
 pub(crate) struct Side {
     pub stored: Option<RepoConfig>,
+    pub shared_scripts: Option<(String, String)>,
     pub offered: Vec<&'static str>,
     pub names: BTreeMap<&'static str, String>,
     pub accounts: Vec<Account>,
@@ -67,7 +68,7 @@ pub(crate) struct Side {
 
 pub(crate) enum RepoEvent {
     Close,
-    Save { path: String, cfg: Box<RepoConfig> },
+    Save { path: String, cfg: Box<RepoConfig>, local_scripts: bool },
     Remove(String),
     Browse { host: String, dir: String },
 }
@@ -92,6 +93,8 @@ struct RepoDraft {
     /// The edited project as the form opened on it, which Save is greyed out matching.
     saved: Option<RepoConfig>,
     copied: bool,
+    local_scripts: bool,
+    saved_local_scripts: bool,
 }
 
 impl Default for RepoDraft {
@@ -109,6 +112,8 @@ impl Default for RepoDraft {
             browse: None,
             saved: None,
             copied: false,
+            local_scripts: false,
+            saved_local_scripts: false,
         }
     }
 }
@@ -191,7 +196,7 @@ fn folder_facts(probe: Option<&Probe>) -> Vec<Fact> {
 }
 
 /// Whether settings scrolled `offset` down to at most `max` run on below the sheet's footer. As f32: Pixels orders -0 below 0.
-fn more_below(offset: f32, max: f32) -> bool {
+pub(crate) fn more_below(offset: f32, max: f32) -> bool {
     offset > -max
 }
 
@@ -219,7 +224,7 @@ fn fact_chip(Fact { glyph, label, tone }: Fact) -> Div {
 }
 
 /// A row on a `group` plate.
-fn plate_row() -> Div {
+pub(crate) fn plate_row() -> Div {
     div().h(px(46.)).px(px(12.)).flex().items_center().gap(px(10.))
 }
 
@@ -230,14 +235,24 @@ fn agent_row(provider: &str, name: String) -> Div {
 }
 
 /// Rows on one rounded plate, split by hairlines, with an optional heading above and note below.
-fn group(heading: Option<&str>, rows: Vec<AnyElement>, note: Option<&str>) -> Div {
+pub(crate) fn group(heading: Option<&str>, rows: Vec<AnyElement>, note: Option<&str>) -> Div {
     let rows = rows.into_iter().enumerate().map(|(i, r)| div().when(i > 0, |d| d.border_t(px(0.5)).border_color(SEPARATOR)).child(r));
     div()
         .flex()
         .flex_col()
-        .children(heading.map(|h| div().px(px(12.)).pb(px(7.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(TEXT_3).child(h.to_string())))
+        .children(heading.map(|h| self::heading(h).pb(px(7.))))
         .child(div().flex().flex_col().rounded(px(12.)).bg(SURFACE).border(px(0.5)).border_color(SEPARATOR).children(rows))
-        .children(note.map(|n| div().px(px(12.)).pt(px(7.)).text_size(px(12.)).text_color(TEXT_4).child(n.to_string())))
+        .children(note.map(|n| self::note(n).pt(px(7.))))
+}
+
+/// A section's label, over its plate or control.
+pub(crate) fn heading(h: &str) -> Div {
+    div().px(px(12.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(TEXT_3).child(h.to_string())
+}
+
+/// A muted line under a section, as a plate's note.
+pub(crate) fn note(n: &str) -> Div {
+    div().px(px(12.)).text_size(px(12.)).text_color(TEXT_4).child(n.to_string())
 }
 
 fn script_row(label: &str, hint: &str, input: &Entity<InputState>) -> AnyElement {
@@ -371,7 +386,7 @@ impl RepoForm {
 
     fn unsaved(&self, cx: &App) -> bool {
         let f = &self.draft;
-        f.editing.is_none() || f.unsaved(&self.config(self.form_name(cx), cx))
+        f.editing.is_none() || f.unsaved(&self.config(self.form_name(cx), cx)) || f.local_scripts != f.saved_local_scripts
     }
 
     fn copy_path(&mut self, path: String, cx: &mut Context<Self>) {
@@ -399,7 +414,7 @@ impl RepoForm {
         }
         let Some(path) = self.draft.path.clone() else { return };
         let cfg = self.config(self.form_name(cx), cx);
-        cx.emit(RepoEvent::Save { path, cfg: Box::new(cfg) });
+        cx.emit(RepoEvent::Save { path, cfg: Box::new(cfg), local_scripts: self.draft.local_scripts });
     }
 
     /// The project as the form now has it; its dev server URL is set in Settings › Browser.
@@ -568,6 +583,30 @@ impl Render for RepoForm {
                 script_row("When one is deleted", "Runs before it\u{2019}s removed", &f.teardown),
             ];
             body.push(group(Some("Worktrees"), scripts, Some("Leave empty to skip.")).into_any_element());
+            if editing.is_some() && self.side.shared_scripts.is_some() {
+                let local = self.draft.local_scripts;
+                body.push(
+                    div()
+                        .id("repo-local-scripts")
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .text_size(px(12.5))
+                        .text_color(TEXT_2)
+                        .child(ui::checkbox(local))
+                        .child("Use different scripts on this machine")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.draft.local_scripts = !local;
+                            if local && let Some((setup, teardown)) = &this.side.shared_scripts {
+                                this.setup.update(cx, |f, cx| f.set_value(setup.clone(), window, cx));
+                                this.teardown.update(cx, |f, cx| f.set_value(teardown.clone(), window, cx));
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
         }
         if let Some(p) = &editing {
             body.push(self.project_actions(p, &name, cx).into_any_element());
@@ -683,13 +722,22 @@ impl Desktop {
             None => self.next_color(cx),
         };
         self.settings.update(cx, |s, cx| s.set_menu(None, cx));
-        self.repo_form.update(cx, |f, cx| f.reset(editing, stored, color, window, cx));
+        let local_scripts = editing.as_ref().is_some_and(|p| self.store.shared_projects.scripts.contains_key(p));
+        self.repo_form.update(cx, |f, cx| {
+            f.reset(editing, stored, color, window, cx);
+            f.draft.local_scripts = local_scripts;
+            f.draft.saved_local_scripts = local_scripts;
+        });
     }
 
     pub(crate) fn on_repo_event(&mut self, _: &Entity<RepoForm>, ev: &RepoEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             RepoEvent::Close => self.close_overlay(window, cx),
-            RepoEvent::Save { path, cfg } => self.add_repo(path.clone(), RepoConfig::clone(cfg), window, cx),
+            RepoEvent::Save { path, cfg, local_scripts } => {
+                self.store.share_projects();
+                self.store.override_scripts(path, local_scripts.then(|| (cfg.setup.clone(), cfg.teardown.clone())));
+                self.add_repo(path.clone(), RepoConfig::clone(cfg), window, cx);
+            }
             RepoEvent::Remove(path) => {
                 self.ask(Confirm::RemoveProject(path.clone()), cx);
                 cx.notify();
@@ -702,6 +750,7 @@ impl Desktop {
         let added = !self.store.projects.contains(&path);
         self.store.add(&path);
         self.store.repos.insert(path.clone(), cfg);
+        self.store.share_projects();
         self.store.save();
         self.publish_registry(cx);
         // A clone can finish after its dialog was dismissed and another opened.
@@ -728,6 +777,7 @@ impl Desktop {
         let offered = self.offered();
         let side = Side {
             stored: path.as_deref().and_then(|p| self.store.repos.get(p)).cloned(),
+            shared_scripts: path.as_deref().and_then(|p| self.store.shared_scripts(p)),
             names: LaunchPick::PROVIDERS.into_iter().chain(offered.iter().copied()).map(|p| (p, self.agent_name(p))).collect(),
             offered,
             accounts: self.accounts.list(&host).to_vec(),

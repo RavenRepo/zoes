@@ -1,5 +1,6 @@
 # Adds the Linux and Windows desktops to a tagged release: scripts/release-desktop.sh, which waits for release-mac.yml to create it.
-# Runs on a v* tag push, or dispatched on a tag by release.yml. Unsigned.
+# Runs on a v* tag push, or dispatched on a tag by release.yml. Unsigned. Windows also gets a setup .exe. Each also gets
+# the manifest the installed apps update from, signed with the release key.
 # Dispatched on a branch, it only builds, as version 0.0.0, and keeps the archives as the run's artifacts.
 name: Release Linux and Windows
 
@@ -26,9 +27,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.17.0
+      - uses: ./.github/actions/setup-zig
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -42,7 +41,7 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
             libxcb-randr0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxi-dev libxrandr-dev \
             libfontconfig-dev libfreetype-dev libvulkan-dev libssl-dev libasound2-dev libzstd-dev \
-            libdbus-1-dev libgbm-dev libegl-dev libdrm-dev
+            libdbus-1-dev libgbm-dev libegl-dev libdrm-dev ninja-build
 
       # Saved by cache-mac.yml, which builds linux-amd64 too.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -58,6 +57,7 @@ jobs:
           ZOES_POSTHOG_KEY: ${{ vars.ZOES_POSTHOG_KEY }}
           AWS_ACCESS_KEY_ID: ${{ secrets.ZOES_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.ZOES_R2_SECRET_ACCESS_KEY }}
+          ANYWHERE_SPARKLE_KEY: ${{ secrets.ANYWHERE_SPARKLE_KEY }}
         run: scripts/release-desktop.sh "${GITHUB_REF_NAME#v}" linux-amd64 --publish
 
       - name: Build
@@ -86,9 +86,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.17.0
+      - uses: ./.github/actions/setup-zig
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -101,6 +99,12 @@ jobs:
           rustup target add x86_64-pc-windows-gnu
           cargo install --locked cargo-zigbuild
 
+      # Builds the setup .exe from scripts/zoes-setup.iss. Pinned, and downgraded when the runner image ships a newer one.
+      - name: Inno Setup
+        run: |
+          choco install innosetup --version=6.5.4 --allow-downgrade --no-progress -y
+          echo "C:\Program Files (x86)\Inno Setup 6" >> "$GITHUB_PATH"
+
       - name: Release
         if: github.ref_type == 'tag'
         env:
@@ -109,6 +113,7 @@ jobs:
           ZOES_POSTHOG_KEY: ${{ vars.ZOES_POSTHOG_KEY }}
           AWS_ACCESS_KEY_ID: ${{ secrets.ZOES_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.ZOES_R2_SECRET_ACCESS_KEY }}
+          ANYWHERE_SPARKLE_KEY: ${{ secrets.ANYWHERE_SPARKLE_KEY }}
         run: scripts/release-desktop.sh "${GITHUB_REF_NAME#v}" windows-amd64 --publish
 
       - name: Build
@@ -119,5 +124,13 @@ jobs:
         if: github.ref_type != 'tag'
         with:
           path: packages/desktop/target/release-windows-amd64/Zoes-windows-amd64.*
+          archive: false
+          if-no-files-found: error
+
+      # archive: false takes one file per upload.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type != 'tag'
+        with:
+          path: packages/desktop/target/release-windows-amd64/Zoes-windows-amd64-setup.exe
           archive: false
           if-no-files-found: error

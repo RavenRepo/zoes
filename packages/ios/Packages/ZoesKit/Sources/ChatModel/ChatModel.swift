@@ -93,6 +93,8 @@ public enum ToolKind: Hashable, Sendable {
     case fetch(url: String)
     case question([Question])
     case agent(SubAgent)
+    /// Zoes's `html_render`: the page `title`, its document when the agent passed one, and the file it was kept in.
+    case page(title: String, html: String, path: String)
     /// Any other tool; `input` is its JSON input, pretty-printed, and `description` what it is about in words, when known.
     case other(input: String, description: String)
 }

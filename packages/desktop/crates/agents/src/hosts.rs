@@ -42,8 +42,17 @@ pub struct Entry {
     /// Its pocketd is reached on its owner TCP port with a token, not on its socket.
     #[serde(default)]
     pub windows: bool,
+    /// The Boat sandbox behind a Boat machine.
+    #[serde(default)]
+    pub boat: Option<String>,
     pub socket: String,
     pub link: Link,
+    /// The SOCKS port here that reaches the host's loopback, while its link is up and its pocketd serves one.
+    #[serde(default)]
+    pub preview: Option<u16>,
+    /// Per-link verification key for WebKit preview leases.
+    #[serde(rename = "previewKey", default)]
+    pub preview_key: Option<[u8; 32]>,
 }
 
 /// A host's connection.
@@ -51,6 +60,10 @@ pub struct Entry {
 #[serde(from = "LinkWire")]
 pub enum Link {
     Connecting,
+    /// A Boat machine that is stopped; using it wakes it.
+    Asleep,
+    /// A Boat machine that is starting.
+    Waking,
     Online {
         version: String,
         uptime: u64,
@@ -75,6 +88,8 @@ impl From<LinkWire> for Link {
     fn from(w: LinkWire) -> Self {
         match (w.state.as_str(), w.failure) {
             ("connecting", _) => Link::Connecting,
+            ("asleep", _) => Link::Asleep,
+            ("waking", _) => Link::Waking,
             ("online", _) => Link::Online { version: w.version, uptime: w.uptime },
             ("retrying", Some(f)) => Link::Retrying(f),
             ("failed", Some(f)) => Link::Failed(f),
@@ -132,7 +147,7 @@ pub enum Progress {
     Running,
     Done,
     Error(String),
-    /// An error a retry can't fix, such as a pocketd the Anywhere app owns.
+    /// An error a retry can't fix, such as a pocketd the Zoes app owns.
     Final(String),
 }
 
@@ -224,17 +239,24 @@ mod tests {
             ("devbox", &Target::alias("devbox"), "/Users/me/.coding-pocket/hosts/devbox.sock")
         );
         assert_eq!(list[0].link, Link::Online { version: "1.4.2".into(), uptime: 259_200 });
+        assert_eq!(list[0].preview, Some(41234));
+        let Some(Event::HostUpdate { host, .. }) = event(golden_text!("server/host_update_online.json")) else { panic!("no online") };
+        assert_eq!((host.link, host.preview), (Link::Online { version: "1.4.2".into(), uptime: 60 }, Some(41234)));
         assert!(matches!(event(golden_text!("server/host_list_push.json")), Some(Event::Hosts(list)) if list.is_empty()));
         let Some(Event::HostUpdate { request, host }) = event(golden_text!("server/host_update_added.json")) else { panic!("no add") };
         assert_eq!((request.as_str(), host.link), ("h2", Link::Connecting));
         let Some(Event::HostUpdate { request, host }) = event(golden_text!("server/host_update_failed.json")) else { panic!("no update") };
-        assert_eq!((request.as_str(), host.windows, host.link), ("", true, Link::Failed(Failure::Auth)));
+        assert_eq!((request.as_str(), host.windows, host.link, host.preview), ("", true, Link::Failed(Failure::Auth), None));
+        let Some(Event::HostUpdate { host, .. }) = event(golden_text!("server/host_update_asleep.json")) else { panic!("no asleep") };
+        assert_eq!((host.boat.as_deref(), host.link), (Some("bx_k7m2p9qa"), Link::Asleep));
+        let Some(Event::HostUpdate { host, .. }) = event(golden_text!("server/host_update_waking.json")) else { panic!("no waking") };
+        assert_eq!(host.link, Link::Waking);
         let Some(Event::HostProgress { host, update, progress }) = event(golden_text!("server/host_progress_step.json")) else { panic!("no step") };
         assert_eq!((host.as_str(), update, progress), ("devbox", true, Progress::Step(Step::Download)));
         let Some(Event::HostProgress { progress, .. }) = event(golden_text!("server/host_progress_error.json")) else { panic!("no error") };
         assert_eq!(progress, Progress::Error("No release for linux/arm".into()));
         let Some(Event::HostProgress { progress, .. }) = event(golden_text!("server/host_progress_final.json")) else { panic!("no final error") };
-        assert!(matches!(progress, Progress::Final(text) if text.ends_with("update the Anywhere app on this Mac instead")));
+        assert!(matches!(progress, Progress::Final(text) if text.ends_with("update the Zoes app on this Mac instead")));
         let f: Value = serde_json::from_str(golden_text!("server/stream_host_link.json")).unwrap();
         let item: crate::Item = serde_json::from_value(f["item"].clone()).unwrap();
         assert_eq!((item.kind.as_str(), item.hint.as_str(), item.reason.as_str()), ("host_link", "vps", "The build needs the GPU box."));

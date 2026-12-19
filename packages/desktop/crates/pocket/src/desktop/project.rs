@@ -1,8 +1,9 @@
 use crate::desktop::Desktop;
-use crate::desktop::chrome::{Confirm, Screen, Side};
+use crate::desktop::chrome::{Confirm, Screen};
 use crate::explorer::preview;
 use crate::fs::fs_for;
 use crate::git_ui::diff;
+use crate::git_ui::diff::detail::{CHANGES_PREVIEW, FILES_PREVIEW};
 use crate::status::{self, Card};
 use crate::terminals::sessions::Session;
 use crate::util;
@@ -17,7 +18,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use store::prefs::sidebar::SessionSort;
 use theme::*;
-use workspace::Workspace;
+use workspace::tree::PaneId;
+use workspace::{Panel, Workspace};
 
 /// A terminal, the tree it is placed in if any, and whether it is hidden: a delegated session's or a sign-in's.
 type Placed = (String, Option<String>, bool);
@@ -26,6 +28,12 @@ fn hidden_terminals<'a>(list: &'a [Summary], sessions: &'a [Session]) -> HashSet
     let mut hidden = status::hidden_terminals(list);
     hidden.extend(sessions.iter().filter(|s| s.info.signin).map(|s| s.info.id.as_str()));
     hidden
+}
+
+/// Home chats can arrive in the bot roster before their agent summaries.
+fn bot_terminals<'a>(list: &'a [Summary], bots: &'a [agents::bots::BotInfo]) -> HashSet<&'a str> {
+    let tagged = list.iter().filter(|a| a.bot.is_some()).map(|a| a.terminal_id.as_str());
+    tagged.chain(bots.iter().map(|b| b.terminal_id.as_str())).filter(|id| !id.is_empty()).collect()
 }
 
 /// The terminals `tree` holds, and those it doesn't: a delegated session is held by no tree, so it never gets a tab there.
@@ -76,10 +84,15 @@ impl Desktop {
         if let Some(placed) = self.sidebar.read(cx).placement.borrow().as_ref() {
             return placed.projects.clone();
         }
+        self.project_roots(cx, &HashSet::new())
+    }
+
+    fn project_roots(&self, cx: &App, bots: &HashSet<&str>) -> Vec<String> {
         let placeable = self.git_refresh.done > 0 || project::all_listed(&self.store.projects, &self.worktrees, readable);
         let hidden = hidden_terminals(&self.agents.list, &self.terminals.read(cx).sessions.items);
         let sessions = if placeable { self.terminals.read(cx).sessions.items.as_slice() } else { &[] };
-        project::projects(&self.store.projects, sessions.iter().filter(|s| !hidden.contains(s.info.id.as_str())).map(|s| s.info.cwd.as_str()), &self.worktrees)
+        let visible = sessions.iter().filter(|s| !hidden.contains(s.info.id.as_str()) && !bots.contains(s.info.id.as_str()));
+        project::projects(&self.store.projects, visible.map(|s| s.info.cwd.as_str()), &self.worktrees)
     }
 
     fn placed_terminals(&self, cx: &App) -> Vec<Placed> {
@@ -153,11 +166,16 @@ impl Desktop {
 
     /// The worktrees `p` lists on the sidebar; `None` until its pocketd has listed them.
     pub fn listed_trees(&self, p: &str) -> Option<Vec<git::Worktree>> {
-        self.agents.projects.get(p).map(|trees| listed(trees))
+        let mut trees = listed(self.agents.projects.get(p)?);
+        trees.retain(|w| !self.store.forgotten.contains_key(&w.path));
+        Some(trees)
     }
 
     pub(crate) fn untracked_trees(&self, p: &str) -> Vec<git::Worktree> {
-        self.worktrees.get(p).map(|w| project::untracked(w, |t| self.store.is_tracked(t))).unwrap_or_default()
+        let (mut hidden, shown): (Vec<_>, Vec<_>) =
+            self.worktrees.get(p).into_iter().flatten().cloned().partition(|w| self.store.forgotten.contains_key(&w.path));
+        hidden.extend(project::untracked(&shown, |t| self.store.is_tracked(t)));
+        hidden
     }
 
     pub(crate) fn import_worktrees(&mut self, p: &str, cx: &mut Context<Self>) {
@@ -187,23 +205,33 @@ impl Desktop {
             return placed.cards.get(project).cloned().unwrap_or_default();
         }
         let projects = self.projects(cx);
-        let mut out: Vec<Card> = self.placed_cards(&projects, cx).filter(|(p, _)| *p == project).map(|(_, c)| c).collect();
+        let mut out: Vec<Card> = self.placed_cards(&projects, &HashSet::new(), cx).filter(|(p, _)| *p == project).map(|(_, c)| c).collect();
         status::sort(&mut out, self.store.sidebar.sort);
         out
     }
 
     /// Each listed session's card, with the project it sits in.
-    fn placed_cards<'a>(&'a self, projects: &'a [String], cx: &'a App) -> impl Iterator<Item = (&'a String, Card)> + 'a {
-        status::listed(&self.agents.list).into_iter().filter_map(|a| Some((a, self.terminals.read(cx).sessions.get(&a.terminal_id)?))).filter_map(|(a, s)| {
-            Some((self.agent_project(a, &s.info.cwd, projects)?, status::Card { local: s.info.local.clone(), ..status::card(a, &s.info.cwd) }))
-        })
+    fn placed_cards<'a>(&'a self, projects: &'a [String], bots: &'a HashSet<&str>, cx: &'a App) -> impl Iterator<Item = (&'a String, Card)> + 'a {
+        status::listed(&self.agents.list)
+            .into_iter()
+            .filter(|a| !self.agents.moves.values().any(|m| (m.state == "moved" && m.agent_id == a.id) || (m.moving() && m.new_agent_id == a.id)))
+            .filter_map(|a| Some((a, self.terminals.read(cx).sessions.get(&a.terminal_id)?)))
+            .filter_map(|(a, s)| {
+                let p = self.agent_project(a, &s.info.cwd, projects)?;
+                // A bot sharing a folder with a user session must not supply the thread's title or status.
+                if bots.contains(a.terminal_id.as_str()) && (!self.store.projects.contains(p) || self.store.is_scratch(p)) {
+                    return None;
+                }
+                Some((p, status::Card { local: s.info.local.clone(), ..status::card(a, &s.info.cwd) }))
+            })
     }
 
     /// Runs `f` with `projects` and `cards` answered from one pass over the sessions. Every sidebar row asks for its
     /// project's cards, and placing each session again per row took most of a frame with 60 sessions.
     pub(crate) fn placed<R>(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Context<Self>) -> R) -> R {
-        let projects = self.projects(cx);
-        let cards = by_project(self.placed_cards(&projects, cx), self.store.sidebar.sort);
+        let bots = bot_terminals(&self.agents.list, &self.agents.bots.bots);
+        let projects = self.project_roots(cx, &bots);
+        let cards = by_project(self.placed_cards(&projects, &bots, cx), self.store.sidebar.sort);
         self.sidebar.read(cx).placement.replace(Some(Placement { projects, cards, trees: RefCell::default() }));
         let out = f(cx);
         self.sidebar.read(cx).placement.take();
@@ -297,36 +325,88 @@ impl Desktop {
         project::git_cwds(self.project.as_deref(), sessions, &listed, self.cwd(cx))
     }
 
+    /// Whether a panel's preview key still shows a file: a closed preview, or one in a hidden panel, isn't read again.
+    fn preview_live(&self, pane: PaneId, cx: &App) -> bool {
+        match pane {
+            CHANGES_PREVIEW => self.changes.read(cx).preview.is_some() && self.panel_shown(Panel::Changes, cx),
+            FILES_PREVIEW => self.explorer.read(cx).preview.path.is_some() && self.panel_shown(Panel::Files, cx),
+            _ => true,
+        }
+    }
+
     pub fn refresh_git(&mut self, cx: &mut Context<Self>) {
         self.refresh_git_reading(Reach::All(None), cx);
     }
 
+    /// Runs every tick: reads git when a watched tree changed, when the hosts' cadence is due, or every `git_every`
+    /// ticks where no watch covers what refresh reads.
     pub(crate) fn poll_git(&mut self, tick: u64, cx: &mut Context<Self>) {
-        let due = self.git_refresh.cadence.due(tick, self.store.general.git_every());
-        let reach = if due { Reach::All(Some(self.git_refresh.cadence.started(tick))) } else { Reach::ThisMac };
+        let base = self.store.general.git_every();
+        let (roots, outside) = self.watch_roots(cx);
+        let r = &mut self.git_refresh;
+        r.watch.watch(&roots);
+        let watched = !outside && r.watch.covers(&roots);
+        let here = r.local.due(tick, base, watched, r.watch.changed());
+        let reach = if r.cadence.due(tick, base) {
+            let polled = Some(r.cadence.started(tick));
+            // The watch stands in for this Mac's share of the hosts' poll, as it does for the timer.
+            if here { Reach::All(polled) } else { Reach::Hosts(polled) }
+        } else if here {
+            Reach::ThisMac
+        } else {
+            // They rode on every timed read; each keeps its own clock.
+            if tick.is_multiple_of(base) {
+                self.poll_prs(cx);
+                self.detect_gh_account(cx);
+            }
+            return;
+        };
+        if here {
+            r.local.started(tick);
+            r.watch.clear();
+        }
         self.refresh_git_reading(reach, cx);
     }
 
+    /// What `refresh_git_reading` reads on this Mac, as roots for the watch; and whether it also reads a file outside them.
+    fn watch_roots(&self, cx: &App) -> (BTreeSet<project::watch::Root>, bool) {
+        let here = |p: &String| !on_host(p);
+        let trees = self.git_cwds(cx).into_iter().chain(self.explore_root(cx)).filter(here);
+        let checkouts = self
+            .store
+            .projects
+            .iter()
+            .chain(&self.store.tracked)
+            .chain(&self.store.scratch)
+            .cloned()
+            .chain(self.worktrees.values().flatten().filter(|w| !w.main).map(|w| w.path.clone()))
+            .filter(here);
+        let preview = self.preview.read(cx);
+        let files = preview.panes.iter().filter(|(p, _)| self.preview_live(**p, cx)).filter_map(|(_, pane)| pane.file.clone()).filter(here);
+        project::watch::roots(trees, checkouts, files)
+    }
+
     fn refresh_git_reading(&mut self, reach: Reach, cx: &mut Context<Self>) {
-        let hosts = !matches!(reach, Reach::ThisMac);
-        let cwds = project::reads(self.git_cwds(cx), hosts, |c| on_host(c)).read;
-        let project::Reads { read: projects, left: skipped } = project::reads(self.store.projects.clone(), hosts, |p| on_host(p));
+        let due = reach.due();
+        let cwds = project::reads(self.git_cwds(cx), due, |c| on_host(c)).read;
+        let project::Reads { read: projects, left: skipped } = project::reads(self.store.projects.clone(), due, |p| on_host(p));
         let shown = self.store.files.clone();
         let files: Vec<_> = self
             .preview
             .read(cx)
             .panes
             .iter()
+            .filter(|(p, _)| self.preview_live(**p, cx))
             .filter_map(|(p, pane)| {
                 let f = pane.file.clone()?;
                 let changed = self.file_status(&f, cx).is_some();
                 Some((*p, f, changed, pane.stamp))
             })
             .collect();
-        let files = project::reads(files, hosts, |(_, f, _, _)| on_host(f)).read;
+        let files = project::reads(files, due, |(_, f, _, _)| on_host(f)).read;
         let root = self.cwd(cx);
         let root_on_host = root.as_deref().is_some_and(on_host);
-        let read_root = root.clone().filter(|_| hosts || !root_on_host);
+        let read_root = root.clone().filter(|_| due.reads(root_on_host));
         let known: BTreeSet<String> = self
             .store
             .tracked
@@ -335,12 +415,17 @@ impl Desktop {
             .cloned()
             .chain(self.worktrees.values().flatten().filter(|w| !w.main).map(|w| w.path.clone()))
             .collect();
-        let known = project::reads(known, hosts, |t| on_host(t)).read;
+        let known = project::reads(known, due, |t| on_host(t)).read;
         let (untracked, options) = (self.store.git.untracked, self.diff.options);
-        let diffs: Vec<_> =
-            self.diff.views(cx).filter_map(|(p, v)| Some((p, v.followed_file()?.to_string(), v.at.clone(), v.open.clone(), v.lines.clone()))).collect();
-        let dirs = project::reads(self.explorer.read(cx).listed_dirs(self.explore_root(cx).as_deref()), hosts, |d| on_host(&d.to_string_lossy())).read;
+        let diffs: Vec<_> = self
+            .diff
+            .views(cx)
+            .filter(|(p, _)| self.preview_live(*p, cx))
+            .filter_map(|(p, v)| Some((p, v.followed_file()?.to_string(), v.at.clone(), v.open.clone(), v.lines.clone())))
+            .collect();
+        let dirs = project::reads(self.explorer.read(cx).listed_dirs(self.explore_root(cx).as_deref()), due, |d| on_host(&d.to_string_lossy())).read;
         self.git_refresh.run += 1;
+        self.git_refresh.reading = due;
         let run = self.git_refresh.run;
         let task = cx.background_executor().spawn(async move {
             let repos: Vec<(String, Option<Repo>)> = cwds
@@ -371,6 +456,7 @@ impl Desktop {
             let (repos, diffs, tree, worktrees, unread, files, gone) = task.await;
             this.update(cx, |d, cx| {
                 if run != d.git_refresh.run {
+                    d.git_refresh.dropped(due);
                     return;
                 }
                 d.git_refresh.done = run;
@@ -406,7 +492,7 @@ impl Desktop {
                 }
                 d.poll_prs(cx);
                 d.detect_gh_account(cx);
-                if d.side == Side::Changes && d.sidebar.read(cx).panel_open() && (hosts || !d.cwd(cx).as_deref().is_some_and(on_host)) {
+                if d.panel_shown(workspace::Panel::Changes, cx) && due.reads(d.cwd(cx).as_deref().is_some_and(on_host)) {
                     d.load_compare(cx);
                 }
                 for (pane, file) in files {
@@ -416,7 +502,7 @@ impl Desktop {
                 for (pane, load) in diffs {
                     changed.note(root_on_host, d.diff.apply(pane, load, cx));
                 }
-                if let Reach::All(polled) = reach {
+                if let Reach::All(polled) | Reach::Hosts(polled) = reach {
                     d.git_refresh.cadence.finished(polled, changed.hosts);
                 }
                 if changed.any() {
@@ -426,7 +512,7 @@ impl Desktop {
             .ok();
         })
         .detach();
-        if hosts || !root_on_host {
+        if due.reads(root_on_host) {
             self.refresh_graph(cx);
         }
     }
@@ -511,7 +597,19 @@ impl Desktop {
 #[derive(Clone, Copy)]
 enum Reach {
     ThisMac,
+    /// The hosts' poll, while the watch says nothing on this Mac changed.
+    Hosts(Option<project::Poll>),
     All(Option<project::Poll>),
+}
+
+impl Reach {
+    fn due(self) -> project::Due {
+        match self {
+            Reach::ThisMac => project::Due::HERE,
+            Reach::Hosts(_) => project::Due::HOSTS,
+            Reach::All(_) => project::Due::ALL,
+        }
+    }
 }
 
 fn on_host(key: &str) -> bool {
@@ -543,7 +641,15 @@ fn merge_repos(repos: &mut HashMap<String, Arc<Repo>>, read: Vec<(String, Option
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, HashMap, Placed, Repo, SessionSort, by_project, held, hidden_terminals, listed, merge_repos};
+    use super::{Arc, HashMap, Placed, Repo, SessionSort, bot_terminals, by_project, held, hidden_terminals, listed, merge_repos};
+
+    #[test]
+    fn threads_exclude_tagged_runs_and_home_chats_even_before_both_lists_arrive() {
+        let worker = agents::Summary { terminal_id: "worker".into(), bot: Some(agents::Bot::default()), ..Default::default() };
+        let owner = agents::Summary { terminal_id: "mine".into(), cwd: "/tmp/bot_example".into(), ..Default::default() };
+        let home = agents::bots::BotInfo { terminal_id: "home".into(), ..Default::default() };
+        assert_eq!(bot_terminals(&[worker, owner], &[home, Default::default()]), ["worker", "home"].into());
+    }
 
     fn repo(branch: &str) -> Repo {
         Repo { branch: branch.into(), ..Repo::default() }

@@ -67,6 +67,10 @@ pub(crate) struct Look {
     pub menu: Option<Point<Pixels>>,
     pub observe_only: bool,
     pub known: bool,
+    /// The session takes sizes: it is running and this isn't a capture.
+    pub resizable: bool,
+    /// The size the session took, or is about to.
+    pub size: Option<(u16, u16)>,
     pub may_send: bool,
     pub may_close: bool,
     pub has_agent: bool,
@@ -91,7 +95,7 @@ pub struct TerminalPane {
     pub(super) look: Option<Look>,
     /// The IME's uncommitted text, drawn at the cursor until it commits.
     marked: Option<String>,
-    caret: Option<Bounds<Pixels>>,
+    pub(super) caret: Option<Bounds<Pixels>>,
     pub(super) selection: Option<Drag>,
     pub(super) reporting: Reporting,
     pub(super) wheel: WheelRows,
@@ -228,7 +232,7 @@ impl Render for TerminalPane {
             .relative()
             .size_full()
             .overflow_hidden()
-            .child(surface::surface(cx.entity(), m, grid, look.focus.clone()))
+            .child(surface::surface(cx.entity(), m, grid, look.focus.clone(), look.resizable.then_some(look.size)))
             .child(body)
             .children(caret)
             .children(scrolled.then(|| scroll::jump_pill(&id, cx)))
@@ -243,7 +247,6 @@ impl Render for TerminalPane {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(SURFACE_SUNKEN)
             .overflow_hidden()
             .on_any_mouse_down(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(PaneEvent::Focus)))
             .drag_over::<ExternalPaths>(|s, _, _, _| s.shadow(vec![BoxShadow { inset: true, ..ui::ring(ACCENT, 1.5) }]))
@@ -319,8 +322,6 @@ impl Desktop {
             .min_h_0()
             .flex()
             .flex_col()
-            .border_t(px(0.5))
-            .border_color(SEPARATOR)
             .when(focused, |d| {
                 d.key_context(keys::CONTEXT)
                     .track_focus(&self.terminal.focus)
@@ -362,6 +363,8 @@ impl Desktop {
             menu: self.terminal.menu.as_ref().filter(|(p, _)| p == id).map(|(_, at)| *at),
             observe_only,
             known,
+            resizable: known && exit.is_none() && !self.capturing,
+            size: self.terminals.read(cx).size(id),
             may_send: self.terminals.read(cx).may_send(id, observe_only),
             may_close: self.terminals.read(cx).may_close(id, observe_only),
             has_agent: self.summary(id).is_some(),

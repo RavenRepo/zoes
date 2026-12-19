@@ -1,3 +1,4 @@
+use project::merged::{Checkout, Merged};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ pub mod prefs;
 pub mod registry;
 pub mod scope;
 pub mod sections;
+pub mod shared_projects;
 pub mod themes;
 
 /// Under the home of the machine holding the project; pocketd makes the same folder.
@@ -250,18 +252,14 @@ pub struct Appearance {
     /// Percent opaque the dark window's glass is; read it through `glass()`.
     #[serde(deserialize_with = "lenient")]
     pub glass: Option<u32>,
-    /// The image behind the New session page and chats: a copy in the shared home's `backgrounds/`.
+    /// The image behind the New session page: a copy in the shared home's `backgrounds/`.
     #[serde(deserialize_with = "lenient")]
     pub background: Option<String>,
-    /// Percent of the page's colour over the background under a chat's text; read it through `background_dim()`.
-    #[serde(deserialize_with = "lenient")]
-    pub background_dim: Option<u32>,
 }
 
 impl Appearance {
     pub const CODE_SIZES: (u32, u32) = (10, 20);
     pub const GLASS: (u32, u32) = (40, 100);
-    pub const BACKGROUND_DIM: (u32, u32) = (0, 100);
     /// Safari's steps, in percent.
     pub const ZOOMS: [u32; 11] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
 
@@ -288,11 +286,6 @@ impl Appearance {
     /// The dark window's opacity: 85% unless set, kept in range.
     pub fn glass(&self) -> u32 {
         self.glass.unwrap_or(85).clamp(Self::GLASS.0, Self::GLASS.1)
-    }
-
-    /// The dim under a chat's text: 85% unless set, kept in range.
-    pub fn background_dim(&self) -> u32 {
-        self.background_dim.unwrap_or(85).clamp(Self::BACKGROUND_DIM.0, Self::BACKGROUND_DIM.1)
     }
 
     /// The diff and preview text size: 12pt unless set, kept in range.
@@ -353,6 +346,9 @@ pub struct BoardView {
     pub project: Vec<String>,
     pub priority: Vec<u8>,
     pub label: Vec<String>,
+    /// Who filed: `you`, `bots` or `bot:<id>`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub filer: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub base: Vec<String>,
     /// The fields, by name, that rule their values out.
@@ -367,6 +363,22 @@ pub enum Layout {
     /// Saved as `compact` by builds that had a rail-only layout between the two.
     #[serde(alias = "compact")]
     Focus,
+}
+
+/// The side panel beside the panes: whether it shows, and its tab, kept while it is closed.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct SidePanel {
+    pub open: bool,
+    pub tab: SideTab,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SideTab {
+    #[default]
+    Sessions,
+    Ports,
 }
 
 /// The window's last windowed rect; `x`/`y` are relative to the origin of the display `display` names.
@@ -409,6 +421,7 @@ macro_rules! settings_fields {
             phone,
             privacy,
             sidebar,
+            bots,
             terminal,
             files,
             browser,
@@ -427,15 +440,22 @@ macro_rules! settings_fields {
 #[serde(default)]
 pub struct Store {
     pub projects: Vec<String>,
-    /// The hosts' ids in the order the rail shows them; a host missing here follows the ones in it.
     #[serde(deserialize_with = "lenient")]
     pub host_order: Vec<String>,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_machines: BTreeMap<String, String>,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_copies: BTreeMap<String, BTreeSet<String>>,
+    pub shared_projects: shared_projects::SharedProjects,
+    pub project_merges: project::merged::Overrides,
     /// Keyed by the repository's path in `projects`.
     pub repos: BTreeMap<String, RepoConfig>,
     /// Project paths whose worktrees are hidden on the sidebar.
     pub collapsed: BTreeSet<String>,
     pub window: Option<WindowGeometry>,
     pub layout: Layout,
+    #[serde(deserialize_with = "lenient")]
+    pub side_panel: SidePanel,
     pub widths: ColumnWidths,
     /// The Changes graph's dragged share; `None` splits evenly.
     pub graph_share: Option<f32>,
@@ -471,6 +491,8 @@ pub struct Store {
     pub agent_skips: BTreeSet<String>,
     /// When another device last signed this Mac out of Zoes Cloud, as already told, so it's told once.
     pub cloud_notice_at: Option<i64>,
+    /// The sign-in screen was answered with "Continue without an account".
+    pub account_skipped: bool,
     /// Settings sections showing their advanced rows, by id.
     #[serde(deserialize_with = "lenient")]
     pub advanced: BTreeSet<String>,
@@ -486,6 +508,8 @@ pub struct Store {
     pub privacy: prefs::Privacy,
     #[serde(deserialize_with = "lenient")]
     pub sidebar: prefs::Sidebar,
+    #[serde(deserialize_with = "lenient")]
+    pub bots: prefs::Bots,
     #[serde(deserialize_with = "lenient")]
     pub terminal: prefs::Terminal,
     #[serde(deserialize_with = "lenient")]
@@ -516,6 +540,13 @@ pub struct Store {
     /// Hosts sent their cached projects once, when their pocketd first listed its own.
     #[serde(deserialize_with = "lenient")]
     pub registry_pushed: BTreeSet<String>,
+    /// Threads and worktrees deleted here while their machine was out of reach, each with its project, hidden until that
+    /// machine stops listing them.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
+    pub forgotten: BTreeMap<String, String>,
+    /// Each project's git origin, by its path, as its pocketd last listed it. Kept so a machine that is off at launch still merges.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
+    pub origins: BTreeMap<String, String>,
     /// Each project's id, by its path, as its pocketd last listed it.
     #[serde(skip)]
     pub ids: BTreeMap<String, String>,
@@ -534,7 +565,6 @@ impl Store {
         }
         let mut s: Self = raw.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
         s.path = path;
-        s.sections.settle_hosts();
         s
     }
 
@@ -582,6 +612,7 @@ impl Store {
     }
 
     pub fn add(&mut self, path: &str) {
+        self.forgotten.remove(path);
         if !self.projects.iter().any(|p| p == path) {
             self.projects.push(path.to_string());
         }
@@ -621,6 +652,18 @@ impl Store {
         projects
     }
 
+    /// The projects the sidebar lists on `host` (this Mac's for `None`), in its order, as (path on that host, name): the
+    /// ones its pocketd sent, not the Scratch folders, whether or not this desktop saved settings for them.
+    pub fn projects_on(&self, host: Option<&str>) -> Vec<(String, String)> {
+        self.without_scratch(self.projects.clone())
+            .into_iter()
+            .filter_map(|key| {
+                let (on, path) = hosts::split(&key);
+                (on == host).then(|| (path.to_string(), self.repo_name(&key)))
+            })
+            .collect()
+    }
+
     pub fn add_scratch(&mut self, path: &str) {
         self.add(path);
         self.scratch.insert(path.to_string());
@@ -647,6 +690,7 @@ impl Store {
     }
 
     pub fn track(&mut self, tree: &str) {
+        self.forgotten.remove(tree);
         self.tracked.insert(tree.to_string());
     }
 
@@ -685,13 +729,28 @@ impl Store {
         if self.worktree.clone_root.is_empty() { format!("{home}/code") } else { self.worktree.clone_root.trim_end_matches('/').to_string() }
     }
 
-    /// Puts host `from` where host `to` is in the rail's order, which `shown` lists as it stands.
-    pub fn move_host(&mut self, shown: &[String], from: &str, to: &str) {
-        let (Some(i), Some(j)) = (shown.iter().position(|h| h == from), shown.iter().position(|h| h == to)) else { return };
-        let mut order = shown.to_vec();
-        let h = order.remove(i);
-        order.insert(j, h);
-        self.host_order = order;
+    pub fn checkouts(&self) -> Vec<Checkout> {
+        self.projects.iter().filter(|p| !self.is_scratch(p)).map(|p| Checkout { key: p.clone(), origin: self.origins.get(p).cloned() }).collect()
+    }
+
+    pub fn settle_merged(&mut self, merged: &[Merged]) {
+        let id_of = |key: &str| merged.iter().find(|m| m.checkouts.iter().any(|c| c == key)).map_or_else(|| key.to_string(), |m| m.id.clone());
+        for group in merged {
+            let machine = group.checkouts.iter().find_map(|c| self.project_machines.get(c).cloned());
+            let copies: BTreeSet<String> = group.checkouts.iter().filter_map(|c| self.project_copies.remove(c)).flatten().collect();
+            for key in &group.checkouts {
+                self.project_machines.remove(key);
+            }
+            if let Some(machine) = machine {
+                self.project_machines.insert(group.id.clone(), machine);
+            }
+            if !copies.is_empty() {
+                self.project_copies.insert(group.id.clone(), copies);
+            }
+        }
+        self.sections.rekey(id_of);
+        let folded: BTreeSet<String> = self.collapsed.iter().map(|k| id_of(k)).collect();
+        self.collapsed = folded;
     }
 
     /// Puts project `from` where `to` is, shifting the ones between.
@@ -779,16 +838,6 @@ fn write_private(path: &Path, raw: &[u8]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_host_dropped_on_another_takes_its_place_in_the_rail_order() {
-        let shown: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
-        let mut s = Store::default();
-        s.move_host(&shown, "a", "c");
-        assert_eq!(s.host_order, ["b", "c", "a"]);
-        s.move_host(&shown, "gone", "c");
-        assert_eq!(s.host_order, ["b", "c", "a"]);
-    }
-
     use super::*;
 
     #[test]
@@ -851,6 +900,10 @@ mod tests {
         store.scopes.insert("/w/fix".into(), scope.clone());
         let back: Store = serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
         assert_eq!(back.scopes["/w/fix"], scope);
+        let turn = scope::Scope { compare: true, against: scope::Against::Turn { range: "a..b".into(), label: "Docs · turn 2".into() } };
+        store.scopes.insert("/w/fix".into(), turn.clone());
+        let back: Store = serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
+        assert_eq!(back.scopes["/w/fix"], turn);
         assert!(serde_json::from_str::<Store>("{\"scopes\": 3}").unwrap().scopes.is_empty(), "an unreadable scope list reads as none");
     }
 
@@ -954,9 +1007,10 @@ mod tests {
         s.layout = Layout::Focus;
         s.widths = ColumnWidths { projects: Some(260.), sessions: None };
         s.graph_share = Some(0.3);
+        s.account_skipped = true;
         s.track("/t/fix");
         s.hosts.push(serde_json::json!({"id": "devbox", "name": "devbox", "target": {"kind": "alias", "name": "devbox"}}));
-        let work = s.sections.add_group("Work", None);
+        let work = s.sections.add_group("Work");
         s.sections.set_group("/w", Some(work));
         s.sections.toggle_pin(sections::Pin::Tree { project: "/w".into(), tree: "/t/fix".into() });
         s.sections.sort = sections::Sort::Recent;
@@ -1171,6 +1225,15 @@ mod tests {
     }
 
     #[test]
+    fn the_side_panel_round_trips_and_an_old_desktop_json_loads_it_closed_on_sessions() {
+        let old: Store = serde_json::from_str(r#"{"projects":[]}"#).unwrap();
+        assert_eq!(old.side_panel, SidePanel { open: false, tab: SideTab::Sessions });
+        let s = Store { side_panel: SidePanel { open: true, tab: SideTab::Ports }, ..Default::default() };
+        let back: Store = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.side_panel, s.side_panel);
+    }
+
+    #[test]
     fn an_icon_round_trips_and_an_old_desktop_json_loads_without_one() {
         let old: RepoConfig = serde_json::from_str(r#"{"name":"w"}"#).unwrap();
         assert_eq!(old.icon, None);
@@ -1236,7 +1299,6 @@ mod tests {
             zoom: Some(125),
             glass: Some(60),
             background: Some("/home/backgrounds/sky.png".into()),
-            background_dim: Some(60),
         };
         s.sounds.all = false;
         s.worktree.root = "/wt".into();
@@ -1258,12 +1320,6 @@ mod tests {
     fn glass_is_85_percent_unless_set_and_stays_in_range() {
         let at = |glass| Appearance { glass: Some(glass), ..Appearance::default() };
         assert_eq!((Appearance::default().glass(), at(60).glass(), at(5).glass(), at(150).glass()), (85, 60, 40, 100));
-    }
-
-    #[test]
-    fn background_dim_is_85_percent_unless_set_and_stays_in_range() {
-        let at = |dim| Appearance { background_dim: Some(dim), ..Appearance::default() };
-        assert_eq!((Appearance::default().background_dim(), at(0).background_dim(), at(40).background_dim(), at(150).background_dim()), (85, 0, 40, 100));
     }
 
     #[test]
@@ -1380,5 +1436,15 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("desktop.json")).unwrap()).unwrap();
         assert_eq!(saved["hosts"], sample["hosts"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_project_menu_lists_the_hosts_projects_pocketd_sent_in_sidebar_order_even_without_saved_settings() {
+        let mut s = Store { projects: ["/b", "/a", "/scratch/t1", "//mini/c"].map(String::from).to_vec(), ..Default::default() };
+        s.scratch.insert("/scratch/t1".into());
+        s.repos.insert("/a".into(), RepoConfig { name: "Alpha".into(), ..RepoConfig::default() });
+        let pair = |p: &str, n: &str| (p.to_string(), n.to_string());
+        assert_eq!(s.projects_on(None), [pair("/b", "b"), pair("/a", "Alpha")]);
+        assert_eq!(s.projects_on(Some("mini")), [pair("/c", "c")]);
     }
 }

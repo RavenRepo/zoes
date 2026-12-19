@@ -8,9 +8,10 @@ pub mod owner;
 pub mod remote;
 pub mod session;
 pub mod ssh_config;
+pub mod start;
 pub mod stats;
 
-/// A machine running Anywhere that this Mac's pocketd links over SSH.
+/// A machine running Zoes that this Mac's pocketd links over SSH.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Host {
     /// Names its files on this Mac.
@@ -19,13 +20,15 @@ pub struct Host {
     pub target: Target,
     /// Its pocketd is reached on its owner TCP port with a token, not on its socket.
     pub windows: bool,
+    /// The Boat sandbox behind a Boat machine.
+    pub boat: Option<String>,
     /// Where this Mac's end of the tunnel to the host's pocketd listens, as pocketd says.
     pub socket: PathBuf,
 }
 
 impl From<&Entry> for Host {
     fn from(e: &Entry) -> Self {
-        Self { id: e.id.clone(), name: e.name.clone(), target: e.target.clone(), windows: e.windows, socket: e.socket.clone().into() }
+        Self { id: e.id.clone(), name: e.name.clone(), target: e.target.clone(), windows: e.windows, boat: e.boat.clone(), socket: e.socket.clone().into() }
     }
 }
 
@@ -114,7 +117,7 @@ pub fn fields(target: &Target) -> [String; 3] {
 fn checked_address(addr: &str) -> Result<&str, &'static str> {
     let addr = addr.trim();
     if addr.is_empty() {
-        return Err("Enter the host's address or name");
+        return Err("Enter the address you'd give ssh.");
     }
     if addr.contains(char::is_whitespace) || addr.starts_with('-') {
         return Err("Enter an address like 10.0.4.12 or devbox.example.com");
@@ -189,14 +192,14 @@ mod tests {
 
     #[test]
     fn the_address_leaves_out_the_default_port_and_an_empty_user() {
-        let host = |target| Host { id: "h".into(), name: "h".into(), target, windows: false, socket: PathBuf::new() };
+        let host = |target| Host { id: "h".into(), name: "h".into(), target, windows: false, boat: None, socket: PathBuf::new() };
         assert_eq!(host(Target::Address { addr: "10.0.4.12".into(), port: 2222, user: "dev".into(), key_file: None }).address(), "dev@10.0.4.12:2222");
         assert_eq!(host(address("devbox")).address(), "devbox");
     }
 
     #[test]
     fn an_alias_shows_the_user_and_port_given_over_its_config() {
-        let host = |target| Host { id: "h".into(), name: "h".into(), target, windows: false, socket: PathBuf::new() };
+        let host = |target| Host { id: "h".into(), name: "h".into(), target, windows: false, boat: None, socket: PathBuf::new() };
         assert_eq!(host(Target::alias("devbox")).address(), "devbox");
         assert_eq!(host(Target::Alias { name: "devbox".into(), port: Some(22), user: Some("ops".into()) }).address(), "ops@devbox:22");
     }
@@ -208,7 +211,7 @@ mod tests {
         assert_eq!(alias("pi-lab", "0", ""), Err("The port is a number, usually 22"));
         assert_eq!(alias("pi-lab", "65536", ""), Err("The port is a number, usually 22"));
         assert_eq!(alias("pi-lab", "", "a b"), Err("Enter a username without spaces"));
-        assert_eq!(alias("", "", ""), Err("Enter the host's address or name"));
+        assert_eq!(alias("", "", ""), Err("Enter the address you'd give ssh."));
     }
 
     #[test]
@@ -224,7 +227,7 @@ mod tests {
         assert_eq!(fields(&devbox), ["devbox".to_string(), String::new(), String::new()]);
         assert_eq!(edited(&devbox, "devbox", "2222", "ops"), Ok(Target::Alias { name: "devbox".into(), port: Some(2222), user: Some("ops".into()) }));
         assert_eq!(edited(&devbox, "devbox", "", ""), Ok(devbox.clone()));
-        assert_eq!(edited(&devbox, "", "", ""), Err("Enter the host's address or name"));
+        assert_eq!(edited(&devbox, "", "", ""), Err("Enter the address you'd give ssh."));
     }
 
     #[test]
@@ -240,7 +243,7 @@ mod tests {
 
     #[test]
     fn the_add_form_says_what_is_wrong_with_what_was_typed() {
-        assert_eq!(target("", "", "", None, &[]), Err("Enter the host's address or name"));
+        assert_eq!(target("", "", "", None, &[]), Err("Enter the address you'd give ssh."));
         assert_eq!(target("10.0.4.12", "ssh", "", None, &[]), Err("The port is a number, usually 22"));
         assert_eq!(target("-oProxyCommand=x", "", "", None, &[]), Err("Enter an address like 10.0.4.12 or devbox.example.com"));
         assert_eq!(target("10.0.4.12", "", "-x", None, &[]), Err("Enter a username without spaces"));
@@ -258,10 +261,16 @@ mod tests {
             name: "build box".into(),
             target: target.clone(),
             windows: true,
+            boat: None,
             socket: "/h/10-0-4-12.sock".into(),
             link: agents::hosts::Link::Connecting,
+            preview: None,
+            preview_key: None,
         };
-        assert_eq!(Host::from(&entry), Host { id: "10-0-4-12".into(), name: "build box".into(), target, windows: true, socket: "/h/10-0-4-12.sock".into() });
+        assert_eq!(
+            Host::from(&entry),
+            Host { id: "10-0-4-12".into(), name: "build box".into(), target, windows: true, boat: None, socket: "/h/10-0-4-12.sock".into() }
+        );
     }
 
     #[test]
@@ -274,8 +283,11 @@ mod tests {
             name: id.into(),
             target: address("10.0.4.12"),
             windows: true,
+            boat: None,
             socket: dir.join(format!("{id}.sock")).to_string_lossy().into_owned(),
             link: agents::hosts::Link::Connecting,
+            preview: None,
+            preview_key: None,
         };
         let with_token = Host::from(&entry("win")).endpoint();
         assert_eq!((with_token.path, with_token.token), (dir.join("win.sock"), Some("t0k".to_string())));

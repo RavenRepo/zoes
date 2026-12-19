@@ -1,28 +1,22 @@
-use gpui_kit::component::input::{InlineToken, InlineTokenContext, InputContent, Textarea, TextareaState};
+use gpui_kit::component::input::{InlineToken, InlineTokenContext, InputContent, Textarea};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use theme::*;
 
-/// The width a pill's × takes at its right end.
-const PILL_REMOVE: f32 = 18.;
-
-/// A command or skill picked into the prompt, as one piece; its × takes it out.
+/// A command or skill picked into the prompt, as one piece: its book and name in the command's ink.
 fn pill_token(t: &InlineTokenContext) -> Div {
     let ink = Hsla::from(COMMAND);
     div()
-        .h(px(20.))
-        .pl(px(6.))
+        .h(t.line_height())
         .flex()
         .items_center()
-        .gap(px(4.))
-        .rounded(px(6.))
-        .bg(ink.opacity(0.1))
-        .border_1()
-        .border_color(ink.opacity(if t.is_selected() { 0.5 } else { 0.2 }))
-        .text_size(px(12.5))
+        .gap(px(3.))
+        .rounded(px(5.))
+        .when(t.is_selected(), |d| d.bg(ink.opacity(0.12)))
         .text_color(ink)
-        .child(icon("package", 11., ink))
+        .font_weight(FontWeight::MEDIUM)
+        .child(icon("book", 13., ink))
         .child(t.token().label().clone())
-        .child(div().w(px(PILL_REMOVE - 2.)).flex().justify_center().child(icon("x", 9., ink.opacity(0.7))))
 }
 
 /// The pill a picked `/name` shows as; the text stays the command.
@@ -45,14 +39,9 @@ pub(crate) fn kept_pills(before: &InputContent, text: String, pill: Option<(usiz
     moved.chain(pill).fold(InputContent::new(text), |content, (range, token)| content.clone().with_token(range, token).unwrap_or(content))
 }
 
-/// `textarea` showing picked commands as pills, a press on a pill's × taking it out. A press on a pill selects it first.
-pub(crate) fn with_pills(textarea: Textarea, input: &Entity<TextareaState>) -> Textarea {
-    let input = input.downgrade();
-    textarea.token(|t, _, _| pill_token(t)).on_token_click(move |e, window, cx| {
-        if e.click().position().x >= e.bounds().right() - px(PILL_REMOVE) {
-            input.update(cx, |s, cx| s.replace_text_in_range(None, "", window, cx)).ok();
-        }
-    })
+/// `textarea` showing picked commands and quotes as tokens.
+pub(crate) fn with_pills(textarea: Textarea) -> Textarea {
+    textarea.token(|t, _, _| if super::quotes::is_quote(t.token()) { super::quotes::quote_token(t) } else { pill_token(t) })
 }
 
 /// The bytes `a` and `b` share at their start.

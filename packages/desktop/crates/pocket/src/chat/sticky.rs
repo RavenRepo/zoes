@@ -35,7 +35,7 @@ const SETTLE: f32 = 12.;
 const SIDE: f32 = 32.;
 const MARGIN_TOP: f32 = 10.;
 const ENTER: Duration = Duration::from_millis(220);
-const DROP: Token = Token::new(0x00000024, 0x00000080);
+const DROP: Token = Token::new(0x0000001a, 0x00000059);
 const DROP_NEAR: Token = Token::new(0x00000014, 0x0000004d);
 
 /// The prompt row whose turn the top of the list is in, once that prompt has scrolled up past the top: none while it
@@ -119,21 +119,13 @@ fn lift(shift: f32) -> f32 {
 /// Paints `child` only below `top`, where a stuck prompt's card or a see-through page's breadcrumb ends, so the chat's
 /// background shows there rather than transcript text cut off by them. Only the paint is cut: the list under it still
 /// takes the wheel there.
-pub(super) struct Below {
+pub(crate) struct Below {
     top: Pixels,
     child: AnyElement,
 }
 
-pub(super) fn below(top: f32, child: impl IntoElement) -> Below {
+pub(crate) fn below(top: f32, child: impl IntoElement) -> Below {
     Below { top: px(top), child: child.into_any_element() }
-}
-
-impl IntoElement for Below {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for Below {
@@ -263,7 +255,7 @@ fn card(
         .shadow(vec![
             ui::ring(hairline(0.11), 0.5),
             BoxShadow { inset: true, ..ui::shadow(HIGHLIGHT, 0.5, 0.) },
-            ui::shadow(Hsla::from(DROP).opacity(lift), 10., 28.),
+            ui::shadow(Hsla::from(DROP).opacity(lift), 4., 12.),
             ui::shadow(Hsla::from(DROP_NEAR).opacity(lift), 2., 6.),
         ])
         .text_size(px(SIZE))

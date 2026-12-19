@@ -1,6 +1,5 @@
 use super::pane::{PaneEvent, TerminalPane};
 use gpui_kit::*;
-use std::sync::Arc;
 use term::{Cell, Frame, Pointer, WIDE_SPACER_TAIL};
 use theme::{ON_TEXT, SELECTION, SYMBOLS, TEXT};
 
@@ -22,8 +21,8 @@ impl Metrics {
 
 /// `family` with ligatures off unless asked: in some fonts a merged `--` collapses two cells into one.
 pub(crate) fn term_font(family: &str, ligatures: bool) -> Font {
-    let off = if ligatures { Vec::new() } else { ["liga", "calt", "dlig"].map(|tag| (tag.to_string(), 0)).to_vec() };
-    Font { features: FontFeatures(Arc::new(off)), ..font(family.to_string()) }
+    let off = if ligatures { Vec::new() } else { [*b"liga", *b"calt", *b"dlig"].map(|tag| (FontFeatureTag::expect_valid(tag), 0)).to_vec() };
+    Font { features: FontFeatures::new(off), ..font(family.to_string()) }
 }
 
 /// The advance of one terminal cell in `f` at `size`.
@@ -39,7 +38,15 @@ pub fn grid_top(bounds: Bounds<Pixels>, rows: u16, line: f32) -> Pixels {
 
 /// Sizes the pane's session to its bounds, selects its text with the mouse over the `grid` on screen
 /// or hands the mouse to a program tracking it, and, for the focused pane, takes the IME input.
-pub fn surface(view: Entity<TerminalPane>, m: &Metrics, grid: Option<(u16, u16)>, focus: Option<FocusHandle>) -> impl IntoElement {
+/// `fit` is the size the session took, when it takes one; a new size goes out only when it differs,
+/// since updating the pane while the window draws would redraw it and the views around it on the next frame.
+pub fn surface(
+    view: Entity<TerminalPane>,
+    m: &Metrics,
+    grid: Option<(u16, u16)>,
+    focus: Option<FocusHandle>,
+    fit: Option<Option<(u16, u16)>>,
+) -> impl IntoElement {
     let fit_view = view.clone();
     let (fnt, size, line) = (m.font.clone(), m.size, m.line);
     canvas(
@@ -48,7 +55,9 @@ pub fn surface(view: Entity<TerminalPane>, m: &Metrics, grid: Option<(u16, u16)>
             let cell = cell_width(window, &fnt, size)?;
             let cols = (f32::from(bounds.size.width) / cell).max(1.) as u16;
             let rows = (f32::from(bounds.size.height) / line).max(1.) as u16;
-            fit_view.update(cx, |_, cx| cx.emit(PaneEvent::Fit(cols, rows)));
+            if fit.is_some_and(|took| took != Some((cols, rows))) {
+                fit_view.update(cx, |_, cx| cx.emit(PaneEvent::Fit(cols, rows)));
+            }
             Some((hitbox, cell))
         },
         move |bounds, prepaint, window, cx| {
@@ -282,15 +291,15 @@ mod tests {
         let font = term_font("Geist Mono", false);
         let features = font.features.tag_value_list();
         for tag in ["liga", "calt", "dlig"] {
-            assert!(features.contains(&(tag.to_string(), 0)), "{tag}");
+            assert!(features.contains(&(tag.parse().unwrap(), 0)), "{tag}");
         }
         assert!(term_font("Geist Mono", true).features.tag_value_list().is_empty());
     }
 
     #[test]
-    fn default_settings_keep_todays_terminal_text() {
+    fn default_settings_draw_twelve_point_terminal_text() {
         let m = Metrics::of(&store::prefs::Terminal::default());
-        assert_eq!((m.font.family.as_ref(), m.size, m.line, m.pad), ("Geist Mono", 13., 17., 4.));
+        assert_eq!((m.font.family.as_ref(), m.size, m.line, m.pad), ("Geist Mono", 12., 18., 14.));
     }
 
     #[test]

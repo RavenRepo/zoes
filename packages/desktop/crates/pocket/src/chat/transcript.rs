@@ -1,6 +1,9 @@
+use super::files::Files;
 use super::fold::{self, Live};
+use super::images::{self, Images, Opener};
 use super::jump::{self, Glide, Seek};
 use super::markdown::{self, Docs, Highlights};
+use super::pages::Embeds;
 use super::pin::{self, Pin};
 use super::reveal::{self, Reveal};
 use super::tool_row::Tools;
@@ -8,20 +11,24 @@ use super::working::{self, format_elapsed};
 use super::{end_row, meta, phase, pr_link, question_marker, sticky, sub_agent, timeline, todos, user_bubble};
 use crate::creating::{self, Creates};
 use crate::explorer::mermaid::{self, Diagrams, Resized};
+use crate::lightbox::Gallery as _;
 use crate::util::now_ms;
 use agents::delegations::Delegation;
 use chat::{Block, Command, Delivered, Delivery, End, Message, Row, Session, ToolKind, ToolStatus, Transcript, Turn};
+use futures::StreamExt as _;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::text::TextView;
 use gpui_kit::*;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::*;
 
+mod edit;
 mod finding;
 mod sends;
 
@@ -46,11 +53,32 @@ pub(crate) struct Side {
     pub(crate) send_now: bool,
     pub(crate) delegated_by: Option<(String, String)>,
     pub(crate) here: std::path::PathBuf,
+    /// The folder a host's images are copied into.
+    pub(crate) copies: std::path::PathBuf,
     pub(crate) pick_open: Option<String>,
     pub(crate) delegations: Vec<Delegation>,
+    pub(crate) machine_faces: std::collections::HashMap<String, crate::delegated::MachineFace>,
     pub(crate) hosts: Option<(Vec<hosts::Host>, crate::fleet::Links)>,
     pub(crate) capturing: bool,
     pub(crate) prs: Option<Arc<[pr_link::Peek]>>,
+    /// The chat's turns pocketd checkpointed, oldest first.
+    pub(crate) turns: Vec<agents::checkpoints::Turn>,
+    /// Whether its pocketd can take the chat back to before a prompt, and this client may ask it to.
+    pub(crate) rewinds: bool,
+    /// The move that brought the chat here, marked in its timeline.
+    pub(crate) moved: Option<Moved>,
+}
+
+/// Where a moved chat came from, as a line in its timeline at the moment it moved.
+#[derive(Clone)]
+pub(crate) struct Moved {
+    pub(crate) request: String,
+    /// Unix ms.
+    pub(crate) at: i64,
+    pub(crate) glyph: &'static str,
+    pub(crate) label: String,
+    /// Each link after the label: the move action it asks for, and its text.
+    pub(crate) actions: Vec<(&'static str, String)>,
 }
 
 pub(crate) enum ViewEvent {
@@ -61,10 +89,21 @@ pub(crate) enum ViewEvent {
     OpenSession(String),
     LinkHost(String),
     ShowHosts,
+    MachineSettings(String),
     ShowPr,
+    /// Asks for this action on the move with this request id.
+    MoveAction(String, &'static str),
+    /// Shows in Changes what the turn started by the prompt at this item seq changed.
+    ShowTurn(i64),
+    /// Asks to take the chat back to before the prompt at this item seq.
+    EditFrom(i64),
+    /// Takes the chat back to before the prompt at this item seq and sends this edit of it.
+    EditAndSend(i64, String),
     SendFix(Vec<String>, Vec<String>),
     Scrolled(bool),
     ReachedTop,
+    /// Previews an HTML page the agent left: `html_render`'s, or a file it wrote.
+    PreviewPage(chat::Preview),
 }
 
 impl EventEmitter<ViewEvent> for View {}
@@ -77,6 +116,7 @@ pub(crate) struct View {
     diagrams: Entity<Diagrams>,
     _subs: Vec<Subscription>,
     pub(super) session: Session,
+    pub(super) prompts: Rc<Vec<usize>>,
     pub(super) list: ListState,
     pub(super) tools: Entity<Tools>,
     jump: bool,
@@ -84,6 +124,8 @@ pub(crate) struct View {
     seek: Option<(Instant, Seek)>,
     /// How far a delegated session's breadcrumb covers the top of the list, which pads its rows to start below it.
     pub(super) inset: f32,
+    /// The row the move line sits at, and whether above it.
+    moved_at: Option<(usize, bool)>,
     /// The prompt just sent, held at the top while its reply grows.
     pin: Option<Pin>,
     /// When the user last sent a prompt: its row rises into the chat.
@@ -109,19 +151,25 @@ pub(crate) struct View {
     reveals: HashMap<String, Reveal>,
     /// The prompt row whose card over the top is opened in full.
     pub(crate) sticky_open: Option<String>,
+    /// The sent prompt open to edit in place.
+    editing: Option<edit::Editing>,
     /// Where the pointer is on the prompt timeline; its moves redraw only the transcript.
     pub(super) pointer: Entity<timeline::Pointer>,
     /// Where the prompt timeline's long tick is sliding.
     pub(super) lit: Option<timeline::Lit>,
     /// Whether the chat has shown what it opened with; text after that streams in.
     primed: bool,
-    at_top: bool,
+    at_top: Rc<Cell<bool>>,
+    /// Whether the delegated popover over the chat is open; it closes on any scroll away, so each is told then.
+    pub(crate) popover_open: Rc<Cell<bool>>,
     /// Which deliveries arrived after it did.
     arrivals: crate::delegated::Arrivals,
     links_pr: bool,
     has_host_link: bool,
     /// The find bar's search, while it's open.
     finding: Option<finding::Finding>,
+    pub(super) images: Images,
+    pub(crate) embeds: Embeds,
 }
 
 impl View {
@@ -130,24 +178,50 @@ impl View {
         list.set_follow_mode(FollowMode::Tail);
         let scrolled = Rc::new(Cell::new(None));
         let wheeled = Rc::new(Cell::new(None));
+        let at_top = Rc::new(Cell::new(false));
+        let popover_open = Rc::new(Cell::new(false));
+        // Updating the view on every wheel event would make its next notify mark it, and `Desktop` that reads it, changed.
         list.set_scroll_handler({
             let scrolled = scrolled.clone();
             let wheeled = wheeled.clone();
+            let at_top = at_top.clone();
+            let popover_open = popover_open.clone();
+            let told = Cell::new(None);
             let this = cx.weak_entity();
             move |e, _, cx| {
                 scrolled.set(Some(!e.is_scrolled));
                 wheeled.set(Some(Instant::now()));
-                let (this, away, top) = (this.clone(), e.is_scrolled, e.visible_range.start == 0);
+                let away = e.is_scrolled;
+                let (mut last, mut was) = (told.get(), at_top.get());
+                let (tell, reached) = (tells_scroll(&mut last, away, popover_open.get()), reaches_top(&mut was, e.visible_range.start == 0));
+                told.set(last);
+                at_top.set(was);
+                if !tell && !reached {
+                    return;
+                }
+                let this = this.clone();
                 cx.defer(move |cx| {
-                    _ = this.update(cx, |v, cx| {
-                        cx.emit(ViewEvent::Scrolled(away));
-                        if reaches_top(&mut v.at_top, top) {
+                    _ = this.update(cx, |_, cx| {
+                        if tell {
+                            cx.emit(ViewEvent::Scrolled(away));
+                        }
+                        if reached {
                             cx.emit(ViewEvent::ReachedTop);
                         }
                     })
                 });
             }
         });
+        let (heights, mut reported) = futures::channel::mpsc::unbounded::<(String, f32)>();
+        let embeds = Embeds { pages: Rc::default(), heights };
+        cx.spawn(async move |this, cx| {
+            while let Some((call, height)) = reported.next().await {
+                if this.update(cx, |v, cx| v.page_resized(&call, height, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let tools = cx.new(|_| Tools::default());
         let pointer = cx.new(|_| timeline::Pointer::default());
         let subs = vec![
@@ -166,12 +240,14 @@ impl View {
             diagrams,
             _subs: subs,
             session: Session::default(),
+            prompts: Rc::default(),
             list,
             tools,
             jump: false,
             glide: None,
             seek: None,
             inset: 0.,
+            moved_at: None,
             pin: None,
             sent: None,
             flash: None,
@@ -186,14 +262,18 @@ impl View {
             docs: Docs::default(),
             reveals: HashMap::new(),
             sticky_open: None,
+            editing: None,
             pointer,
             lit: None,
             primed: false,
-            at_top: false,
+            at_top,
+            popover_open,
             arrivals: Default::default(),
             links_pr: false,
             has_host_link: false,
             finding: None,
+            images: Images::default(),
+            embeds,
         }
     }
 
@@ -207,6 +287,13 @@ impl View {
 
     pub(crate) fn set_side(&mut self, side: Side) {
         self.inset = side.inset;
+        let at = side.moved.as_ref().and_then(|m| moved_at(&self.session.rows, &self.session.transcript, m.at));
+        let was = std::mem::replace(&mut self.moved_at, at);
+        if was != at {
+            for (ix, _) in [was, at].into_iter().flatten() {
+                self.list.remeasure_items(ix..ix + 1);
+            }
+        }
         self.side = Rc::new(side);
     }
 
@@ -328,6 +415,27 @@ impl View {
     }
 
     /// A row changed height where the list wouldn't know: the held prompt's room can't come from what was measured.
+    /// A page in a row reported its height: the list measures that row again.
+    fn page_resized(&mut self, call: &str, height: f32, cx: &mut Context<Self>) {
+        if !self.embeds.pages.borrow_mut().resize(call, height) {
+            return;
+        }
+        let t = &self.session.transcript;
+        let holds = |turn: usize, blocks: Range<usize>| {
+            t.turns.get(turn).and_then(|t| t.blocks.get(blocks)).is_some_and(|b| b.iter().any(|b| matches!(b, Block::Tool(c) if c.id == call)))
+        };
+        let row = self.session.rows.iter().position(|r| match r {
+            Row::Page { turn, block } => holds(*turn, *block..*block + 1),
+            Row::Phase { turn, blocks } => holds(*turn, blocks.clone()),
+            _ => false,
+        });
+        match row {
+            Some(ix) => self.list.remeasure_items(ix..ix + 1),
+            None => self.list.remeasure_items(0..self.list.item_count()),
+        }
+        cx.notify();
+    }
+
     pub(super) fn remeasure_under_pin(&self) {
         if let Some(ix) = self.pin.as_ref().and_then(|p| p.row(&self.session.rows)) {
             self.list.remeasure_items(ix..self.list.item_count());
@@ -356,20 +464,14 @@ impl View {
 
     /// Refolds the session when its timeline moved, or the sessions it delegated to did, and lays out what changed;
     /// returns the queued sends it let go.
-    pub(crate) fn refresh(
-        &mut self,
-        agent: &agents::Summary,
-        revision: u64,
-        items: &[agents::Item],
-        delegations: &[agents::delegations::Delegation],
-    ) -> Vec<(u64, String)> {
-        self.session.delegated(&crate::delegated::spans(delegations));
-        let before: HashMap<String, usize> = latest_texts(&self.session.transcript).map(|m| (m.id.clone(), m.text.len())).collect();
+    pub(crate) fn refresh(&mut self, agent: &agents::Summary, agents: &agents::Agents) -> Vec<(u64, String)> {
+        self.session.delegated(&crate::delegated::spans(agents.delegations.of(&agent.id)));
+        // A queue or status update can change the rows without touching the messages.
+        let lengths = |t: &Transcript| latest_texts(t).map(|m| (m.id.clone(), m.text.len())).collect::<HashMap<_, _>>();
+        let before = (self.session.revision() != agents.revision(&agent.id)).then(|| lengths(&self.session.transcript));
         let tail = self.session.live_tail().map(|f| self.session.transcript.turns[f].id.clone());
         self.session.outgoing.set_compacting(agent.compacting);
-        if let Some((changed, range, count)) =
-            self.session.update(chat::for_provider(&agent.provider), revision, items, super::composer::working(agent), now_ms())
-        {
+        if let Some((changed, range, count)) = self.session.update_agent(agents, &agent.id, &agent.provider, super::composer::working(agent), now_ms()) {
             if let Some(turn) = chat::settled_tail(tail.as_deref(), &self.session.transcript) {
                 self.settled = Some((format!("{turn}#fold"), Instant::now()));
             }
@@ -387,21 +489,26 @@ impl View {
                 };
             self.has_host_link =
                 self.has_host_link || self.session.rows.get(changed.clone()).is_some_and(|rows| rows.iter().any(|r| matches!(r, Row::HostLink { .. })));
-            self.pace(&before, Instant::now());
+            self.pace(&before.unwrap_or_else(|| lengths(&self.session.transcript)), Instant::now());
+            timeline::update_prompts(&mut self.prompts, &self.session.rows, changed.start);
             // Rows added above leave the list short of its top again.
-            self.at_top = false;
+            self.at_top.set(false);
             self.list.remeasure_items(changed.clone());
+            let removed = !range.is_empty();
             self.list.splice(range, count);
             // Rows kept above the change can show or hide as their reply settles; the list measured them as they were.
             let rows = &self.session.rows[..changed.start.min(self.session.rows.len())];
             if let Some(fold) = rows.iter().rposition(|r| matches!(r, Row::Fold { .. })) {
                 self.list.remeasure_items(fold..changed.start);
             }
-            let ids: HashSet<&str> = self.session.ids.iter().map(String::as_str).collect();
-            self.code.retain(|key| ids.contains(key.split('|').next().unwrap_or(key)));
-            // A group of reports keeps a document per report, keyed under its row's id.
-            self.docs.retain(|key| ids.contains(key.split('|').next().unwrap_or(key)));
-            self.find_again();
+            // Content changes and pure appends cannot orphan a cached row.
+            if removed {
+                let ids: HashSet<&str> = self.session.ids.iter().map(String::as_str).collect();
+                self.code.retain(|key| ids.contains(key.split('|').next().unwrap_or(key)));
+                // A group of reports keeps a document per report, keyed under its row's id.
+                self.docs.retain(|key| ids.contains(key.split('|').next().unwrap_or(key)));
+            }
+            self.find_again(changed.start);
         }
         self.session.outgoing.released()
     }
@@ -416,8 +523,28 @@ impl View {
     }
 }
 
+/// Where a move made at `at` (Unix ms) shows: above the first prompt sent after it, else under the transcript's last row.
+fn moved_at(rows: &[Row], t: &Transcript, at: i64) -> Option<(usize, bool)> {
+    let after = rows.iter().position(|r| matches!(r, Row::Prompt { turn } if t.turns[*turn].prompt.as_ref().is_some_and(|p| p.at > at)));
+    after.map(|ix| (ix, true)).or_else(|| rows.iter().rposition(|r| r.turn().is_some()).map(|ix| (ix, false)))
+}
+
+fn moved_line(m: &Moved, cx: &mut Context<View>) -> Div {
+    let actions = m.actions.iter().map(|(action, label)| {
+        let (request, action) = (m.request.clone(), *action);
+        crate::handoff::view::action_link(format!("moved:{action}"), label.clone())
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ViewEvent::MoveAction(request.clone(), action))))
+    });
+    crate::handoff::view::moved_line(m.glyph, m.label.clone(), actions).my(px(12.))
+}
+
 fn reaches_top(was: &mut bool, now: bool) -> bool {
     !std::mem::replace(was, now) && now
+}
+
+/// Whether a scroll leaving the list `away` from its end is news: it left or regained the end, or an open popover closes on it.
+fn tells_scroll(last: &mut Option<bool>, away: bool, popover_open: bool) -> bool {
+    last.replace(away) != Some(away) || (away && popover_open)
 }
 
 /// Starts or extends a reveal for each latest message longer than it was `before`, and forgets finished ones.
@@ -450,7 +577,7 @@ fn live(t: &Transcript, turn: usize) -> bool {
 
 pub(super) fn block_at(b: &Block) -> Option<i64> {
     match b {
-        Block::Text(m) | Block::Thinking(m) | Block::Plan(m) | Block::Notice { message: m, .. } => Some(m.at),
+        Block::Text(m) | Block::Thinking(m) | Block::Plan(m) | Block::Notice { message: m, .. } | Block::MachineGrant { message: m, .. } => Some(m.at),
         Block::Tool(t) => Some(t.at),
         _ => None,
     }
@@ -607,6 +734,7 @@ fn prompt_bubble(
     width: f32,
     here: &std::path::Path,
     quote_colours: Vec<Option<markdown::Styles>>,
+    pictures: &Opener,
     window: &mut Window,
     cx: &mut Context<View>,
 ) -> Div {
@@ -632,19 +760,20 @@ fn prompt_bubble(
         open,
         quote_colours,
         found,
+        pictures,
         window,
         cx,
     );
     let under = under.unwrap_or_else(|| {
         let key = format!("prompt:{id}");
-        user_bubble::actions(id, view.copied(&key), copy(key, text.to_string(), cx), Some(at))
+        user_bubble::actions(id, view.copied(&key), copy(key, text.to_string(), cx), None, Some(at))
     });
     div().flex().flex_col().items_end().gap(px(4.)).child(bubble).child(under)
 }
 
 /// The colours of the code each quote in a prompt holds, once worked out; the first ask for them is left in `highlight`.
 fn quote_colours(code: &mut Highlights, id: &str, prompt: &str, highlight: &mut Vec<(String, String, String)>) -> Vec<Option<markdown::Styles>> {
-    let (quotes, _) = crate::add_to_chat::split_quotes(prompt);
+    let quotes = crate::add_to_chat::quotes_in(prompt);
     let colour = |(i, quote): (usize, &crate::add_to_chat::Quote)| {
         let (lang, text) = super::quote_card::colour_source(quote)?;
         // Kept under the row's id, as the row's code highlights are.
@@ -670,17 +799,21 @@ fn toggle(id: &str, default: bool, cx: &mut Context<View>) -> impl Fn(&ClickEven
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().flex().flex_col().child(self.body(window, cx)).text_selection_group(cx.entity_id())
+        let lightbox = self.lightbox_view(window, cx);
+        div().size_full().flex().flex_col().child(self.body(window, cx)).children(lightbox).text_selection_group(cx.entity_id())
     }
 }
 
 impl View {
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         if self.list.item_count() == 0 {
-            return div().flex_1().flex().items_center().justify_center().text_size(px(14.)).text_color(TEXT_3).child("Send a message to start.");
+            return div().flex_1();
         }
         if self.scrolled.get().is_some() {
             self.seek = None;
+            // Held, the room under a pinned prompt fills the viewport while the rows under it remeasure: a wheel would
+            // scroll into it, let go of the prompt, and snap back the next frame.
+            self.held = None;
         }
         self.hold_row(window);
         self.hold_pin(!cx.reduce_motion(), window);
@@ -694,6 +827,14 @@ impl View {
             .pt(px(pin::TOP + inset))
             .pb(px(pin::BOTTOM + spacer));
         let pill = self.jump.then(|| jump::pill(cx.listener(|this, _, window, cx| this.jump_to_bottom(window, cx))));
+        // Rows place their pages as they paint; once they all have, the pages no row placed are dropped.
+        let pages = self.embeds.pages.clone();
+        {
+            let mut pages = pages.borrow_mut();
+            pages.begin();
+            pages.bottom = if self.jump { jump::PILL_BAND } else { 0. };
+        }
+        let sweep = canvas(|_, _, _| {}, move |_, _, _, _| pages.borrow_mut().sweep()).absolute().size_0();
         let sticky = self.sticky(window, cx);
         let cover = sticky.as_ref().map_or(0., |(_, cover)| *cover);
         let timeline = self.timeline(window, cx);
@@ -708,6 +849,7 @@ impl View {
             .children(timeline)
             .children(finding::rail(self.find_ticks()))
             .children(pill)
+            .child(sweep)
     }
 
     /// Opens or closes a fold, phase or sub-agent, and has the list measure again what that shows or hides.
@@ -895,11 +1037,29 @@ impl View {
         .detach();
     }
 
+    pub(super) fn files(&self) -> Files {
+        Files::of(&self.side.agent.cwd, self.side.copies.clone())
+    }
+
     fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let provider =
+            self.session.rows.get(ix).and_then(Row::turn).and_then(|turn| self.session.provider_at(turn)).unwrap_or(&self.side.agent.provider).to_owned();
         let side = self.side.clone();
-        let agent = self.agent.clone();
+        let view = &mut *self;
+        // Field by field, so the code highlights stay free to borrow mutably.
+        let s = &view.session;
+        let (Some(row), Some(id)) = (s.rows.get(ix).cloned(), s.ids.get(ix).cloned()) else { return div().into_any_element() };
+        let t = &s.transcript;
+        let fold = row.turn().and_then(|turn| chat::fold_of(t, turn));
+        let fold_id = fold.map(|f| format!("{}#fold", t.turns[f].id));
+        let fold_live = fold.is_some_and(|f| chat::at_work_on(t, chat::folded(t, f)));
+        let fold_open = fold_id.as_ref().is_none_or(|f| fold_live || s.open(f, false));
+        if !shown(t, &row, fold_open) {
+            return div().id(SharedString::from(id)).into_any_element();
+        }
+        let agent = view.agent.clone();
         let agent = agent.as_str();
-        let (provider, model) = (side.agent.provider.clone(), crate::status::model_or_agent(&side.agent));
+        let model = crate::status::model_or_agent(&side.agent);
         let ask = side.ask;
         let send_now = side.send_now;
         let delegated_by = side.delegated_by.clone();
@@ -915,22 +1075,12 @@ impl View {
                 Rc::new(move |call: &str, _: &mut Window, cx: &mut App| _ = this.update(cx, |_, cx| cx.emit(ViewEvent::Pick(call.to_string()))))
             },
         };
-        let creates = self.creates.clone();
+        let creates = view.creates.clone();
         let this = cx.weak_entity();
-        let diagrams = self.diagrams.clone();
-        let view = &mut *self;
-        // Field by field, so the code highlights stay free to borrow mutably.
-        let s = &view.session;
-        let (Some(row), Some(id)) = (s.rows.get(ix).cloned(), s.ids.get(ix).cloned()) else { return div().into_any_element() };
-        let t = &s.transcript;
+        let diagrams = view.diagrams.clone();
+        let files = view.files();
+        let pictures = Opener::new(cx, view.images.drawn.clone(), view.embeds.clone(), files.clone());
         let who = fold::who(&provider);
-        let fold = row.turn().and_then(|turn| chat::fold_of(t, turn));
-        let fold_id = fold.map(|f| format!("{}#fold", t.turns[f].id));
-        let fold_live = fold.is_some_and(|f| chat::at_work_on(t, chat::folded(t, f)));
-        let fold_open = fold_id.as_ref().is_none_or(|f| fold_live || s.open(f, false));
-        if !shown(t, &row, fold_open) {
-            return div().id(SharedString::from(id)).into_any_element();
-        }
         let rail = in_fold(t, s.live_tail(), &row, fold_open);
         let last_on_rail =
             rail && !s.rows[ix + 1..].iter().find(|next| !same_message(&row, next)).is_some_and(|next| in_fold(t, s.live_tail(), next, fold_open));
@@ -938,7 +1088,7 @@ impl View {
         let gap = if rail { 0. } else { chat::top_gap(ix.checked_sub(1).and_then(|i| s.rows.get(i)), &row) };
         let width = content_width(WIDTH);
 
-        let first = s.rows.iter().position(|r| matches!(r, Row::Prompt { .. } | Row::Pending(_))) == Some(ix);
+        let first = matches!(row, Row::Prompt { .. } | Row::Pending(_)) && !s.rows[..ix].iter().any(|r| matches!(r, Row::Prompt { .. } | Row::Pending(_)));
         let part = match row {
             Row::Prompt { .. } | Row::Pending(_) if first => Some(creating::BUBBLE),
             Row::Working => Some(creating::THINKING),
@@ -951,7 +1101,55 @@ impl View {
                 Some(p) => {
                     let found = finding::found_in(&mut view.finding, ix, window);
                     let colours = quote_colours(&mut view.code, &id, &p.text, &mut highlight);
-                    let bubble = prompt_bubble(view, &id, &p.text, p.at, false, None, found, width, &here, colours, window, cx);
+                    let seq = agents::checkpoints::item_seq(&p.id).filter(|seq| side.rewinds && side.turns.iter().any(|t| t.item_seq == *seq));
+                    let edits = seq.map(|seq| {
+                        let (row, text) = (id.clone(), p.text.clone());
+                        let open = cx.listener(move |this, _: &ClickEvent, window, cx| this.edit_prompt(&row, seq, &text, window, cx));
+                        let rewind = cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ViewEvent::EditFrom(seq)));
+                        div()
+                            .flex()
+                            .child(meta::action(format!("edit-{id}"), "pencil", 28., 15., "Edit and send again", open))
+                            .child(meta::action(format!("rewind-{id}"), "undo", 28., 15., "Go back to before this message", rewind))
+                            .id(SharedString::from(format!("edits-{id}")))
+                    });
+                    let key = format!("prompt:{id}");
+                    let editing = view.editing_row(&id).then(|| view.edit_box(width * user_bubble::WIDTH, cx)).flatten();
+                    let bubble = match editing {
+                        Some(edit) => edit,
+                        None => {
+                            let under = user_bubble::actions(&id, view.copied(&key), copy(key, p.text.clone(), cx), edits, Some(p.at));
+                            prompt_bubble(view, &id, &p.text, p.at, false, Some(under), found, width, &here, colours, &pictures, window, cx)
+                        }
+                    };
+                    let bubble = if let Some(change) = &t.turns[*turn].handoff {
+                        let route = if change.resume { "Resumed" } else { "Context handoff" };
+                        let edited = if change.bytes == 0 {
+                            " · No context sent"
+                        } else if change.edited {
+                            " · Edited"
+                        } else {
+                            ""
+                        };
+                        let line = div().flex_1().h(px(1.)).bg(SEPARATOR);
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .text_size(px(12.))
+                                    .text_color(TEXT_3)
+                                    .child(line)
+                                    .child(div().min_w_0().truncate().child(format!("{route}  ·  {} → {}{edited}", change.from, change.to)))
+                                    .child(div().flex_1().h(px(1.)).bg(SEPARATOR)),
+                            )
+                            .child(bubble)
+                    } else {
+                        bubble
+                    };
                     match delegated_by.filter(|_| *turn == 0) {
                         Some((by, label)) => div()
                             .flex()
@@ -991,7 +1189,18 @@ impl View {
             Row::Phase { turn, blocks: range } => {
                 let blocks = &t.turns[*turn].blocks[range.clone()];
                 let on_toggle = toggle(&id, false, cx);
-                phase::phase(&id, blocks, next_at(t, *turn, range.end), phase_live(t, *turn, range), s.open(&id, false), on_toggle, &picks, &view.tools, cx)
+                phase::phase(
+                    &id,
+                    blocks,
+                    next_at(t, *turn, range.end),
+                    phase_live(t, *turn, range),
+                    s.open(&id, false),
+                    on_toggle,
+                    &picks,
+                    &pictures,
+                    &view.tools,
+                    cx,
+                )
             }
             Row::Notice { turn } => {
                 let calls = chat::reported(t, *turn);
@@ -1026,6 +1235,17 @@ impl View {
             }
             Row::Note { turn, block } => match t.turns.get(*turn).and_then(|t| t.blocks.get(*block)) {
                 Some(Block::Notice { message, error }) => end_row::note(&message.text, *error),
+                Some(Block::MachineGrant { message, machine }) => {
+                    let machine = machine.clone();
+                    div().flex().items_center().gap(px(8.)).text_size(px(12.5)).text_color(TEXT_3).child(message.text.clone()).child(
+                        div()
+                            .id(SharedString::from(format!("machine-grant-change:{id}")))
+                            .cursor_pointer()
+                            .underline()
+                            .child("Change")
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ViewEvent::MachineSettings(machine.clone())))),
+                    )
+                }
                 _ => div(),
             },
             Row::Tasks { turn, block } => match t.turns.get(*turn).and_then(|t| t.blocks.get(*block)) {
@@ -1080,13 +1300,20 @@ impl View {
                             Some(all) if text.contains("/pull/") => pr_link::within(all, text),
                             _ => Default::default(),
                         };
-                        let doc = view.docs.get(&id, text, reveal.is_some() || live(t, *turn), cx);
+                        let (doc, reply) = view.docs.get(&id, text, reveal.is_some() || live(t, *turn), cx, |doc| {
+                            let reply =
+                                markdown::block(TextView::new(doc), open.clone()).plugin(pr_link::PrLinks { peeks, open: open.clone(), view: this.clone() });
+                            // An image amid text draws as TextView draws it, which reads a file only under an `image_base`.
+                            let reply = if files.local() { reply.image_base(Path::new(&side.agent.cwd)) } else { reply };
+                            reply.plugin(images::ReplyImages {
+                                cwd: side.agent.cwd.clone(),
+                                files: files.clone(),
+                                group: SharedString::from(format!("{id}-reply")),
+                                view: this.clone(),
+                            })
+                        });
                         finding::paint(&mut view.finding, ix, &id, false, &doc, window, cx);
-                        div().child(markdown::block(TextView::new(&doc), open.clone()).plugin(pr_link::PrLinks {
-                            peeks,
-                            open: open.clone(),
-                            view: this.clone(),
-                        }))
+                        div().child(reply)
                     }
                 };
                 let plan = range.start == 0
@@ -1094,6 +1321,10 @@ impl View {
                     && matches!(t.turns.get(*turn).and_then(|t| t.blocks.get(*block)), Some(Block::Plan(_)));
                 div().flex().flex_col().gap(px(8.)).children(plan.then(todos::plan_header)).child(body)
             }
+            Row::Page { turn, block } => match t.turns.get(*turn).and_then(|t| t.blocks.get(*block)) {
+                Some(Block::Tool(call)) => super::tool_row::row(call, true, Some(&pictures), &view.tools, cx),
+                _ => div(),
+            },
             Row::Question { turn, block } => match t.turns.get(*turn).and_then(|t| t.blocks.get(*block)) {
                 Some(Block::Tool(call)) => {
                     let toggled = view.toggled.as_ref().filter(|(row, _)| *row == id).map(|(_, at)| *at);
@@ -1116,19 +1347,31 @@ impl View {
                     .map(|at| {
                         let said = if drawn && sums_up != Some(at) { answer(t, at..at + 1) } else { String::new() };
                         let answer = (!said.is_empty()).then(|| {
-                            let doc = view.docs.get(&format!("{id}|{at}"), &said, false, cx);
-                            markdown::block(TextView::new(&doc), open.clone()).text_size(px(13.)).line_height(px(20.)).text_color(TEXT_2).into_any_element()
+                            let (_, answer) = view.docs.get(&format!("{id}|{at}"), &said, false, cx, |doc| markdown::block(TextView::new(doc), open.clone()));
+                            answer.text_size(px(13.)).line_height(px(20.)).text_color(TEXT_2).into_any_element()
                         });
                         crate::delegated::Report { key: format!("{id}-{at}"), deliveries: delivered_in(&t.turns[at..at + 1]).collect(), answer }
                     })
                     .collect();
                 let (arrivals, now) = (&view.arrivals, Instant::now());
                 let age = move |d: &str| arrivals.age(d, now);
-                let group = crate::delegated::Group { id: &id, sessions, live, reports, open: shown, toggled, age: &age };
+                let group = crate::delegated::Group {
+                    faces: &side.machine_faces,
+                    tasks: &side.delegations,
+                    id: &id,
+                    sessions,
+                    live,
+                    reports,
+                    open: shown,
+                    toggled,
+                    age: &age,
+                };
                 crate::delegated::group(group, toggle(&id, false, cx), window, cx)
             }
             Row::Delivery { turn, block } => match t.turns.get(*turn).and_then(|t| t.blocks.get(*block)) {
-                Some(Block::Delivered(d)) => crate::delegated::delivered(&id, d, view.arrivals.age(&d.id, Instant::now()), window, cx),
+                Some(Block::Delivered(d)) => {
+                    crate::delegated::delivered(&id, d, view.arrivals.age(&d.id, Instant::now()), &side.delegations, &side.machine_faces, window, cx)
+                }
                 _ => div(),
             },
             Row::HostLink { turn, block } => match t.turns.get(*turn).and_then(|t| t.blocks.get(*block)) {
@@ -1160,7 +1403,17 @@ impl View {
                             let text = p.text.clone();
                             cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ViewEvent::Command(Command::Send(text.clone()))))
                         });
-                        meta::meta(&id, view.copied(&key), copy(key.clone(), answer(t, turns), cx), retry, worked, at)
+                        let changed = t.turns[turns.clone()]
+                            .iter()
+                            .find_map(|turn| turn.prompt.as_ref())
+                            .and_then(|p| agents::checkpoints::item_seq(&p.id))
+                            .and_then(|seq| side.turns.iter().find(|c| c.item_seq == seq && c.files > 0 && c.range().is_some()))
+                            .map(|c| {
+                                let seq = c.item_seq;
+                                let emit = cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ViewEvent::ShowTurn(seq)));
+                                meta::changed(&id, c.files, c.added, c.removed, emit)
+                            });
+                        meta::meta(&id, view.copied(&key), copy(key.clone(), answer(t, turns), cx), retry, changed, worked, at)
                     }
                     None => return div().id(SharedString::from(id)).into_any_element(),
                 },
@@ -1176,13 +1429,13 @@ impl View {
                 div()
             }
             Row::Live { turn } => {
-                fold::live(&id, &provider, fold::live_label(who, &model, &live_state(t, chat::folded(t, *turn), ask, s.outgoing.stopping(), now_ms())))
+                fold::live(&id, fold::live_label(who, &model, &live_state(t, chat::folded(t, *turn), ask, s.outgoing.stopping(), now_ms())), cx.reduce_motion())
             }
             Row::Working if s.outgoing.compacting() => working::compacting(),
             Row::Working if s.outgoing.trail() == Some(agents::PromptState::Resending) => working::resending(),
             Row::Working => {
                 let live = if s.outgoing.stopping() { Live::Stopping } else { Live::Thinking };
-                fold::live(&id, &provider, fold::live_label(who, &model, &live))
+                fold::live(&id, fold::live_label(who, &model, &live), cx.reduce_motion())
             }
             Row::Pending(i) => match s.outgoing.echoed().nth(*i) {
                 Some((_, p)) => {
@@ -1215,7 +1468,7 @@ impl View {
                     });
                     let dim = p.delivery == Delivery::Failed || under.is_some();
                     let colours = quote_colours(&mut view.code, &id, &p.text, &mut highlight);
-                    prompt_bubble(view, &id, &p.text, p.sent_at, dim, under, Vec::new(), width, &here, colours, window, cx).children(retry)
+                    prompt_bubble(view, &id, &p.text, p.sent_at, dim, under, Vec::new(), width, &here, colours, &pictures, window, cx).children(retry)
                 }
                 None => div(),
             },
@@ -1247,6 +1500,13 @@ impl View {
             Some(part) => creating::arriving(&creates, agent, part, inner, window, cx),
             None => inner,
         };
+        let inner = match (view.moved_at, &side.moved) {
+            (Some((at, above)), Some(m)) if at == ix => {
+                let line = moved_line(m, cx);
+                if above { div().child(line).child(inner) } else { div().child(inner).child(line) }
+            }
+            _ => inner,
+        };
 
         let element = div()
             .id(SharedString::from(id.clone()))
@@ -1266,7 +1526,10 @@ impl View {
 
 #[cfg(test)]
 mod tests {
-    use super::{Live, answer, code_span, content_width, easing, in_fold, live_state, notice_label, phase_live, reaches_top, shown, stream_in, took};
+    use super::{
+        Live, answer, code_span, content_width, easing, in_fold, live_state, moved_at, notice_label, phase_live, reaches_top, shown, stream_in, tells_scroll,
+        took,
+    };
     use chat::{Block, End, Message, Row, SubAgent, ToolCall, ToolKind, ToolStatus, Transcript, Turn};
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
@@ -1276,6 +1539,21 @@ mod tests {
         let mut was = false;
         let got: Vec<bool> = [false, true, true, false, true].into_iter().map(|top| reaches_top(&mut was, top)).collect();
         assert_eq!(got, [false, true, false, false, true]);
+    }
+
+    #[test]
+    fn a_scroll_is_told_when_it_leaves_or_regains_the_end() {
+        let mut last = None;
+        let got: Vec<bool> = [true, true, false, false, true].into_iter().map(|away| tells_scroll(&mut last, away, false)).collect();
+        assert_eq!(got, [true, false, true, false, true]);
+    }
+
+    #[test]
+    fn a_popover_opened_while_scrolled_away_hears_the_next_scroll() {
+        let mut last = None;
+        tells_scroll(&mut last, true, false);
+        assert!(tells_scroll(&mut last, true, true));
+        assert!(tells_scroll(&mut last, true, true));
     }
 
     fn msg(text: &str, at: i64) -> Message {
@@ -1291,7 +1569,7 @@ mod tests {
     }
 
     fn turn(blocks: Vec<Block>, end: Option<End>) -> Transcript {
-        Transcript { turns: vec![Turn { id: "a".into(), prompt: Some(msg("go", 1_000)), blocks, end }] }
+        Transcript { turns: vec![Turn { handoff: None, id: "a".into(), prompt: Some(msg("go", 1_000)), blocks, end }] }
     }
 
     #[test]
@@ -1421,5 +1699,15 @@ mod tests {
     fn a_replys_answer_leaves_out_the_text_between_its_work() {
         let t = turn(vec![Block::Text(msg("Let me look.", 1)), shell(2), Block::Text(msg("All good.", 3))], Some(End::Done { duration_ms: 1, usage: None }));
         assert_eq!(answer(&t, 0..1), "All good.");
+    }
+
+    #[test]
+    fn a_move_shows_above_the_first_prompt_sent_after_it_else_under_the_last_row() {
+        let prompt = |id: &str, at: i64| Turn { handoff: None, id: id.into(), prompt: Some(msg("go", at)), blocks: vec![], end: None };
+        let t = Transcript { turns: vec![prompt("a", 1_000), prompt("b", 5_000)] };
+        let rows = [Row::Prompt { turn: 0 }, Row::End { turn: 0 }, Row::Prompt { turn: 1 }, Row::Working];
+        assert_eq!(moved_at(&rows, &t, 3_000), Some((2, true)));
+        assert_eq!(moved_at(&rows, &t, 9_000), Some((2, false)), "the trailer isn't the transcript's");
+        assert_eq!(moved_at(&[], &t, 3_000), None);
     }
 }

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"pocketd/internal/accounts"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"pocketd/internal/devices"
@@ -22,25 +24,29 @@ import (
 	"pocketd/internal/proto"
 	"pocketd/internal/sysstat"
 	"pocketd/internal/terminal"
+	"pocketd/internal/voice"
 )
 
 type Msg struct {
-	Op    string          `json:"op,omitempty"`
-	Ev    string          `json:"ev,omitempty"`
-	ID    string          `json:"id,omitempty"`
-	Cmd   string          `json:"cmd,omitempty"`
-	Args  []string        `json:"args,omitempty"`
-	Cwd   string          `json:"cwd,omitempty"`
-	Env   []string        `json:"env,omitempty"`
-	Cols  int             `json:"cols,omitempty"`
-	Rows  int             `json:"rows,omitempty"`
-	TTY   bool            `json:"tty,omitempty"`
-	Text  string          `json:"text,omitempty"`
-	Data  []byte          `json:"data,omitempty"`
-	Code  int             `json:"code,omitempty"`
-	Items []terminal.Info `json:"items,omitempty"`
-	Error string          `json:"error,omitempty"`
-	Key   string          `json:"key,omitempty"`
+	Pinned   bool             `json:"pinned,omitempty"`
+	Busy     bool             `json:"busy,omitempty"`
+	MoveHeld []proto.MoveHeld `json:"moveHeld,omitempty"`
+	Op       string           `json:"op,omitempty"`
+	Ev       string           `json:"ev,omitempty"`
+	ID       string           `json:"id,omitempty"`
+	Cmd      string           `json:"cmd,omitempty"`
+	Args     []string         `json:"args,omitempty"`
+	Cwd      string           `json:"cwd,omitempty"`
+	Env      []string         `json:"env,omitempty"`
+	Cols     int              `json:"cols,omitempty"`
+	Rows     int              `json:"rows,omitempty"`
+	TTY      bool             `json:"tty,omitempty"`
+	Text     string           `json:"text,omitempty"`
+	Data     []byte           `json:"data,omitempty"`
+	Code     int              `json:"code,omitempty"`
+	Items    []terminal.Info  `json:"items,omitempty"`
+	Error    string           `json:"error,omitempty"`
+	Key      string           `json:"key,omitempty"`
 	// ErrorCode is for callers that act on an error; Code is an exit code.
 	ErrorCode string           `json:"errorCode,omitempty"`
 	Devices   []devices.Device `json:"devices,omitempty"`
@@ -89,6 +95,8 @@ type Msg struct {
 	Roots    []string `json:"roots,omitempty"`
 	Name     string   `json:"name,omitempty"`
 	MaxDepth int      `json:"maxDepth,omitempty"`
+	// Port is the port port.dial opens a tunnel to.
+	Port int `json:"port,omitempty"`
 	// Token is auth's owner token.
 	Token    string             `json:"token,omitempty"`
 	Accounts []accounts.Account `json:"accounts,omitempty"`
@@ -117,11 +125,14 @@ type Conn struct {
 	conn net.Conn
 	enc  *json.Encoder
 	dec  *json.Decoder
+	// br is what dec reads from; a raw handoff needs it with dec's buffered bytes.
+	br   *bufio.Reader
 	sent *sentHashes
 }
 
 func newConn(c net.Conn) *Conn {
-	return &Conn{conn: c, enc: json.NewEncoder(c), dec: json.NewDecoder(bufio.NewReader(c)), sent: newSentHashes()}
+	br := bufio.NewReader(c)
+	return &Conn{conn: c, enc: json.NewEncoder(c), dec: json.NewDecoder(br), br: br, sent: newSentHashes()}
 }
 
 func Dial(path string) (*Conn, error) {
@@ -172,9 +183,16 @@ func Listen(path string) (net.Listener, error) {
 }
 
 type Server struct {
-	Terminals *terminal.Manager
-	Spawn     func(Msg) (*terminal.Terminal, error)
-	Hook      func(ctx context.Context, who peer.Principal, m Msg) ([]byte, error)
+	LinkTask       func(context.Context, string, []byte) ([]byte, error)
+	MoveCheckpoint func(context.Context) error
+	MoveMetadata   func(string, string, bool) error
+	MoveBusy       func(context.Context, string) (bool, error)
+	MoveStop       func(context.Context, string) error
+	MoveClose      func(context.Context, string) error
+	MoveGuard      func(context.Context, string, string, string) ([]proto.MoveHeld, error)
+	Terminals      *terminal.Manager
+	Spawn          func(Msg) (*terminal.Terminal, error)
+	Hook           func(ctx context.Context, who peer.Principal, m Msg) ([]byte, error)
 	// Pipe serves the conn of `pocketd pipe` until it closes. An error refuses it.
 	Pipe    func(ctx context.Context, who peer.Principal, m Msg, c *Conn) error
 	Devices *devices.Store
@@ -199,6 +217,9 @@ type Server struct {
 	// BotSession is the session running in a Terminal, which says whether a PTY peer asking for a
 	// github-token is a Bot and which repository is its own; nil leaves every PTY peer refused.
 	BotSession func(terminalID string) peer.BotSession
+	// GuardMismatch gets a guard's report that a hook claimed run with a session or claude the run's record doesn't
+	// name; pocketd checks it against the record before telling anyone. nil drops reports.
+	GuardMismatch func(who peer.Principal, run, sessionID string, pid int)
 	// Upgrade execs pocketd's binary on disk. It returns only on failure;
 	// on success the caller sees the socket close.
 	Upgrade func() error
@@ -210,11 +231,21 @@ type Server struct {
 	Owners *owners.Store
 	// Accounts answers the accounts.* ops; nil refuses them.
 	Accounts func(ctx context.Context, m Msg) Msg
+	// Voice answers the voice.* ops; nil refuses them.
+	Voice *voice.Voice
 	// Cloud answers the cloud.* ops; nil refuses them. It is called in the order the ops arrive, so a cancel can't
 	// overtake the login before it, and the func it returns does what may wait on the network.
 	Cloud func(m Msg) func(ctx context.Context) Msg
 	// SubagentWorktrees answers worktree.subagents; nil refuses it.
 	SubagentWorktrees func(path string) ([]Tree, error)
+	// Ports and Own gate port.dial: a port is dialled only when Ports lists it and Own, the ports pocketd listens on
+	// itself, doesn't. A nil either refuses every port.dial.
+	Ports interface {
+		Dialable(port int) ([]proto.Port, error)
+	}
+	Own func() []int
+
+	tunnels atomic.Int32
 }
 
 func (s *Server) asking(id string) string {
@@ -244,8 +275,11 @@ func (s *Server) check(who peer.Principal, m Msg) *peer.Refusal {
 }
 
 // allow is the scope gate. github-token is the one op a PTY peer runs without the owner scope, and only
-// a Software house Bot's own terminal, for its own checkout's repository.
+// a bot's own terminal, for its own checkout's repository.
 func (s *Server) allow(who peer.Principal, m Msg) *peer.Refusal {
+	if m.Op == "guard-mismatch" && who.Kind == peer.PTY {
+		return nil // any guard may report; pocketd trusts only its own record
+	}
 	if m.Op == "github-token" && who.Kind == peer.PTY {
 		return peer.BotToken(who, m.Text, s.botSession(who.Terminal))
 	}
@@ -352,6 +386,20 @@ func (s *Server) handle(c *Conn, who peer.Principal) {
 			continue
 		}
 		switch m.Op {
+		case "link.task":
+			if s.LinkTask == nil {
+				c.Send(Msg{Ev: "error", ID: m.ID, Error: "direct links unavailable"})
+				continue
+			}
+			go func() {
+				data, err := s.LinkTask(ctx, m.Key, m.Data)
+				if err != nil {
+					c.Send(refused(m.ID, err))
+					return
+				}
+				c.Send(Msg{Ev: "link.task", ID: m.ID, Data: data})
+			}()
+			continue
 		case "list":
 			c.Reply(m, Msg{Ev: "terminals", Items: s.Terminals.List()})
 			continue
@@ -394,6 +442,17 @@ func (s *Server) handle(c *Conn, who peer.Principal) {
 				c.Send(refused(m.ID, err))
 			}
 			return
+		case "port.dial":
+			if s.portDial(c, m) {
+				return
+			}
+			continue
+		case "guard-mismatch":
+			if s.GuardMismatch != nil {
+				s.GuardMismatch(who, m.ID, m.Text, m.Code)
+			}
+			c.Send(Msg{Ev: "ok"})
+			continue
 		case "launch-exit":
 			if who.Terminal != m.ID {
 				c.Send(refused(m.ID, &peer.Refusal{Code: proto.CodeNotOwnTerminal, Message: "launch exits are accepted only from the Terminal itself"}))
@@ -446,6 +505,14 @@ func (s *Server) handle(c *Conn, who peer.Principal) {
 			}
 			// Usage and signing out wait on the network.
 			go func() { c.Send(s.Accounts(ctx, m)) }()
+			continue
+		case "voice.check", "voice.start", "voice.heard", "voice.stop", "voice.cancel":
+			if s.Voice == nil {
+				c.Send(Msg{Ev: "error", Error: "voice unsupported"})
+				continue
+			}
+			// Starting waits on claude, and stopping on its transcript.
+			go func() { c.Send(s.voiceOp(ctx, m.Op)) }()
 			continue
 		case "cloud.status", "cloud.login", "cloud.logout", "cloud.cancel":
 			if s.Cloud == nil {
@@ -502,7 +569,65 @@ func (s *Server) handle(c *Conn, who peer.Principal) {
 				c.Send(Msg{Ev: "stats", ID: m.ID, Stats: &st})
 			}()
 			continue
-		case "exec", "fs.list", "fs.stat", "fs.read", "env.get", "fs.realpath", "fs.find":
+		case "session.move.checkpoint":
+			go func() {
+				if s.MoveCheckpoint == nil {
+					c.Send(Msg{Ev: "error", ID: m.ID, Error: "Session moves aren't available"})
+					return
+				}
+				if err := s.MoveCheckpoint(ctx); err != nil {
+					c.Send(Msg{Ev: "error", ID: m.ID, Error: err.Error()})
+					return
+				}
+				c.Send(Msg{Ev: m.Op, ID: m.ID})
+			}()
+			continue
+		case "session.move.metadata":
+			if s.MoveMetadata == nil {
+				c.Send(Msg{Ev: "error", ID: m.ID, Error: "Session moves aren't available"})
+				continue
+			}
+			if err := s.MoveMetadata(m.Agent, m.Text, m.Pinned); err != nil {
+				c.Send(Msg{Ev: "error", ID: m.ID, Error: err.Error()})
+			} else {
+				c.Send(Msg{Ev: m.Op, ID: m.ID})
+			}
+			continue
+		case "session.move.busy", "session.move.stop", "session.move.close":
+			go func() {
+				var busy bool
+				var err error
+				if m.Op == "session.move.busy" && s.MoveBusy != nil {
+					busy, err = s.MoveBusy(ctx, m.Agent)
+				} else if m.Op == "session.move.stop" && s.MoveStop != nil {
+					err = s.MoveStop(ctx, m.Agent)
+				} else if m.Op == "session.move.close" && s.MoveClose != nil {
+					err = s.MoveClose(ctx, m.Agent)
+				} else {
+					err = errors.New("Session moves aren't available")
+				}
+				if err != nil {
+					c.Send(Msg{Ev: "error", ID: m.ID, Error: err.Error()})
+					return
+				}
+				c.Send(Msg{Ev: m.Op, ID: m.ID, Busy: busy})
+			}()
+			continue
+		case "session.move.guard":
+			if s.MoveGuard == nil {
+				c.Send(Msg{Ev: "error", ID: m.ID, Error: "Session moves aren't available"})
+				continue
+			}
+			go func() {
+				held, err := s.MoveGuard(ctx, m.Agent, m.Key, m.Cmd)
+				if err != nil {
+					c.Send(Msg{Ev: "error", ID: m.ID, Error: err.Error()})
+					return
+				}
+				c.Send(Msg{Ev: m.Op, ID: m.ID, MoveHeld: held})
+			}()
+			continue
+		case "exec", "fs.list", "fs.stat", "fs.read", "env.get", "fs.realpath", "fs.find", "fs.fingerprint", "git.origin":
 			go func() { c.Reply(m, s.hostOp(ctx, m)) }()
 			continue
 		case "fs.write", "fs.append", "fs.mkdir", "fs.rename", "fs.remove", "fs.trash":

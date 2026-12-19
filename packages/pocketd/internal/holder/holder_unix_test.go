@@ -77,7 +77,7 @@ func TestAHolderRelaysInputAndOutputAndKeepsTheExitCodeUntilSeen(t *testing.T) {
 	c := dial(t, sock)
 	readUntil(t, c, "ready")
 	c.Write([]byte("abc\r"))
-	readUntil(t, c, "got abc")
+	readUntil(t, c, "got abc\r\n")
 	if code := c.Wait(); code != 3 {
 		t.Fatalf("exit code %d", code)
 	}
@@ -232,7 +232,7 @@ func TestAClientWhoseConnectionDropsRedialsAndMissesNothing(t *testing.T) {
 			t.Fatal("the client never came back")
 		}
 	}
-	got := readUntil(t, c, "two go")
+	got := strings.TrimPrefix(readUntil(t, c, "two go"), string(c.Tail))
 	if strings.Contains(got, "one") {
 		t.Fatalf("output replayed twice: %q", got)
 	}

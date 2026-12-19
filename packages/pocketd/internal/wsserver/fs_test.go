@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"pocketd/internal/peer"
 	"pocketd/internal/proto"
 	"pocketd/internal/registry"
+	"pocketd/internal/timeline"
 )
 
 // withFiles serves fs.v1 over a registered git project holding a.rs; it
@@ -175,6 +177,99 @@ func TestSlowFileRequestsDontHoldUpTheConnsOtherMessages(t *testing.T) {
 	for range fsReads + 2 {
 		if m := p.recv(); m["type"] != "fs.list" {
 			t.Fatalf("%v", m)
+		}
+	}
+}
+
+func TestAPhoneReadsAnImageOutsideItsTreesOnlyWhenTheReplyEmbedsIt(t *testing.T) {
+	files, root, _ := withFiles(t)
+	dir := t.TempDir()
+	png := []byte("\x89PNG\r\n\x1a\nshot")
+	for _, name := range []string{"sunset.png", "shot one.png", "shot two.png", "a(1).png", "linked.png", "other.png"} {
+		os.WriteFile(filepath.Join(dir, name), png, 0o644)
+	}
+	os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("secret"), 0o644)
+	reg, _, p := local(t, peer.FromDevice(devices.Device{ID: "d1", Scopes: devices.PhoneScopes}), files)
+	helloWith(p, proto.CapFiles)
+	a, _ := reg.Get("a1")
+	reply := "Here it is:\n\n![sunset](" + filepath.Join(dir, "sunset.png") + ")\n\n![shot](<" + filepath.Join(dir, "shot one.png") + ">)\n\n" +
+		"![paren](" + filepath.Join(dir, "a(1).png") + ")\n\n![two](" + strings.ReplaceAll(filepath.Join(dir, "shot two.png"), " ", "%20") + ")\n\n[notes](" + filepath.Join(dir, "notes.txt") + ") [linked](" +
+		filepath.Join(dir, "linked.png") + ")"
+	a.Timeline.Apply(timeline.Event{Kind: "assistant_text", Text: reply}, 1)
+
+	read := func(path, agent string) map[string]any {
+		p.send(`{"type":"fs.read","id":"r","tree":` + q(root) + `,"path":` + q(path) + `,"agentId":` + q(agent) + `}`)
+		return p.recv()
+	}
+	for _, name := range []string{"sunset.png", "shot one.png", "shot two.png", "a(1).png"} {
+		if m := read(filepath.Join(dir, name), "a1"); m["type"] != "fs.read" || m["kind"] != "image" || m["mime"] != "image/png" || m["tree"] != root {
+			t.Errorf("%s: %v", name, m)
+		}
+	}
+	for _, refused := range [][2]string{{"other.png", "a1"}, {"notes.txt", "a1"}, {"linked.png", "a1"}, {"sunset.png", "nobody"}} {
+		if m := read(filepath.Join(dir, refused[0]), refused[1]); m["type"] != "error" || m["code"] != proto.CodeOutsideTree {
+			t.Errorf("%v: %v", refused, m)
+		}
+	}
+}
+
+func TestAPhoneReadsOnlyThePageRenderedInItsChatOutsideTheTree(t *testing.T) {
+	files, root, _ := withFiles(t)
+	reg, _, p := local(t, peer.FromDevice(devices.Device{ID: "d1", Scopes: devices.PhoneScopes}), files)
+	helloWith(p, proto.CapFiles)
+	a, _ := reg.Get("a1")
+	dir := t.TempDir()
+	html := "<h1>Sample dashboard</h1>"
+	write := func(name string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(html), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	render := func(name, path string, ok bool) {
+		out := `{"path":` + q(path) + `,"title":"Dashboard"}`
+		a.Timeline.Apply(timeline.Event{Kind: "tool_start", Name: name, ToolUseID: path, Input: json.RawMessage(`{}`)}, 1)
+		a.Timeline.Apply(timeline.Event{Kind: "tool_end", ToolUseID: path, OK: ok, Output: &out}, 2)
+	}
+	read := func(path, agent string, limit int) map[string]any {
+		b, err := json.Marshal(map[string]any{"type": "fs.read", "id": "r", "tree": root, "path": path, "agentId": agent, "max": limit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.send(string(b))
+		return p.recv()
+	}
+	claude := "mcp__zoes__html_render"
+	page := write("landing page.html")
+	render(claude, page, true)
+	other := write("dashboard.HTM")
+	render("zoes.html_render", other, true)
+	for _, path := range []string{page, other} {
+		if m := read(path, "a1", 2<<20); m["type"] != "fs.read" || m["path"] != path || m["tree"] != root || m["kind"] != "text" || m["text"] != html {
+			t.Errorf("page %s: %v", path, m)
+		}
+	}
+	if m := read(page, "a1", 4); m["truncated"] != true || m["text"] != "<h1>" {
+		t.Errorf("max: %v", m)
+	}
+
+	failed, impostor, notes, link := write("failed.html"), write("other.html"), write("notes.txt"), write("linked.html")
+	render(claude, failed, false)
+	render("another.html_render", impostor, true)
+	render(claude, notes, true)
+	a.Timeline.Apply(timeline.Event{Kind: "assistant_text", Text: "![fake](" + link + ")"}, 3)
+	for _, tc := range [][2]string{{page, "nobody"}, {page, ""}, {failed, "a1"}, {impostor, "a1"}, {notes, "a1"}, {link, "a1"}, {write("neighbor.html"), "a1"}} {
+		if m := read(tc[0], tc[1], 2<<20); m["type"] != "error" || m["code"] != proto.CodeOutsideTree {
+			t.Errorf("unexpected access for %v: %v", tc, m)
+		}
+	}
+	if err := os.Remove(page); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(notes, page); err == nil {
+		if m := read(page, "a1", 2<<20); m["code"] != proto.CodeOutsideTree {
+			t.Errorf("replaced with symlink: %v", m)
 		}
 	}
 }

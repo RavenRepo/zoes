@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { apns, parseKey } from "../src/apns.ts";
 import { b64url, fromB64url, sealer, sign } from "../src/handle.ts";
+import { Rates } from "../src/limit.ts";
 import { HandleTTL, MaxPayload, relay } from "../src/relay.ts";
 import { fakeAPNs, memoryLimits, p8 } from "./fake.ts";
 
 const token = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 const devBundle = "dev.mingo.anywhere.dev";
-const alertPayload = '{"aps":{"alert":{"title":"Anywhere","body":"A session needs you"},"mutable-content":1,"category":"PERM"},"e":"x"}';
+const alertPayload = '{"aps":{"alert":{"title":"Zoes","body":"A session needs you"},"mutable-content":1,"category":"PERM"},"e":"x"}';
 
 interface Registered {
 	handle: string;
@@ -47,6 +48,14 @@ const sendBody = (reg: Pick<Registered, "handle">, priority: number, payload: st
 	`{"handle":"${reg.handle}","priority":${priority},"expiration":1761303600,"collapseId":"c1","payload":${payload}}`;
 
 describe("relay", () => {
+	it("registers from one IPv6 /64 share a limit, and another /64 has its own", async () => {
+		const h = await harness();
+		const from = (ip: string) => h.post("/v1/register", JSON.stringify({ token, kind: "alert", env: "production" }), { "CF-Connecting-IP": ip });
+		for (let i = 1; i <= Rates.register.burst; i++) expect((await from(`2001:db8:1:2::${i}`)).status).toBe(200);
+		expect((await from("2001:db8:1:2::ffff")).status).toBe(429);
+		expect((await from("2001:db8:1:3::1")).status).toBe(200);
+	});
+
 	it("a registered alert handle reaches its token through APNs", async () => {
 		const h = await harness();
 		const reg = await h.register(token, "alert", "development");
@@ -182,6 +191,32 @@ describe("relay", () => {
 		const other = await h.register(token, "alert", "production");
 		expect((await h.send(other, sendBody(other, 10, alertPayload))).status).toBe(200);
 		h.now += 30_000;
+		expect((await h.send(reg, body)).status).toBe(200);
+	});
+
+	it("the advertised retry second is late enough to send again", async () => {
+		const h = await harness();
+		h.now += 750;
+		const reg = await h.register(token, "alert", "production");
+		const body = sendBody(reg, 10, alertPayload);
+		for (let i = 0; i < 10; i++) expect((await h.send(reg, body)).status).toBe(200);
+		const refusal = await h.send(reg, body);
+		expect(refusal.status).toBe(429);
+		h.now = Date.parse(String(refusal.body.resetsAt));
+		expect((await h.send(reg, body)).status).toBe(200);
+	});
+
+	it("a refused start does not delay a refill on an exact second", async () => {
+		const h = await harness();
+		const reg = await h.register(token, "start", "production");
+		const body = sendBody(reg, 10, '{"aps":{"event":"start","alert":{"title":"a","body":"b"},"content-state":{}}}');
+		for (let i = 0; i < Rates.start.burst; i++) expect((await h.send(reg, body)).status).toBe(200);
+		const refill = h.now + 300_000;
+		h.now += 23;
+		const refusal = await h.send(reg, body);
+		expect(refusal.status).toBe(429);
+		expect(Date.parse(String(refusal.body.resetsAt))).toBe(refill);
+		h.now = refill;
 		expect((await h.send(reg, body)).status).toBe(200);
 	});
 

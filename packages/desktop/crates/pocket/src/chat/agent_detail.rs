@@ -132,7 +132,7 @@ fn step_row(b: &Block, start: i64, tools: &Entity<Tools>, cx: &App) -> Div {
         .gap(px(8.))
         .text_size(px(13.))
         .child(dot)
-        .child(div().flex_1().min_w_0().child(tool_row::row(c, false, tools, cx)))
+        .child(div().flex_1().min_w_0().child(tool_row::row(c, false, None, tools, cx)))
         .child(div().flex_none().pt(px(6.)).text_size(px(11.)).text_color(TEXT_5).child(format_elapsed((c.at - start).max(0) / 1000)))
 }
 
@@ -235,8 +235,8 @@ pub(crate) fn view(
         Mark::Failed => sub_agent::report(call, agent)
             .map(|r| div().whitespace_normal().font_family(code_font()).text_size(px(12.)).line_height(px(19.)).text_color(FAILED_TEXT).child(r)),
         Mark::Done => sub_agent::report(call, agent).map(|r| {
-            let doc = tools.update(cx, |t, cx| t.docs.get(&call.id, &r, false, cx));
-            div().child(markdown::block(TextView::new(&doc), links.clone()).text_size(px(13.5)).line_height(px(21.)))
+            let (_, report) = tools.update(cx, |t, cx| t.docs.get(&call.id, &r, false, cx, |doc| markdown::block(TextView::new(doc), links.clone())));
+            div().child(report.text_size(px(13.5)).line_height(px(21.)))
         }),
     };
     let report = report.map(|r| div().mt(px(18.)).child(heading(if m == Mark::Failed { "Error" } else { "Report" })).child(r));
@@ -288,7 +288,7 @@ mod tests {
     fn sub(blocks: Vec<Block>, model: &str, tokens: u64) -> SubAgent {
         SubAgent {
             description: "Audit".into(),
-            transcript: Transcript { turns: vec![Turn { id: "t".into(), prompt: None, blocks, end: None }] },
+            transcript: Transcript { turns: vec![Turn { handoff: None, id: "t".into(), prompt: None, blocks, end: None }] },
             model: model.into(),
             tokens,
             ..Default::default()

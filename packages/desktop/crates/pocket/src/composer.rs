@@ -6,14 +6,15 @@ pub(crate) mod file_card;
 pub(crate) mod launch;
 pub(crate) mod model_menu;
 pub(crate) mod pills;
-pub(crate) mod quote_strip;
+pub(crate) mod quotes;
 pub(crate) mod rich;
+pub(crate) mod well;
 
 use crate::chat::composer::ComposerState;
 use crate::chat::composer::attachments::attach_button;
 use crate::chat::composer::{INPUT_LINE_HEIGHT, INPUT_TEXT_SIZE, frame, hand_focus, marks_overlay};
 use crate::desktop::Desktop;
-use gpui_kit::component::input::{InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{InlineToken, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hosts::remote::Client;
@@ -90,7 +91,7 @@ impl Composer {
     }
 
     pub(crate) fn frame(&mut self, textarea: Textarea, f: Frame, cx: &mut Context<Self>) -> Div {
-        let Frame { project, typing, chips, attachments, pills, cards, trailing, send } = f;
+        let Frame { project, typing, chips, attachments, pills, cards, trailing, voice, send } = f;
         let (prompt, search, menu, slider) = (self.prompt.clone(), self.search.clone(), self.draft.menu, self.draft.slider.clone());
         let remove = |id: ElementId, take: fn(&mut Draft, usize), i: usize| {
             file_card::remove_button(
@@ -117,30 +118,14 @@ impl Composer {
             });
             file_card::attachment_strip().children(pills).children(images).children(files)
         });
-        let textarea = pills::with_pills(textarea, &prompt).appearance(false).text_size(px(INPUT_TEXT_SIZE)).line_height(px(INPUT_LINE_HEIGHT)).on_paste({
+        let textarea = pills::with_pills(textarea).appearance(false).text_size(px(INPUT_TEXT_SIZE)).line_height(px(INPUT_LINE_HEIGHT)).on_paste({
             let (this, prompt, attachments) = (cx.weak_entity(), prompt.clone(), attachments.to_path_buf());
             move |item, window, cx| paste_in(&this, &prompt, &attachments, item, window, cx)
         });
-        let quotes: Vec<Div> = self
-            .draft
-            .quotes
-            .iter()
-            .enumerate()
-            .map(|(i, q)| {
-                let quote = q.clone();
-                quote_strip::quote_strip(
-                    i,
-                    q,
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.draft.quotes.retain(|held| *held != quote);
-                        cx.notify();
-                    }),
-                )
-            })
-            .collect();
         let pick = chips.launch.pick.clone();
         let attach = attach_button(
             "composer-attach",
+            "paperclip",
             cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 this.draft.menu = None;
@@ -149,11 +134,13 @@ impl Composer {
             }),
         );
         let bar = prompt_bar()
-            .child(self.model_pill(&chips.launch, cx))
-            .child(self.access_chip(&pick, project, &chips.access, cx))
-            .child(div().flex_1())
-            .children(trailing)
             .child(attach)
+            .child(well::divider())
+            .child(self.model_pill(&chips.launch, cx))
+            .child(div().flex_1())
+            .child(self.access_chip(&pick, project, &chips.access, cx))
+            .children(trailing)
+            .children(voice)
             .child(send);
         // The search or the effort slider takes the keys while the model panel is open; closing it would leave them nowhere.
         let handoff = (menu != Some(Menu::Model)).then(|| {
@@ -166,16 +153,7 @@ impl Composer {
                 let prompt = prompt.clone();
                 move |_, window, cx| prompt.update(cx, |s, cx| s.focus(window, cx))
             })
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                let prompt = this.prompt.read(cx);
-                if e.keystroke.key == "backspace" && !this.draft.quotes.is_empty() && prompt.value().is_empty() && prompt.focus_handle(cx).is_focused(window) {
-                    this.draft.quotes.pop();
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
             .children(cards)
-            .children(quotes)
             .children(attached)
             .child(prompt_text().child(textarea).child(marks_overlay(prompt)))
             .child(bar)
@@ -207,6 +185,7 @@ pub(crate) struct Frame<'a> {
     /// Cards above the prompt, such as the Board tickets it starts.
     pub(crate) cards: Vec<AnyElement>,
     pub(crate) trailing: Vec<AnyElement>,
+    pub(crate) voice: Option<AnyElement>,
     pub(crate) send: Stateful<Div>,
 }
 
@@ -275,8 +254,8 @@ pub(crate) struct Draft {
     pub(crate) files: Vec<PathBuf>,
     /// Elements picked on a browser page, numbered by their place here.
     pub(crate) elements: Vec<web::Element>,
-    /// What "Add to chat" quoted, in the order added, sent ahead of what's typed.
-    pub(crate) quotes: Vec<crate::add_to_chat::Quote>,
+    /// What "Add to chat" quoted, each sent where its marker stands in what's typed.
+    pub(crate) quotes: Vec<quotes::HeldQuote>,
 }
 
 pub(crate) struct PanelView {
@@ -398,12 +377,15 @@ impl Draft {
         !self.images.is_empty() || !self.files.is_empty() || !self.elements.is_empty()
     }
 
-    /// Holds `quote` after those already held, once, and returns the question to type.
-    pub(crate) fn add_quote(&mut self, quote: &crate::add_to_chat::Quote, question: &str) -> String {
-        if !self.quotes.contains(quote) {
-            self.quotes.push(quote.clone());
+    /// Holds `quote`, once, and returns the token that types it.
+    pub(crate) fn add_quote(&mut self, quote: &crate::add_to_chat::Quote) -> InlineToken {
+        if let Some(held) = self.quotes.iter().find(|h| h.quote == *quote) {
+            return quotes::token(held);
         }
-        question.trim().to_string()
+        let held = quotes::HeldQuote { id: quotes::next_id(&self.quotes), quote: quote.clone() };
+        let token = quotes::token(&held);
+        self.quotes.push(held);
+        token
     }
 
     /// Empties the draft once sent. A command this app runs itself takes no quote, so the quotes stay for the next prompt.
@@ -414,7 +396,7 @@ impl Draft {
     }
 
     pub(crate) fn sends_without_text(&self) -> bool {
-        self.has_attachments() || !self.quotes.is_empty()
+        self.has_attachments()
     }
 
     /// Attaches the dropped files where they lie: an image shows as itself, any other file as a card.
@@ -465,15 +447,17 @@ impl Draft {
         let block = |title: &str, paths: Vec<&Path>| {
             (!paths.is_empty()).then(|| format!("{title}{}", paths.iter().map(|p| format!("- {}", named(p))).collect::<Vec<_>>().join("\n")))
         };
-        let typed = typed.trim();
         let elements = (!self.elements.is_empty()).then(|| elements::block(&self.elements));
-        let quote = (!self.quotes.is_empty()).then(|| self.quotes.iter().map(crate::add_to_chat::Quote::payload).collect::<Vec<_>>().join("\n\n"));
-        // A command's name must lead what it sends.
-        let (first, second) = if chat::slash(typed).is_some() { (None, quote) } else { (quote, None) };
+        let words = quotes::stripped(typed);
+        // A command's name must lead what it sends, so quotes typed before it follow it.
+        let body = if chat::slash(words.trim()).is_some() && !typed.trim_start().starts_with('/') {
+            let named = quotes::named(typed, &self.quotes).into_iter().map(crate::add_to_chat::Quote::payload);
+            std::iter::once(words.trim().to_string()).chain(named).collect::<Vec<_>>().join("\n\n")
+        } else {
+            quotes::expanded(typed.trim(), &self.quotes)
+        };
         let parts = [
-            first,
-            (!typed.is_empty()).then(|| typed.to_string()),
-            second,
+            (!body.is_empty()).then_some(body),
             block(FILES, self.files.iter().map(PathBuf::as_path).collect()),
             block(IMAGES, self.images.iter().map(|a| a.path.as_path()).collect()),
             elements,
@@ -610,7 +594,7 @@ fn pasted_path(text: &str, dir: &Path) -> PathBuf {
 }
 
 /// Owner-only, like the rest of Pocket's files: screenshots and pastes can hold secrets.
-fn save_private(bytes: &[u8], path: &Path) -> std::io::Result<()> {
+pub(crate) fn save_private(bytes: &[u8], path: &Path) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
@@ -1047,31 +1031,37 @@ mod tests {
     }
 
     #[test]
-    fn a_quote_leads_the_prompt_but_follows_a_command_and_counts_as_something_to_send() {
+    fn a_quote_goes_where_its_marker_stands_but_follows_a_command() {
         let quote = crate::add_to_chat::Quote::code("src/a.rs", "let a = 1;\n", 0..10).unwrap();
-        let draft = Draft { quotes: vec![quote.clone()], ..Draft::default() };
-        assert_eq!(draft.prompt(" why? "), format!("{}\n\nwhy?", quote.payload()));
-        assert_eq!(draft.prompt("/review"), format!("/review\n\n{}", quote.payload()));
-        assert!(draft.sends_without_text() && !Draft::default().sends_without_text());
+        let mut draft = Draft::default();
+        let token = draft.add_quote(&quote);
+        let marker = token.text();
+        assert_eq!(draft.prompt(&format!("look {marker} why? ")), format!("look\n\n{}\n\nwhy?", quote.payload()));
+        assert_eq!(draft.prompt(&format!("{marker}/review")), format!("/review\n\n{}", quote.payload()));
+        assert_eq!(draft.prompt(&format!("/review {marker} why")), format!("/review\n\n{}\n\nwhy", quote.payload()));
+        assert_eq!(draft.prompt("no quote"), "no quote");
+        assert!(!draft.sends_without_text());
     }
 
     #[test]
-    fn a_second_quote_joins_the_first_and_the_same_one_is_held_once() {
+    fn a_second_quote_gets_its_own_marker_and_the_same_one_is_held_once() {
         let (a, b) = (crate::add_to_chat::Quote::code("a.rs", "x\n", 0..1).unwrap(), crate::add_to_chat::Quote::code("b.rs", "y\n", 0..1).unwrap());
         let mut draft = Draft::default();
-        assert_eq!(draft.add_quote(&a, " why? "), "why?");
-        assert_eq!(draft.add_quote(&b, "and this?"), "and this?");
-        draft.add_quote(&a, "");
-        assert_eq!(draft.quotes, [a.clone(), b.clone()]);
-        assert_eq!(draft.prompt("which?"), format!("{}\n\n{}\n\nwhich?", a.payload(), b.payload()));
+        let (ta, tb) = (draft.add_quote(&a), draft.add_quote(&b));
+        assert_ne!(ta.text(), tb.text());
+        assert_eq!(draft.add_quote(&a).text(), ta.text());
+        assert_eq!(draft.quotes.len(), 2);
+        assert_eq!(draft.prompt(&format!("{}\n{} which?", tb.text(), ta.text())), format!("{}\n\n{}\n\nwhich?", b.payload(), a.payload()));
     }
 
     #[test]
     fn a_command_the_app_runs_leaves_the_quote_for_the_next_prompt() {
         let quote = crate::add_to_chat::Quote::code("a.rs", "x\n", 0..1).unwrap();
-        let mut draft = Draft { quotes: vec![quote.clone()], files: vec!["/a".into()], ..Draft::default() };
+        let mut draft = Draft { files: vec!["/a".into()], ..Draft::default() };
+        draft.add_quote(&quote);
+        let held = draft.quotes.clone();
         draft.sent(true);
-        assert_eq!((draft.quotes.clone(), draft.files.len()), (vec![quote], 0));
+        assert_eq!((draft.quotes.clone(), draft.files.len()), (held, 0));
         draft.sent(false);
         assert!(draft.quotes.is_empty());
     }

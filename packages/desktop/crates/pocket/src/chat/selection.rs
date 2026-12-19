@@ -3,6 +3,7 @@ use crate::add_to_chat::Quote;
 use crate::desktop::Desktop;
 use crate::desktop::chrome::Screen;
 use gpui_kit::base::TextSelection;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use theme::*;
 
@@ -10,12 +11,17 @@ use theme::*;
 pub(crate) struct Select {
     offer: Option<Offer>,
     drag_from: Point<Pixels>,
+    /// The chat a selection was last made in, for Add to chat with no pill showing.
+    selected_in: Option<String>,
+    /// The link whose menu the current press shut, so pressing that link again leaves it shut.
+    shut: Option<String>,
 }
 
 pub(crate) enum SelectEvent {
     OpenLink { agent: String, link: String },
     OpenIn { link: String, browser: Browser },
     Quote { agent: String, text: String },
+    Side { agent: String, text: String },
     Menu { agent: String, at: Point<Pixels> },
 }
 
@@ -50,12 +56,17 @@ impl Select {
         if self.menu_open() {
             return;
         }
+        self.selected_in = Some(agent.clone());
         let text = TextSelection::selected_text(window, cx).trim().to_string();
         let shown = self.offer.is_some();
         self.offer = (!text.is_empty() && writable).then(|| Offer { agent, at: pill_at(self.drag_from, up), text, kind: Kind::Pill });
         if shown || self.offer.is_some() {
             cx.notify();
         }
+    }
+
+    pub(crate) fn pill(&mut self, agent: String, at: Point<Pixels>, text: String) {
+        self.offer = Some(Offer { agent, at, text, kind: Kind::Pill });
     }
 
     pub(crate) fn menu(&mut self, agent: String, at: Point<Pixels>, link: Option<Link>, writable: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -77,6 +88,7 @@ impl Select {
             (Item::CopyLink, Some(link)) => cx.write_to_clipboard(ClipboardItem::new_string(link)),
             (Item::Copy, _) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             (Item::AddToChat, _) => cx.emit(SelectEvent::Quote { agent, text }),
+            (Item::AskInSidechat, _) => cx.emit(SelectEvent::Side { agent, text }),
             _ => {}
         }
         cx.notify();
@@ -90,6 +102,7 @@ impl Select {
             .flex()
             .flex_col()
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                this.shut = None;
                 if ev.button == MouseButton::Left {
                     this.pressed(ev.position);
                 }
@@ -111,30 +124,37 @@ impl Select {
             .child(transcript)
     }
 
-    pub(crate) fn view(&self, shown: &str, writable: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn view(&self, shown: &str, writable: bool, sidechat: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let offer = self.offer.as_ref().filter(|o| o.agent == shown)?;
         let close = cx.listener(|this, _: &MouseDownEvent, _, cx| {
-            this.offer = None;
+            this.shut = this.offer.take().and_then(|o| match o.kind {
+                Kind::Menu { link } => link.map(|l| l.url),
+                Kind::Pill => None,
+            });
             cx.notify();
         });
         let el = match &offer.kind {
             Kind::Pill => {
+                let add = crate::settings::hint(&crate::actions::AddToChat, cx);
+                let side = crate::settings::hint(&crate::actions::AskInSidechat, cx);
                 let pill = div()
                     .id("chat-select-pill")
                     .h(px(32.))
-                    .px(px(12.))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .cursor_pointer()
+                    .overflow_hidden()
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(TEXT)
-                    .child("Add to chat")
-                    .children(crate::settings::hint(&crate::actions::AddToChat, cx).map(|k| ui::kbd(&k)))
+                    .child(pill_part("chat-select-add", "Add to chat", add).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick(Item::AddToChat, cx))))
+                    .when(sidechat && writable, |pill| {
+                        pill.child(div().w(px(1.)).h(px(16.)).bg(SEPARATOR)).child(
+                            pill_part("chat-select-side", "Ask in sidechat", side)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick(Item::AskInSidechat, cx))),
+                        )
+                    })
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick(Item::AddToChat, cx)))
                     .on_mouse_down_out(close);
                 anchored()
                     .anchor(Anchor::BottomLeft)
@@ -146,7 +166,8 @@ impl Select {
             Kind::Menu { link } => {
                 let mut menu = ui::pop(div().id("chat-select-menu")).w(px(220.)).p(px(6.)).flex().flex_col().occlude().on_mouse_down_out(close);
                 let mut prev = None;
-                for item in items(!offer.text.is_empty(), link.as_ref().map(|l| l.other_browser), writable) {
+                let quotable = writable && (sidechat || link.is_none());
+                for item in items(!offer.text.is_empty(), link.as_ref().map(|l| l.other_browser), quotable) {
                     let group = matches!(item, Item::OpenLink | Item::OpenIn(_) | Item::CopyLink);
                     if prev.is_some_and(|p| p != group) {
                         menu = menu.child(ui::menu_divider());
@@ -161,6 +182,13 @@ impl Select {
                         Item::AddToChat => {
                             ui::menu_row("chat-select-add", "comment", "Add to chat", crate::settings::hint(&crate::actions::AddToChat, cx).as_deref())
                         }
+                        Item::AskInSidechat if !sidechat => continue,
+                        Item::AskInSidechat => ui::menu_row(
+                            "chat-select-side",
+                            "split-right",
+                            "Ask in sidechat",
+                            crate::settings::hint(&crate::actions::AskInSidechat, cx).as_deref(),
+                        ),
                     };
                     menu = menu.child(row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick(item, cx))));
                 }
@@ -203,11 +231,13 @@ pub(crate) enum Item {
     CopyLink,
     Copy,
     AddToChat,
+    AskInSidechat,
 }
 
-/// The browser a link may also open in: the one the "Open links in" setting doesn't pick, for a web page only.
-fn other_browser(web: bool, system_browser: bool) -> Option<Browser> {
-    web.then_some(if system_browser { Browser::InApp } else { Browser::System })
+/// The browser a link may also open in: the one the "Open links in" setting doesn't pick, for a web page only, and
+/// none where pages can't open in the app.
+fn other_browser(web: bool, system_browser: bool, in_app: bool) -> Option<Browser> {
+    (web && in_app).then_some(if system_browser { Browser::InApp } else { Browser::System })
 }
 
 /// `link` is None without a link under the pointer, else the browser it may also open in.
@@ -221,10 +251,15 @@ pub(crate) fn items(selected: bool, link: Option<Option<Browser>>, writable: boo
     if selected {
         items.push(Item::Copy);
         if writable {
-            items.push(Item::AddToChat);
+            items.extend([Item::AddToChat, Item::AskInSidechat]);
         }
     }
     items
+}
+
+/// One of the pill's two actions.
+fn pill_part(id: &'static str, label: &'static str, key: Option<String>) -> Stateful<Div> {
+    div().id(id).h_full().px(px(12.)).flex().items_center().gap(px(8.)).cursor_pointer().hover(|s| s.bg(FILL_2)).child(label).children(key.map(|k| ui::kbd(&k)))
 }
 
 /// Lifted 16px so the pill clears the line the higher end of the drag is on.
@@ -239,11 +274,39 @@ impl Desktop {
         self.chats.select.update(cx, |s, cx| s.offers(agent, transcript, writable, cx))
     }
 
+    pub(crate) fn bot_selection(&self, target: &str, body: AnyElement, cx: &mut Context<Self>) -> Div {
+        let writable = !self.agents.observe_only() && self.overlay.is_none();
+        self.chats.select.update(cx, |s, cx| {
+            let offer = s.view(target, writable, false, cx);
+            s.offers(target, body, writable, cx).children(offer)
+        })
+    }
+
+    pub(crate) fn bot_link_menu(&mut self, target: &str, url: &str, label: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chats.select.update(cx, |s, _| s.shut.take()).as_deref() == Some(url) {
+            return;
+        }
+        self.close_menus(cx);
+        self.bot_screens.chat.menu = None;
+        let link = Link { url: url.into(), other_browser: None };
+        self.chats.select.update(cx, |s, cx| {
+            s.offer = Some(Offer { agent: target.into(), at: window.mouse_position(), text: label.into(), kind: Kind::Menu { link: Some(link) } });
+            cx.notify();
+        });
+    }
+
+    pub(crate) fn add_bot_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let select = self.chats.select.read(cx);
+        let Some(target) = select.offer.as_ref().map(|o| o.agent.clone()).or_else(|| select.selected_in.clone()) else { return };
+        let text = TextSelection::selected_text(window, cx);
+        self.quote_in_bot(&target, &text, window, cx);
+    }
+
     pub(super) fn chat_link(&mut self, agent: &str, link: &str, cwd: &str, press: Press, window: &mut Window, cx: &mut Context<Self>) {
         match press {
             Press::Menu => {
                 let web = matches!(markdown::target(link, cwd, &self.host_agents.home_of(cwd)), markdown::Target::Web(_));
-                let other_browser = other_browser(web, self.store.terminal.system_browser);
+                let other_browser = other_browser(web, self.store.terminal.system_browser, web::IN_APP);
                 self.offer_menu(agent.to_string(), window.mouse_position(), Some(Link { url: link.to_string(), other_browser }), window, cx)
             }
             Press::Follow => self.chat_open(agent, link, cwd, window, cx),
@@ -258,23 +321,28 @@ impl Desktop {
 
     pub(super) fn on_select_event(&mut self, ev: &SelectEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
+            SelectEvent::OpenLink { link, .. } if self.screen == Screen::Bots => cx.open_url(link),
             SelectEvent::OpenLink { agent, link } => {
                 let cwd = self.agents.get(agent).map(|a| a.cwd.clone()).unwrap_or_default();
                 self.chat_open(agent, link, &cwd, window, cx);
             }
             SelectEvent::OpenIn { link, browser: Browser::InApp } => self.open_browser(Some(link.clone()), window, cx),
             SelectEvent::OpenIn { link, browser: Browser::System } => cx.open_url(link),
+            SelectEvent::Quote { agent, text } if self.screen == Screen::Bots => self.quote_in_bot(agent, text, window, cx),
             SelectEvent::Quote { agent, text } => self.quote_in_chat(agent, text, window, cx),
+            SelectEvent::Side { agent, text } => self.ask_in_sidechat(agent, text, window, cx),
+            // A bot chat's links and messages open their own menus on the same release.
+            SelectEvent::Menu { .. } if self.screen == Screen::Bots && TextSelection::selected_text(window, cx).trim().is_empty() => {}
             SelectEvent::Menu { agent, at } => self.offer_menu(agent.clone(), *at, None, window, cx),
         }
     }
 
-    fn quote_in_chat(&mut self, agent: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn quote_in_chat(&mut self, agent: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.chats.select.update(cx, |s, _| s.dismiss());
         let Some(quote) = Quote::chat(text).filter(|_| !self.agents.observe_only()) else { return cx.notify() };
         TextSelection::clear(window, cx);
         self.chat_focus_input(agent, window, cx);
-        self.chat_draft_edit(agent, cx, |d| d.add_quote(&quote, ""));
+        self.chats.composer.update(cx, |c, cx| c.add_quote(agent, &quote, "", window, cx));
         cx.notify();
     }
 
@@ -290,7 +358,7 @@ impl Desktop {
             return None;
         }
         let (shown, writable) = (self.session()?.to_string(), !self.agents.observe_only());
-        self.chats.select.update(cx, |s, cx| s.view(&shown, writable, cx))
+        self.chats.select.update(cx, |s, cx| s.view(&shown, writable, true, cx))
     }
 }
 
@@ -300,21 +368,27 @@ mod tests {
     use gpui_kit::{point, px};
 
     #[test]
-    fn a_selection_offers_copy_and_add_to_chat() {
-        assert_eq!(items(true, None, true), [Item::Copy, Item::AddToChat]);
+    fn a_selection_offers_copy_add_to_chat_and_ask_in_sidechat() {
+        assert_eq!(items(true, None, true), [Item::Copy, Item::AddToChat, Item::AskInSidechat]);
     }
 
     #[test]
     fn a_link_offers_open_and_copy_address_before_the_selection() {
         assert_eq!(items(false, Some(None), true), [Item::OpenLink, Item::CopyLink]);
-        assert_eq!(items(true, Some(None), true), [Item::OpenLink, Item::CopyLink, Item::Copy, Item::AddToChat]);
+        assert_eq!(items(true, Some(None), true), [Item::OpenLink, Item::CopyLink, Item::Copy, Item::AddToChat, Item::AskInSidechat]);
     }
 
     #[test]
     fn a_web_link_offers_the_browser_the_setting_doesnt_pick_and_another_link_offers_none() {
-        assert_eq!(other_browser(true, false), Some(Browser::System));
-        assert_eq!(other_browser(true, true), Some(Browser::InApp));
-        assert_eq!(other_browser(false, true), None);
+        assert_eq!(other_browser(true, false, true), Some(Browser::System));
+        assert_eq!(other_browser(true, true, true), Some(Browser::InApp));
+        assert_eq!(other_browser(false, true, true), None);
+    }
+
+    #[test]
+    fn a_web_link_offers_no_other_browser_where_pages_cant_open_in_the_app() {
+        assert_eq!(other_browser(true, false, false), None);
+        assert_eq!(other_browser(true, true, false), None);
     }
 
     #[test]

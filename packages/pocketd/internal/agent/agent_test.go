@@ -764,6 +764,76 @@ func TestTheFallbackTitleYieldsToAProviderTitle(t *testing.T) {
 	}
 }
 
+func TestAFirstPromptTitleIsProvisional(t *testing.T) {
+	a := NewRegistry(hub.New()).Add("a1", "/w", "claude", fakeDriver{})
+	if a.Summary().Provisional {
+		t.Fatal("no title yet, nothing to replace")
+	}
+	a.Record(timeline.Event{Kind: "user", Text: "fix the tests"})
+	a.ClaimNaming()
+	if !a.Summary().Provisional {
+		t.Fatalf("summary = %+v", a.Summary())
+	}
+}
+
+func TestATitleNothingIsNamingIsNotProvisional(t *testing.T) {
+	a := NewRegistry(hub.New()).Add("a1", "/w", "claude", fakeDriver{})
+	a.Record(timeline.Event{Kind: "user", Text: "fix the tests"})
+	if a.Summary().Provisional {
+		t.Fatalf("summary = %+v", a.Summary())
+	}
+}
+
+func TestATitleNamingGaveUpOnIsNotProvisional(t *testing.T) {
+	a := NewRegistry(hub.New()).Add("a1", "/w", "claude", fakeDriver{})
+	a.Record(timeline.Event{Kind: "user", Text: "fix the tests"})
+	claim, _ := a.ClaimNaming()
+	a.SettleTitle(claim)
+	if a.Summary().Provisional {
+		t.Fatalf("summary = %+v", a.Summary())
+	}
+}
+
+func TestGivingUpOnAnEarlierConversationLeavesTheNewOneProvisional(t *testing.T) {
+	a := NewRegistry(hub.New()).Add("a1", "/w", "claude", fakeDriver{})
+	a.SetConversation("c1")
+	old, _ := a.ClaimNaming()
+	a.SetConversation("c2")
+	a.Record(timeline.Event{Kind: "user", Text: "fix the tests"})
+	a.ClaimNaming()
+	a.SettleTitle(old)
+	if !a.Summary().Provisional {
+		t.Fatalf("summary = %+v", a.Summary())
+	}
+}
+
+func TestANamedTitleIsNotProvisional(t *testing.T) {
+	a := NewRegistry(hub.New()).Add("a1", "/w", "claude", fakeDriver{})
+	a.Record(timeline.Event{Kind: "user", Text: "fix the tests"})
+	claim, _ := a.ClaimNaming()
+	a.SetNamed(claim, "Fix tests")
+	if a.Summary().Provisional {
+		t.Fatalf("summary = %+v", a.Summary())
+	}
+}
+
+func TestAProvidersTitleIsNotProvisional(t *testing.T) {
+	a := NewRegistry(hub.New()).Add("a1", "/w", "claude", fakeDriver{})
+	a.Record(timeline.Event{Kind: "user", Text: "fix the tests"})
+	a.SetTitle("Fix tests")
+	if a.Summary().Provisional {
+		t.Fatalf("summary = %+v", a.Summary())
+	}
+}
+
+func TestATitleKeptAcrossARestartIsNotProvisional(t *testing.T) {
+	r := NewRegistry(hub.New())
+	r.Lineage = func(string) Lineage { return Lineage{Title: "Fix tests"} }
+	if a := restored(r, Restored{ID: "a1", Fallback: "pocket"}); a.Summary().Provisional {
+		t.Fatalf("summary = %+v", a.Summary())
+	}
+}
+
 func TestDoneSurvivesRestore(t *testing.T) {
 	r := NewRegistry(hub.New())
 	if s := restored(r, Restored{ID: "a1", Done: true, Failed: true}).Summary(); s.Status != "done" || !s.Failed {
@@ -1166,4 +1236,31 @@ func deref(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+func TestARewindsNewConversationKeepsTheTimeline(t *testing.T) {
+	a := NewRegistry(hub.New()).Add("a1", "/w", "pi", fakeDriver{})
+	a.SetConversation("c1")
+	a.Record(timeline.Event{Kind: "user", Text: "one"})
+	a.KeepTimeline(true)
+	a.SetConversation("c2")
+	a.KeepTimeline(false)
+	if _, ok := a.Timeline.Item(1); !ok {
+		t.Fatal("the rewind's new conversation cleared the timeline")
+	}
+	a.SetConversation("c3")
+	if _, ok := a.Timeline.Item(1); ok {
+		t.Fatal("a later switch kept the timeline")
+	}
+}
+
+func TestCuttingTheTimelineDropsItsItemsFromTheSeqOn(t *testing.T) {
+	a := NewRegistry(hub.New()).Add("a1", "/w", "claude", fakeDriver{})
+	a.Record(timeline.Event{Kind: "user", Text: "one"})
+	a.Record(timeline.Event{Kind: "user", Text: "two"})
+	epoch := a.Summary().Epoch
+	a.CutTimeline(2)
+	if _, ok := a.Timeline.Item(2); ok || a.Summary().Epoch != epoch+1 {
+		t.Fatalf("epoch %d", a.Summary().Epoch)
+	}
 }

@@ -13,12 +13,13 @@ pub(super) const AUTO: &str = "auto-";
 pub(super) const BOARD: &str = "board-";
 pub(super) const BOARD_PREPARE: &str = "board-prepare-";
 pub(super) const BOARD_MUTATION: &str = "board-mutation-";
-/// Not `team-`, which starts a team's own id.
-pub(super) const TEAM: &str = "teamreq-";
+pub(super) const BOT: &str = "botreq-";
 pub(super) const PROMPT: &str = "prompt-";
 pub(super) const COMMANDS: &str = "commands-";
 pub(super) const BTW: &str = "btw-";
+pub(super) const SUGGEST: &str = "suggest-";
 pub(super) const RETITLE: &str = "retitle-";
+pub(super) const SIM: &str = "sim-";
 pub(super) const REMOTE_CONTROL: &str = "remotecontrol-";
 pub(super) const MCP: &str = "mcp-";
 pub(super) const MCP_ACT: &str = "mcpact-";
@@ -26,8 +27,10 @@ pub(super) const DELEGATIONS: &str = "delegations-";
 pub(super) const QUEUE: &str = "queue-";
 pub(super) const INTERRUPT: &str = "interrupt-";
 pub(super) const REGISTRY: &str = "registry-";
+pub(super) const MOVE: &str = "move:";
 pub(super) const INSPECT: &str = "wtinspect-";
 pub(super) const DELETE: &str = "wtdelete-";
+pub(super) const PORT_STOP: &str = "portstop-";
 
 pub(super) static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -58,6 +61,14 @@ pub(super) fn auto_id() -> String {
     format!("{AUTO}{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
+pub(super) fn boat_id() -> String {
+    format!("{}{}", crate::boat::BOAT, NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+pub(super) fn login_id() -> String {
+    format!("{}{}", crate::agent_login::LOGIN, NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 pub(super) fn host_id() -> String {
     format!("{}{}", hosts::HOST, NEXT.fetch_add(1, Ordering::Relaxed))
 }
@@ -66,8 +77,17 @@ pub(super) fn queue_id() -> String {
     format!("{QUEUE}{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-pub(super) fn team_request_id() -> String {
-    format!("{TEAM}{}", NEXT.fetch_add(1, Ordering::Relaxed))
+pub(super) fn bot_request_id() -> String {
+    format!("{BOT}{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+pub(super) fn bot_file_id() -> String {
+    format!("f{}-{}", *PROMPT_PREFIX, NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// pocketd saves one task comment per id, so ids stay unique across launches.
+pub(super) fn comment_id() -> String {
+    format!("c{}-{}", *PROMPT_PREFIX, NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 pub(super) fn board_id() -> String {

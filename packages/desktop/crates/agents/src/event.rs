@@ -1,13 +1,12 @@
 use crate::automations::{self, Automation, Run};
 use crate::delegations::Delegation;
 use crate::hosts;
-use crate::ids::{AUTO, BOARD, BTW, COMMANDS, CREATE, MCP, MCP_ACT, REGISTRY, REMOTE_CONTROL, RETITLE, SETTINGS, TEAM};
+use crate::ids::{AUTO, BOARD, BTW, COMMANDS, CREATE, MCP, MCP_ACT, MOVE, REGISTRY, REMOTE_CONTROL, RETITLE, SETTINGS, SUGGEST};
 use crate::locals::Local;
 use crate::providers::ProviderInfo;
 use crate::queue::Entry;
 use crate::registry;
 use crate::resend::PromptState;
-use crate::teams::Team;
 use crate::tickets::{self, Ticket};
 use crate::{Command, Item, McpServer, Permission, Summary};
 use serde::Deserialize;
@@ -18,6 +17,7 @@ use std::collections::HashMap;
 pub(super) struct Frame {
     #[serde(rename = "type")]
     pub(super) kind: String,
+    pub(super) preview: serde_json::Value,
     pub(super) agent_id: String,
     pub(super) agents: Vec<Summary>,
     pub(super) agent: Option<Summary>,
@@ -54,19 +54,21 @@ pub(super) struct Frame {
     pub(super) servers: Vec<McpServer>,
     pub(super) auth_url: String,
     pub(super) answer: String,
+    #[serde(deserialize_with = "text_or_empty")]
+    pub(super) text: String,
     pub(super) version: String,
     #[serde(deserialize_with = "automations::known")]
     pub(super) automations: Vec<Automation>,
     pub(super) runs: Vec<Run>,
     #[serde(deserialize_with = "automations::readable_items")]
     pub(super) tickets: Vec<Ticket>,
+    #[serde(deserialize_with = "automations::readable_items")]
     pub(super) comments: Vec<tickets::Comment>,
     pub(super) ticket_events: Vec<tickets::TicketEvent>,
     pub(super) board_labels: Vec<tickets::Label>,
     pub(super) file_data: String,
     pub(super) ticket_id: String,
     pub(super) limit: Option<usize>,
-    pub(super) teams: Vec<Team>,
     pub(super) state: String,
     pub(super) error: String,
 }
@@ -94,6 +96,14 @@ pub(super) fn host_event(f: &Frame) -> Option<Event> {
 }
 
 pub enum Event {
+    Browser(crate::browser::Request),
+    Workspace(crate::workspace::Reply),
+    MachineTasks(Vec<crate::machine_policy::Tasks>),
+    HostLinks(Vec<crate::host_links::Link>),
+    MachinePolicies(Vec<crate::machine_policy::Policy>),
+    Moves(Vec<crate::moves::Move>),
+    Moved(crate::moves::Move),
+    MoveFailed(String),
     Agents(Vec<Summary>),
     Agent(Box<Summary>),
     Items(String, Vec<Item>),
@@ -111,6 +121,8 @@ pub enum Event {
         caps: Vec<String>,
         version: String,
     },
+    /// The link to pocketd dropped; a reconnect sends `Connected` again.
+    Down,
     Host(Host),
     /// How a cloud machine's direct link is doing; only its link sends it.
     Reach(crate::direct::Reach),
@@ -206,10 +218,83 @@ pub enum Event {
         request: String,
         result: Result<String, String>,
     },
-    /// This Mac's Software house teams, sent whole.
-    Teams(Vec<Team>),
-    /// pocketd refused a team message.
-    TeamError(String),
+    /// What listens under a pocketd's terminals, sent whole on each change.
+    Ports(Vec<crate::ports::Port>),
+    Setup(crate::setup::Setup),
+    /// The Simulator page's URL, or why pocketd wouldn't serve it.
+    SimOpened(Result<String, String>),
+    /// pocketd's answer to the `port.stop` sent as `request`: the pid it stopped, or why it couldn't.
+    PortStopped {
+        request: String,
+        stopped: Result<i64, String>,
+    },
+    /// Every bot on this Mac's pocketd (bots.v2), sent whole.
+    BotList(Vec<crate::bots::BotInfo>),
+    /// Every bot folder on this Mac's pocketd, sent whole.
+    GroupList(Vec<crate::bots::Group>),
+    /// Every open draft bots proposed, sent whole.
+    DraftList(Vec<crate::bots::Draft>),
+    /// Bot `bot`'s skills, sent whole.
+    BotSkills {
+        bot: String,
+        skills: Vec<crate::bots::Skill>,
+    },
+    /// Bot `bot`'s memory, sent whole.
+    BotMemory {
+        bot: String,
+        memory: crate::bots::Memory,
+    },
+    /// Bot `bot`'s activity and what a review of it suggests, each newest first, sent whole.
+    BotActivity {
+        bot: String,
+        entries: Vec<crate::bots::ActivityEntry>,
+        suggestions: Vec<crate::bots::Suggestion>,
+    },
+    /// A bot file, answering the `bot.file.read` or `bot.file.write` sent as `request`.
+    BotFile {
+        request: String,
+        file: crate::bots::BotFile,
+    },
+    /// A page of bot `bot`'s home chats, oldest first, answering `bot.timeline`.
+    BotTimeline {
+        bot: String,
+        chats: Vec<crate::bots::BotChat>,
+        has_older: bool,
+    },
+    /// A file bot `bot` sent its owner, answering `bot.attachment`.
+    BotAttachment {
+        bot: String,
+        file_id: String,
+        name: String,
+        data: Vec<u8>,
+    },
+    /// The owner's reactions and pins in bot `bot`'s chat, all of them.
+    BotMarks {
+        bot: String,
+        marks: Vec<crate::bots::Mark>,
+    },
+    /// What to check before merging a worker's PR, answering `bot.proof`.
+    BotProof(crate::bots::Proof),
+    /// A page of a bot's Library, answering `bot.library`.
+    BotLibrary(crate::bots::LibraryPage),
+    /// What pocketd did for bot `bot` beside the owner's answer, as saving a command it may run.
+    BotNotice {
+        bot: String,
+        text: String,
+    },
+    /// A Task Inbox reply, or pocketd's word that a bot's tasks changed.
+    BotTasks(crate::bots::tasks::Reply),
+    /// pocketd did the bot request with this id.
+    BotDone(String),
+    /// What the `bot.stop` or `bots.stop` sent as `request` stopped: turns and workers, and queued workers cancelled.
+    BotsStopped {
+        request: String,
+        turns: u32,
+        workers: u32,
+        queued: u32,
+    },
+    /// pocketd refused a bot request.
+    BotError(crate::bots::BotError),
     /// pocketd refused the prompt sent under `request`, the agent didn't take it, or the link stayed down; `reason` says
     /// why. It isn't sent again, so it can't be typed twice.
     PromptFailed {
@@ -240,10 +325,19 @@ pub enum Event {
         project: String,
         commands: Vec<Command>,
     },
+    ContextPreview {
+        request: String,
+        preview: Result<crate::chat_handoff::Preview, String>,
+    },
     /// The answer to the side question `request` asked, or why there's none.
     Btw {
         request: String,
         answer: Result<String, String>,
+    },
+    /// The message the user would likely send next, as guessed for `request`; none when there's no guess or it failed.
+    Suggestion {
+        request: String,
+        text: Option<String>,
     },
     /// Remote Control turned on, with the link the agent's session continues at, off with none, or why it didn't.
     RemoteControl {
@@ -258,6 +352,26 @@ pub enum Event {
         servers: Result<Vec<McpServer>, String>,
         auth_url: String,
         acted: bool,
+    },
+    /// Every turn of chat `agent` that has checkpoints, oldest first, sent whole.
+    Checkpoints {
+        agent: String,
+        turns: Vec<crate::checkpoints::Turn>,
+    },
+    /// One turn of chat `agent` whose checkpoints landed.
+    Checkpoint {
+        agent: String,
+        turn: crate::checkpoints::Turn,
+    },
+    /// What a rewind of chat `agent` would do, or why pocketd can't tell.
+    RewindPreview {
+        agent: String,
+        preview: Result<crate::checkpoints::Preview, String>,
+    },
+    /// Chat `agent` went back to before a prompt, or why it didn't.
+    Rewound {
+        agent: String,
+        rewound: Result<crate::checkpoints::Rewound, String>,
     },
     /// Every session `agent` delegated to, sent whole.
     Delegations {
@@ -301,6 +415,8 @@ pub enum Event {
     },
     HostDone(String),
     Cloud(crate::cloud::Reply),
+    Boat(crate::boat::Reply),
+    AgentLogin(crate::agent_login::Reply),
 }
 
 pub(super) fn launch_event(f: &Frame) -> Option<Event> {
@@ -336,8 +452,15 @@ pub(super) fn names_event(f: &Frame) -> Option<Event> {
         "skills.list" => {
             Some(Event::Skills { provider: f.provider.clone(), account: f.account.clone(), project: f.project.clone(), commands: f.commands.clone() })
         }
+        "agent.handoff.preview" => Some(Event::ContextPreview {
+            request: f.id.clone(),
+            preview: serde_json::from_value(f.preview.clone()).map_err(|_| "Invalid context preview".to_string()),
+        }),
+        "error" if f.id.starts_with(crate::chat_handoff::PREVIEW) => Some(Event::ContextPreview { request: f.id.clone(), preview: Err(readable(&f.message)) }),
         "agent.btw" => Some(Event::Btw { request: f.id.clone(), answer: Ok(f.answer.clone()) }),
         "error" if f.id.starts_with(RETITLE) => Some(Event::RetitleFailed(readable(&f.message))),
+        "agent.suggestion" => Some(Event::Suggestion { request: f.id.clone(), text: Some(f.text.clone()).filter(|t| !t.is_empty()) }),
+        "error" if f.id.starts_with(SUGGEST) => Some(Event::Suggestion { request: f.id.clone(), text: None }),
         "error" if f.id.starts_with(BTW) => Some(Event::Btw { request: f.id.clone(), answer: Err(readable(&f.message)) }),
         "agent.remote_control" => Some(Event::RemoteControl { agent: f.agent_id.clone(), url: Ok(f.url.clone()) }),
         "error" if f.id.starts_with(REMOTE_CONTROL) => {
@@ -358,6 +481,42 @@ pub(super) fn names_event(f: &Frame) -> Option<Event> {
 pub(super) fn registry_event(f: &Frame, raw: &str) -> Option<Event> {
     match f.kind.as_str() {
         "error" if f.id.starts_with(REGISTRY) => Some(Event::RegistryFailed(readable(&f.message))),
+        "error" if f.id.starts_with(MOVE) => Some(Event::MoveFailed(readable(&f.message))),
+        "session.move.list" => {
+            #[derive(Deserialize)]
+            struct List {
+                moves: Vec<crate::moves::Move>,
+            }
+            serde_json::from_str::<List>(raw).ok().map(|l| Event::Moves(l.moves))
+        }
+        "session.move.update" => {
+            #[derive(Deserialize)]
+            struct Update {
+                r#move: crate::moves::Move,
+            }
+            serde_json::from_str::<Update>(raw).ok().map(|u| Event::Moved(u.r#move))
+        }
+        "host.links.list" => {
+            #[derive(Deserialize)]
+            struct List {
+                links: Vec<crate::host_links::Link>,
+            }
+            serde_json::from_str::<List>(raw).ok().map(|list| Event::HostLinks(list.links))
+        }
+        "machine.tasks.list" => {
+            #[derive(Deserialize)]
+            struct List {
+                items: Vec<crate::machine_policy::Tasks>,
+            }
+            serde_json::from_str::<List>(raw).ok().map(|list| Event::MachineTasks(list.items))
+        }
+        "machine.policy.list" => {
+            #[derive(Deserialize)]
+            struct List {
+                policies: Vec<crate::machine_policy::Policy>,
+            }
+            serde_json::from_str::<List>(raw).ok().map(|list| Event::MachinePolicies(list.policies))
+        }
         kind => registry::decode(kind, raw).map(Event::Registry),
     }
 }
@@ -410,14 +569,6 @@ pub(super) fn board_event(f: &Frame) -> Option<Event> {
     }
 }
 
-pub(super) fn team_event(f: &Frame) -> Option<Event> {
-    match f.kind.as_str() {
-        "team.list" => Some(Event::Teams(f.teams.clone())),
-        "error" if f.id.starts_with(TEAM) => Some(Event::TeamError(readable(&f.message))),
-        _ => None,
-    }
-}
-
 /// `events` with each run of items for the same chat as one, so a burst of streamed drafts redraws once.
 pub fn coalesce(events: Vec<Event>) -> Vec<Event> {
     let mut out: Vec<Event> = Vec::with_capacity(events.len());
@@ -460,6 +611,16 @@ mod tests {
             (i.kind.as_str(), i.titles, i.child_ids, i.agents, i.outcome.as_str()),
             ("delivery", vec!["Write the tests".to_string()], vec!["a2".to_string()], vec!["codex".to_string()], "done")
         );
+    }
+
+    #[test]
+    fn a_preview_and_the_eventual_handoff_echo_have_separate_content() {
+        let f: Frame = serde_json::from_value(golden!("server/agent_handoff_preview.json")).unwrap();
+        assert!(matches!(names_event(&f), Some(Event::ContextPreview {preview:Ok(p),..}) if p.context=="User: Keep tests" && p.revision=="r1"));
+        let f: Frame = serde_json::from_value(golden!("server/stream_handoff.json")).unwrap();
+        let item = f.item.unwrap();
+        assert_eq!(item.text, "Continue");
+        assert!(item.handoff.unwrap().edited);
     }
 
     #[test]
@@ -507,6 +668,7 @@ mod tests {
             Some(providers::ChatCaps { interrupt: true, compact: true, send_while_working: true, sub_agents: false, send_now: false })
         );
         assert!(providers[1].efforts.is_empty());
+        assert_eq!(providers.iter().take(3).map(|p| p.bots.as_str()).collect::<Vec<_>>(), ["hook", "ask", ""]);
         assert!(matches!(ev(failed), Some(Event::CreateFailed { request, code, message, detail })
             if request == "r1" && code == "spawn_failed" && message == "Setup exited 1" && detail == "npm ERR! missing script: setup"));
         assert!(ev(r#"{"type":"error","id":"pair","message":"x"}"#).is_none());
@@ -538,6 +700,15 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_move_becomes_a_move_failure() {
+        let ev = |raw: &str| registry_event(&serde_json::from_str::<Frame>(raw).unwrap(), raw);
+        assert!(
+            matches!(ev(r#"{"type":"error","id":"move:move-9","message":"That session isn't running"}"#), Some(Event::MoveFailed(m)) if m == "That session isn't running")
+        );
+        assert!(matches!(ev(r#"{"type":"error","id":"move:move-9:retry","message":"This move hasn't failed"}"#), Some(Event::MoveFailed(_))));
+    }
+
+    #[test]
     fn registry_frames_become_registry_events() {
         let ev = |raw: &str| registry_event(&serde_json::from_str::<Frame>(raw).unwrap(), raw);
         assert!(
@@ -558,6 +729,9 @@ mod tests {
         );
         assert!(
             matches!(ev(snapshot), Some(Event::Board { tickets, limit: 4, .. }) if tickets.len() == 2 && tickets[0].status == tickets::Status::NeedsYou && tickets[1].closed_why == tickets::ClosedWhy::Merged)
+        );
+        assert!(
+            matches!(ev(snapshot), Some(Event::Board { tickets, .. }) if (tickets[0].filed_by.as_str(), tickets[0].filed_by_name.as_str(), tickets[0].filed_run_at) == ("bot-1", "CI Watch", 900) && tickets[1].filed_by.is_empty())
         );
         let newer = r#"{"type":"board","limit":2,"tickets":[{"id":"t2","state":"nonsense"}]}"#;
         assert!(matches!(ev(newer), Some(Event::Board { tickets, limit: 2, .. }) if tickets.is_empty()));
@@ -637,6 +811,16 @@ mod tests {
         assert!(matches!(names_event(&f), Some(Event::Mcp { acted: true, .. })), "an action's reply says it is one");
         let f: Frame = serde_json::from_str(r#"{"type":"error","id":"mcpact-a1","message":"Server not found: x"}"#).unwrap();
         assert!(matches!(names_event(&f), Some(Event::McpActFailed { agent, reason }) if agent == "a1" && reason == "Server not found: x"));
+    }
+
+    #[test]
+    fn a_guess_reaches_its_request_and_an_empty_or_refused_one_is_none() {
+        let f: Frame = serde_json::from_value(golden!("server/agent_suggestion.json")).unwrap();
+        assert!(matches!(names_event(&f), Some(Event::Suggestion { request, text: Some(t) }) if request == "s1" && t == "Commit it and open a PR."));
+        let f: Frame = serde_json::from_str(r#"{"type":"agent.suggestion","id":"s2","agentId":"a1","text":""}"#).unwrap();
+        assert!(matches!(names_event(&f), Some(Event::Suggestion { text: None, .. })));
+        let f: Frame = serde_json::from_str(r#"{"type":"error","id":"suggest-4","message":"The agent is still working"}"#).unwrap();
+        assert!(matches!(names_event(&f), Some(Event::Suggestion { request, text: None }) if request == "suggest-4"));
     }
 
     #[test]

@@ -18,7 +18,7 @@ private struct RepoImagesKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// Set by the Files preview; chat and PR markdown has none, so its relative images stay chips.
+    /// Set by the Files preview and the chat; PR markdown has none, so its relative images stay chips.
     public var repoImages: RepoImages? {
         get { self[RepoImagesKey.self] }
         set { self[RepoImagesKey.self] = newValue }

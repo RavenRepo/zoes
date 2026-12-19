@@ -49,6 +49,35 @@ pub struct Fold {
 }
 
 impl Fold {
+    /// A nonblank top-level text item always ends the last turn. When
+    /// only that item changed, every tool index and turn boundary survives.
+    pub(crate) fn replace_last_text(&mut self, items: &[Item], t: &mut Transcript) -> Option<Vec<Turn>> {
+        if self.items.len() != items.len() {
+            return None;
+        }
+        let old = self.items.last_mut()?;
+        let new = items.last()?;
+        if old == new {
+            return Some(Vec::new());
+        }
+        if old.id != new.id
+            || old.seq != new.seq
+            || old.kind != new.kind
+            || !matches!(new.kind.as_str(), "assistant" | "plan" | "thinking")
+            || parent(old).is_some()
+            || parent(new).is_some()
+            || old.text.trim().is_empty()
+        {
+            return None;
+        }
+        let next = block(new)?;
+        let turn = t.turns.last_mut()?;
+        let before = turn.clone();
+        *turn.blocks.last_mut()? = next;
+        old.clone_from(new);
+        Some(vec![before])
+    }
+
     /// Brings `t`, which holds this fold's last result, up to `fold(items)`, and returns the turns it replaced: `t`'s last ones.
     pub(crate) fn refold(&mut self, items: &[Item], t: &mut Transcript) -> Vec<Turn> {
         if !items.is_sorted_by_key(|i| i.seq) {
@@ -124,7 +153,7 @@ fn fold_level<'a>(items: &[&'a Item], children: &mut HashMap<&'a str, Vec<&'a It
 /// Folds one item into `t`; `tools` finds each call (turn, block) by use id, so a later item refreshes it in place.
 fn step(t: &mut Transcript, tools: &mut HashMap<String, (usize, usize)>, item: &Item) {
     match item.kind.as_str() {
-        "user" if item.is_prompt() => t.turns.push(Turn { id: item.id.clone(), prompt: Some(message(item)), ..Turn::default() }),
+        "user" if item.is_prompt() => t.turns.push(Turn { id: item.id.clone(), prompt: Some(message(item)), handoff: item.handoff.clone(), ..Turn::default() }),
         "user" => {}
         "result" => open(t, item).end = Some(end(item)),
         "tool" => {
@@ -224,6 +253,9 @@ fn block(item: &Item) -> Option<Block> {
         "delivery" => Block::Delivered(delivered(item)?),
         "host_link" => Block::HostLink { id: item.id.clone(), hint: item.hint.clone(), reason: item.reason.clone() },
         "compact" => Block::Compacted { id: item.id.clone(), auto: item.trigger == "auto" },
+        "notice" if item.origin.starts_with("machine-grant:") => {
+            Block::MachineGrant { message: message(item), machine: item.origin.trim_start_matches("machine-grant:").to_string() }
+        }
         "notice" if !item.error.is_empty() => Block::Notice { message: Message { text: item.error.clone(), ..message(item) }, error: true },
         "notice" if !blank => Block::Notice { message: message(item), error: false },
         _ => return None,
@@ -268,15 +300,11 @@ fn tool(id: &str, item: &Item, call: &Call) -> ToolCall {
         "error" => ToolStatus::Failed,
         _ => ToolStatus::Running,
     };
-    ToolCall {
-        id: id.into(),
-        name: name.clone(),
-        kind: kind(name, &call.detail),
-        status,
-        output: call.output.clone(),
-        duration_ms: call.duration_ms,
-        at: item.ts,
+    let mut kind = kind(name, &call.detail);
+    if let ToolKind::Page { path, .. } = &mut kind {
+        *path = page_path(call.output.as_deref());
     }
+    ToolCall { id: id.into(), name: name.clone(), kind, status, output: call.output.clone(), duration_ms: call.duration_ms, at: item.ts }
 }
 
 fn kind(name: &str, d: &Detail) -> ToolKind {
@@ -298,9 +326,19 @@ fn kind(name: &str, d: &Detail) -> ToolKind {
         _ if name == "WebFetch" => ToolKind::Fetch { url: input_text(&d.input, "url") },
         _ if name == "WebSearch" => ToolKind::Search { query: input_text(&d.input, "query") },
         _ if name == "Workflow" => ToolKind::Workflow(Workflow::from_input(&d.input)),
+        _ if renders_html(name) => ToolKind::Page { title: input_text(&d.input, "title"), path: String::new() },
         _ if d.input.is_null() => ToolKind::Other { input: String::new(), description: d.description.clone() },
         _ => ToolKind::Other { input: serde_json::to_string_pretty(&d.input).unwrap_or_default(), description: d.description.clone() },
     }
+}
+
+/// Whether `name` is Zoes's `html_render`, as Claude and Codex name a tool of its MCP server. Transcripts from before the rename call the server `anywhere`.
+fn renders_html(name: &str) -> bool {
+    matches!(name, "mcp__zoes__html_render" | "zoes.html_render" | "mcp__anywhere__html_render" | "anywhere.html_render")
+}
+
+fn page_path(output: Option<&str>) -> String {
+    output.and_then(|o| serde_json::from_str::<Value>(o).ok()).map_or_else(String::new, |v| input_text(&v, "path"))
 }
 
 fn input_text(input: &Value, key: &str) -> String {
@@ -332,7 +370,13 @@ fn questions(qs: Vec<agents::Question>) -> Vec<Question> {
 }
 
 pub(crate) fn ask(p: &Permission) -> Ask {
-    Ask { request_id: p.request_id.clone(), tool: kind(&p.tool_name, &p.detail), tool_name: p.tool_name.clone(), questions: questions(p.questions()) }
+    Ask {
+        machine: p.machine.clone(),
+        request_id: p.request_id.clone(),
+        tool: kind(&p.tool_name, &p.detail),
+        tool_name: p.tool_name.clone(),
+        questions: questions(p.questions()),
+    }
 }
 
 #[cfg(test)]
@@ -364,6 +408,12 @@ mod tests {
             [Block::Tool(call)] => call,
             other => panic!("one tool, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_project_grant_keeps_the_machine_its_change_action_opens() {
+        let t = fold(&items(json!([{"kind":"notice","text":"Claude can use vps for zoes","origin":"machine-grant:vps"}])));
+        assert!(matches!(&t.turns[0].blocks[0], Block::MachineGrant { machine, message } if machine == "vps" && message.text == "Claude can use vps for zoes"));
     }
 
     #[test]
@@ -524,6 +574,30 @@ mod tests {
         assert_eq!(kinds[1], ToolKind::Search { query: "gpui list".into() });
         assert_eq!(kinds[2], ToolKind::Search { query: "fn group in src".into() });
         assert_eq!(kinds[3], ToolKind::Other { input: "{\n  \"team\": \"Desktop\"\n}".into(), description: String::new() });
+    }
+
+    #[test]
+    fn html_render_becomes_a_page_with_the_file_it_kept_once_done_under_either_server_name() {
+        let page = |id: &str, name: &str, status: &str, output: Option<&str>| {
+            let mut t = tool(id, name, json!({"kind": "other", "name": name, "input": {"title": "Q3 sales", "html": "<h1>"}}), status);
+            if let Some(o) = output {
+                t["call"]["output"] = json!(o);
+            }
+            t
+        };
+        let t = fold(&items(json!([
+            page("c", "mcp__zoes__html_render", "ok", Some(r#"{"path":"/s/pages/a1.html","title":"Q3 sales"}"#)),
+            page("x", "zoes.html_render", "running", None),
+            page("o", "mcp__other__html_render", "ok", Some(r#"{"path":"/a.html"}"#)),
+            page("oc", "mcp__anywhere__html_render", "ok", Some(r#"{"path":"/s/pages/a1.html","title":"Q3 sales"}"#)),
+            page("ox", "anywhere.html_render", "running", None),
+        ])));
+        let kinds: Vec<_> = t.turns[0].blocks.iter().map(|b| if let Block::Tool(c) = b { c.kind.clone() } else { panic!("{b:?}") }).collect();
+        assert_eq!(kinds[0], ToolKind::Page { title: "Q3 sales".into(), path: "/s/pages/a1.html".into() });
+        assert_eq!(kinds[1], ToolKind::Page { title: "Q3 sales".into(), path: String::new() });
+        assert!(matches!(kinds[2], ToolKind::Other { .. }), "only Zoes's own server renders pages");
+        assert_eq!(kinds[3], kinds[0], "a transcript from before the rename keeps its pages");
+        assert_eq!(kinds[4], kinds[1]);
     }
 
     #[test]
@@ -742,6 +816,7 @@ mod tests {
         assert_eq!(
             ask(&p),
             Ask {
+                machine: None,
                 request_id: "r1".into(),
                 tool: ToolKind::Shell { command: "rm x".into(), description: "remove".into() },
                 tool_name: "Bash".into(),

@@ -1,0 +1,328 @@
+---
+import * as ui from "../lib/ui.js";
+
+const { BOARD, CHANGES, DIFF, PHONE } = ui.fixture;
+const [todo, working, needs] = BOARD;
+const [ticket, ...backlog] = todo.cards;
+const [request, ...pending] = PHONE.upNext;
+const delegated = [
+	{ title: "Split the restore hook", provider: "claude", elapsed: "0:42" },
+	{ title: "Test session replay", provider: "codex", elapsed: "0:39" },
+	{ title: "Update the docs", provider: "claude", elapsed: "0:36" },
+];
+const demoWindow = (width: number, height: number, main: string, rail: string | false = false) =>
+	ui.framed(ui.appWindow({ width, height, main, rail, lights: false }), { width, height });
+const phone = (screen: string) => ui.framed(ui.phone({ screen }), { width: 393, height: 852 });
+const slides = [
+	{
+		id: "board",
+		title: "Run agents in parallel",
+		copy: "Give Claude Code and Codex separate tasks. Each works in its own Git worktree, and the board shows who’s working and who needs an answer.",
+		preview: demoWindow(1000, 392, ui.board({ columns: BOARD.slice(0, 3), working: 2 }), "board"),
+		next: ui.board({
+			columns: [
+				{ ...todo, cards: backlog },
+				{ ...working, cards: [{ ...ticket, action: undefined, agent: "codex", added: 12, removed: 2 }, ...working.cards] },
+				needs,
+			],
+			working: 3,
+		}),
+	},
+	{
+		id: "orchestrator",
+		title: "Delegate from one chat",
+		copy: "With Orchestrator, Claude Code can split a task across sessions, hand off tests to Codex, and bring the results back in one reply.",
+		preview: demoWindow(660, 302,
+			`<div class="z-grow">${ui.tabStrip({ tabs: [{ title: "Refactor session restore", selected: true }] })}
+			${ui.transcript([
+				{ kind: "user", text: "Split the restore hook. Delegate the code, tests, and docs." },
+				{ kind: "phase", title: "Delegated 3 tasks", glyph: "agent-map" },
+				{ kind: "text", md: "Codex is writing tests while two Claude sessions handle the code and docs." },
+			])}</div>` + ui.delegatedPanel({ rows: delegated })),
+		next: ui.delegatedPanel({ rows: delegated.map(row => ({ ...row, phase: "done" })) }) +
+			ui.agentText("The hook is split and the docs are up to date. **All 3 tests passed.**"),
+	},
+	{
+		id: "review",
+		title: "Review every change",
+		copy: "Open a file to see exactly what your agent changed. Stage the edits you want, commit them, and open a pull request from Zoes.",
+		preview: demoWindow(826, 454,
+			ui.tabStrip({ tabs: [{ panel: "changes", selected: true }, { panel: "pr" }, { panel: "terminal" }] }) +
+			`<div class="files">${ui.diffView(DIFF)}${ui.changesPanel({ ...CHANGES, width: 270 })}</div>`),
+		next: `<div class="committed">${ui.icon("check-seal", 20, "success-text")}Committed ${CHANGES.changes.length} files</div>`,
+	},
+	{
+		id: "github-pr",
+		title: "Review GitHub PRs",
+		copy: "Read review comments alongside the code. Reply, resolve a thread, or send it to your agent for a fix.",
+		preview: demoWindow(496, 350,
+			ui.tabStrip({ tabs: [{ panel: "pr", title: "Pull request #215", selected: true }] }) +
+			`<div class="thread">
+				<div class="reviewer"><span>A</span><b>alex</b> requested changes<time>· 2m ago</time></div>
+				${ui.diffView({ path: DIFF.path, lines: DIFF.lines.slice(-5, -1) })}
+				${ui.agentText("Can we test that `replay` writes the buffer before showing the terminal?")}
+				<div class="actions">Reply<span class="resolve">Resolve</span>${ui.button("Send to agent", { icon: "agent" })}</div>
+			</div>`),
+		next: `<div class="actions sent">${ui.icon("check", 15)} Sent to agent ${ui.button("Open session", { icon: "comment" })}</div>`,
+	},
+	{
+		id: "iphone",
+		title: "Reply from your iPhone",
+		copy: "When an agent pauses for permission, check the command and answer from your phone. The session keeps running on your Mac.",
+		preview: phone(ui.phoneSessions(PHONE)) + phone(ui.phoneChat({
+			...request, branch: "fix/restore-handoff", added: 18, removed: 4,
+			prompt: "The terminal shows the old session after I switch projects. Can you fix it?",
+			reply: "The terminal was replaying a saved buffer before the new session loaded. I’ve moved that step and added a regression test.",
+			phase: "Edited reveal.ts", steps: 4,
+		})),
+		next: ui.phoneSessions({
+			...PHONE, projects: ["app-android", "app-ios", "app-hook"], upNext: pending,
+			working: [{ ...request, ask: undefined, status: "working" }, ...PHONE.working],
+		}) + `<div class="z-ipermission">
+			<div class="z-iquestion">${ui.gradientSpinner(20)}<div><b>Running tests</b>Codex resumed on your Mac</div></div>
+			<div class="z-icommand">${ui.esc(request.ask)}</div>
+		</div>`,
+	},
+];
+---
+
+<section aria-labelledby="features">
+	<h2 id="features">From prompt to pull request.</h2>
+	<div class="slides">
+		<nav aria-label="Features">
+			{slides.map(({ id, title, copy }, i) => (
+				<button aria-controls={id} aria-current={i === 0 ? "step" : "false"}>
+					<span class="index">0{i + 1}</span>
+					<span class="title">{title}</span>
+					<span class="description"><span>{copy}</span></span>
+				</button>
+			))}
+		</nav>
+		<div class="previews">
+			{slides.map(({ id, title, copy, preview, next }, i) => (
+				<figure id={id}>
+					<div class="visual" style={id === "board" ? ui.solarizedLight : undefined} inert set:html={preview} />
+					<template set:html={next} />
+					<figcaption>
+						<span class="index">0{i + 1}</span>
+						<h3 class="title">{title}</h3>
+						<p>{copy}</p>
+					</figcaption>
+				</figure>
+			))}
+		</div>
+	</div>
+</section>
+
+<script>
+	import "../lib/previews";
+
+	const controls = [...document.querySelectorAll<HTMLButtonElement>(".slides nav button")];
+	const previews = controls.map(button => document.getElementById(button.getAttribute("aria-controls")!)!);
+	const wide = matchMedia("(min-width: 801px)");
+	const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+	let active = 0;
+	function syncSlide() {
+		if (!wide.matches) return;
+		const distances = previews.map(preview => {
+			const { top, height } = preview.getBoundingClientRect();
+			return Math.abs(top + height / 2 - innerHeight / 2);
+		});
+		const next = distances.indexOf(Math.min(...distances));
+		if (next === active) return;
+		controls[active].ariaCurrent = "false";
+		controls[next].ariaCurrent = "step";
+		active = next;
+	}
+	controls.forEach((button, i) => button.addEventListener("click", () => {
+		previews[i].scrollIntoView({ block: "center", behavior: reduced.matches ? "instant" : "smooth" });
+	}));
+	addEventListener("scroll", syncSlide, { passive: true });
+	addEventListener("resize", syncSlide);
+	syncSlide();
+</script>
+
+<style>
+	section {
+		width: min(87%, 1250px);
+		margin: clamp(72px, 7vw, 120px) auto clamp(110px, 13vw, 230px);
+	}
+	h2, .title { font-family: "Bricolage Grotesque", sans-serif; font-weight: 610; letter-spacing: -.035em; }
+	h2 {
+		font-size: clamp(46px, 5.4vw, 86px);
+		line-height: 1.04;
+		text-align: center;
+		text-wrap: balance;
+		margin: 0 auto clamp(56px, 7vw, 108px);
+	}
+	.slides { display: grid; grid-template-columns: 30% 65%; gap: 5%; align-items: start; }
+	nav { position: sticky; top: 20vh; }
+	button, figcaption {
+		display: grid;
+		grid-template-columns: auto 1fr;
+		gap: 0 14px;
+		align-items: baseline;
+	}
+	button {
+		cursor: pointer;
+		width: 100%;
+		font: inherit;
+		text-align: left;
+		background: transparent;
+		border: none;
+		border-left: 2px solid #1019181a;
+		padding: 19px 0 19px clamp(12px, 1.6vw, 28px);
+		color: #737671;
+		transition: color .24s, border-color .24s;
+	}
+	button:hover, button[aria-current="step"] { color: inherit; }
+	button[aria-current="step"] { border-color: currentColor; }
+	.index { font: 500 14px "Geist Mono", monospace; font-variant-numeric: tabular-nums; }
+	.title { font-size: clamp(21px, 1.95vw, 29px); line-height: 1.1; margin: 0; }
+	.description, p { grid-column: 2; color: #505653; font-size: clamp(15px, 1.15vw, 17px); line-height: 1.55; }
+	.description { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .32s, opacity .25s; }
+	.description span { overflow: hidden; }
+	.description span::before { content: ""; display: block; height: 12px; }
+	[aria-current="step"] .description { grid-template-rows: 1fr; opacity: 1; }
+	.previews { display: grid; gap: 56px; }
+	figure { margin: 0; min-height: 60vh; display: grid; align-content: center; }
+	figcaption { display: none; }
+	.visual {
+		aspect-ratio: 1.35;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		clip-path: inset(0 round 24px);
+		overflow: hidden;
+		isolation: isolate;
+		position: relative;
+		background: #dcece8;
+	}
+	.visual::before {
+		content: "";
+		position: absolute;
+		inset: -8%;
+		background: url(/aurora/dawn.webp) left center / cover;
+		filter: blur(24px);
+		opacity: .7;
+		z-index: -1;
+	}
+	#review .visual { background: #eee3fd; }
+	#review .visual::before { filter: blur(28px) hue-rotate(64deg); background-position: right; }
+	#iphone .visual { background: #f7dabf; gap: 5%; }
+	#iphone .visual::before { background-position: right top; background-size: 175%; filter: blur(14px); }
+	.visual :global(.z-fit) { max-width: 88%; }
+	#board :global(.z-card) { background: var(--z-page); }
+	#board :global(.z-col-cards) { overflow: visible; }
+	#board :global([data-col="working"] .z-ticket:first-child) { position: relative; z-index: 1; }
+	#board :global(.z-window) { box-shadow: 0 0 0 1px var(--z-separator-strong), 0 18px 50px var(--z-shadow); }
+	#orchestrator .visual { background: #cce5fb; }
+	#orchestrator .visual::before { background-image: url(/aurora/coast.webp); }
+	#orchestrator :global(.z-card) { flex-direction: row; }
+	#orchestrator :global(.z-delegated) { width: 260px; border-left: 1px solid var(--z-separator); }
+	#review :global(.z-window) {
+		background: #161b22;
+		--z-separator: #30363d;
+		--z-text: #f0f6fc;
+		--z-text-body: #e6edf3;
+		--z-text-4: #adb8c5;
+		--z-text-5: #8b949e;
+		--z-success-text: #56d364;
+		--z-failed-text: #ff7b72;
+		--z-diff-add-bg: #123522;
+		--z-diff-del-bg: #451c22;
+		--z-diff-add-word: #176436;
+	}
+	.visual :global(.files) { display: flex; flex: 1; min-height: 0; }
+	#review :global(.z-diff) { flex: 1; background: #0d1117; border-right: 1px solid var(--z-separator); }
+	#review :global(.z-hunk) { background: #14243a; color: #a5d6ff; }
+	#review :global(.z-l-add .z-ln) { background: #1a512e; color: #aff5b4; }
+	#review :global(.z-l-del .z-ln) { background: #72252e; color: #ffdcd7; }
+	#review :global(.z-commit-field .typing)::after {
+		content: "";
+		border-right: 1.5px solid #a5d6ff;
+		margin-left: 2px;
+	}
+	#review :global(.committed) {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		margin: 12px 8px;
+		padding: 16px 0;
+		border-radius: 8px;
+		background: var(--z-diff-add-bg);
+		color: var(--z-success-text);
+		font-weight: 600;
+	}
+	#github-pr .visual { background: #d9efe0; }
+	#github-pr .visual::before { background-image: url(/aurora/meadow.webp); }
+	#github-pr :global(.z-window) {
+		background: #fff;
+		box-shadow: 0 16px 48px #102e2740;
+		--z-text: #1f2328;
+		--z-text-body: #25292e;
+		--z-text-2: #424a53;
+		--z-text-4: #59636e;
+		--z-text-5: #59636e;
+		--z-separator: #d1d9e0;
+		--z-fill-3: #eaf0f5;
+		--z-fill-4: #eff2f5;
+		--z-success-text: #116329;
+		--z-failed-text: #b4232b;
+		--z-diff-add-bg: #dafbe1;
+		--z-diff-del-bg: #ffebe9;
+		--z-diff-add-word: #aceebb;
+	}
+	#github-pr :global(.thread) { display: grid; gap: 10px; padding: 16px; }
+	#github-pr :global(.reviewer), #github-pr :global(.actions) { display: flex; align-items: center; gap: 7px; color: var(--z-text-4); }
+	#github-pr :global(.reviewer span) { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: #5955ac; color: white; }
+	#github-pr :global(.reviewer b) { color: var(--z-text); }
+	#github-pr :global(.z-diff) { border: 1px solid var(--z-separator); border-radius: 8px; overflow: hidden; }
+	#github-pr :global(.z-diff-head) { height: 32px; background: #f6f8fa; }
+	#github-pr :global(.z-segmented) { display: none; }
+	#github-pr :global(.resolve) { margin-left: 9px; }
+	#github-pr :global(.z-button) { margin-left: auto; }
+	#github-pr :global(.sent) { color: var(--z-success-text); }
+	#iphone :global(.z-fit) { max-width: 28%; }
+	#iphone :global(.z-fit:first-child) { translate: 0 -4%; }
+	#iphone :global(.z-fit:last-child) { translate: 0 4%; }
+	@media (max-width: 800px) {
+		section { width: 90%; margin-block: 64px 96px; }
+		h2 { font-size: clamp(40px, 8.9vw, 58px); }
+		.slides, .previews { display: block; }
+		nav { display: none; }
+		figure { display: block; min-height: 0; margin-bottom: 56px; }
+		.visual { clip-path: inset(0 round 16px); }
+		figcaption { display: grid; margin: 24px 4px 0; }
+		.title { font-size: 25px; }
+		p { margin: 10px 0 0; }
+	}
+	@media (max-width: 540px) {
+		:is(#orchestrator, #github-pr) .visual { aspect-ratio: auto; padding-block: 6%; }
+		:is(#orchestrator, #github-pr) :global(.z-fit) { aspect-ratio: auto; }
+		:is(#orchestrator, #github-pr) :global(.z-window) { position: relative; width: 100%; height: auto; transform: none; }
+		#orchestrator :global(.z-card) { flex-direction: column; }
+		#orchestrator :global(.z-strip) { display: none; }
+		#orchestrator :global(.z-turn-row) { padding-inline: 16px; }
+		#orchestrator :global(.z-md) { min-height: 3lh; }
+		#orchestrator :global(.z-delegated) { width: 100%; border-left: 0; border-top: 1px solid var(--z-separator); }
+		#github-pr :global(.thread) { padding: 10px; }
+		#github-pr :global(.z-ln) { width: 20px; }
+		#github-pr :global(.z-code) { white-space: normal; overflow-wrap: anywhere; padding-right: 4px; }
+		#github-pr :global(.z-strip-btn), #github-pr :global(.resolve) { display: none; }
+	}
+	@media (max-width: 375px) {
+		#github-pr :global(:is(.z-ln, .z-diff-dir, time, .sent .z-button)) { display: none; }
+		#github-pr :global(.sent) { min-height: 32px; }
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		@supports (animation-timeline: view()) {
+			.visual { animation: enter linear both; animation-timeline: view(); animation-range: entry 0% entry 50%; }
+			@keyframes enter { from { opacity: .4; scale: .97; } }
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		button, .description { transition: none; }
+	}
+</style>

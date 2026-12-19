@@ -1,5 +1,5 @@
-//! wry's Linux webview is WebKitGTK, which needs GTK's loop run beside GPUI's and works on X11 only,
-//! so pages don't open here yet.
+//! wry's Linux webview is WebKitGTK, which needs GTK's loop run beside GPUI's and works on X11 only, so without the
+//! `cef` feature (`cef.rs`) pages don't open here.
 
 use super::{Edit, Event, Rect};
 use std::convert::Infallible;
@@ -25,11 +25,21 @@ impl std::fmt::Display for Unsupported {
 }
 
 impl Page {
-    pub fn new<P: ?Sized>(_url: &str, _parent: &P, _sink: impl Fn(Event) + 'static) -> Result<Self, Unsupported> {
+    pub fn new<P: ?Sized>(
+        _url: &str,
+        _parent: &P,
+        _reach: Option<&crate::Reach>,
+        _private: bool,
+        _sink: impl Fn(Event) + 'static,
+    ) -> Result<Self, Unsupported> {
         Err(Unsupported)
     }
 
     pub fn place(&self, _: Rect) -> bool {
+        match self.0 {}
+    }
+
+    pub fn parked(&self) -> bool {
         match self.0 {}
     }
 
@@ -85,11 +95,39 @@ impl Page {
         match self.0 {}
     }
 
+    pub fn set_downloads(&self, _: bool) {
+        match self.0 {}
+    }
+
+    pub fn halo(&self, _: Option<Rect>) {
+        match self.0 {}
+    }
+
+    pub fn set_accent(&self, _: u32) {
+        match self.0 {}
+    }
+
     pub fn set_marks(&self, _: &[(usize, String)]) {
         match self.0 {}
     }
 
     pub fn reapply(&self) {
+        match self.0 {}
+    }
+
+    pub fn take_frame(&self) -> Option<crate::Frame> {
+        match self.0 {}
+    }
+
+    pub fn send(&self, _: crate::Input) {
+        match self.0 {}
+    }
+
+    pub fn cursor(&self) -> crate::Cursor {
+        match self.0 {}
+    }
+
+    pub fn set_scale(&self, _: f32) {
         match self.0 {}
     }
 }

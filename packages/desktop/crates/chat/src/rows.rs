@@ -57,6 +57,11 @@ pub enum Row {
         turn: usize,
         block: usize,
     },
+    /// A page the agent rendered for the user, which stays in sight when its reply's work folds.
+    Page {
+        turn: usize,
+        block: usize,
+    },
     Compacted {
         turn: usize,
         block: usize,
@@ -87,6 +92,7 @@ impl Row {
             Row::Text { turn: ix, block, range } => format!("{}#{block}.{}", turn(*ix), range.start),
             Row::Tasks { turn: ix, block }
             | Row::Question { turn: ix, block }
+            | Row::Page { turn: ix, block }
             | Row::Compacted { turn: ix, block }
             | Row::Note { turn: ix, block }
             | Row::Delivery { turn: ix, block }
@@ -112,6 +118,7 @@ impl Row {
             | Row::Tasks { turn, .. }
             | Row::Text { turn, .. }
             | Row::Question { turn, .. }
+            | Row::Page { turn, .. }
             | Row::Compacted { turn, .. }
             | Row::End { turn } => Some(*turn),
             Row::Reports { turns, .. } => Some(turns.start),
@@ -239,7 +246,10 @@ pub(crate) fn rows_from(rows: &mut Vec<Row>, t: &Transcript, from: usize, pendin
         for (b, block) in turn.blocks.iter().enumerate().skip(work.max(lead)) {
             plain(rows, ix, b, block);
         }
-        if turn.end.is_some() {
+        let only_compacted = turn.prompt.is_none() && matches!(turn.blocks.as_slice(), [Block::Compacted { .. }]);
+        if let Some(end) = &turn.end
+            && (!only_compacted || matches!(end, End::Failed { .. }))
+        {
             rows.push(Row::End { turn: ix });
         }
     }
@@ -257,8 +267,9 @@ fn plain(rows: &mut Vec<Row>, turn: usize, b: usize, block: &Block) {
     match block {
         Block::Text(m) | Block::Plan(m) => rows.extend(markdown_blocks(&m.text).into_iter().map(|range| Row::Text { turn, block: b, range })),
         Block::Tool(c) if matches!(c.kind, ToolKind::Question(_)) => rows.push(Row::Question { turn, block: b }),
+        Block::Tool(c) if shown_page(c) => rows.push(Row::Page { turn, block: b }),
         Block::Compacted { .. } => rows.push(Row::Compacted { turn, block: b }),
-        Block::Notice { .. } => rows.push(Row::Note { turn, block: b }),
+        Block::Notice { .. } | Block::MachineGrant { .. } => rows.push(Row::Note { turn, block: b }),
         Block::Delivered(_) => rows.push(Row::Delivery { turn, block: b }),
         Block::HostLink { .. } => rows.push(Row::HostLink { turn, block: b }),
         _ => {}
@@ -271,13 +282,19 @@ fn flush(rows: &mut Vec<Row>, turn: usize, phase: &mut Option<usize>, end: usize
     }
 }
 
-/// A step of a phase: thinking, a tool call or a sub-agent, but not a question, which stands apart.
+/// A step of a phase: thinking, a tool call or a sub-agent, but not a question or a rendered page, which stand apart.
 pub fn is_work(b: &Block) -> bool {
     match b {
         Block::Thinking(_) => true,
-        Block::Tool(c) => !matches!(c.kind, ToolKind::Question(_)),
+        Block::Tool(c) => !matches!(c.kind, ToolKind::Question(_)) && !shown_page(c),
         _ => false,
     }
+}
+
+/// A page the agent rendered, or an HTML file it wrote, which the user will want to open; one still being made, or that
+/// failed, is a step like any other. An edit to a page stays a step, as a reply may edit one many times.
+fn shown_page(c: &ToolCall) -> bool {
+    matches!(&c.kind, ToolKind::Page { .. } | ToolKind::Write { .. }) && crate::preview(c).is_some()
 }
 
 fn work_end(turn: &Turn) -> usize {
@@ -392,7 +409,7 @@ pub fn reported(t: &Transcript, ix: usize) -> Vec<&ToolCall> {
 /// When the agent began `turn`: its prompt, else its first timed block.
 fn start(turn: &Turn) -> Option<i64> {
     let block_at = |b: &Block| match b {
-        Block::Text(m) | Block::Thinking(m) | Block::Plan(m) | Block::Notice { message: m, .. } => Some(m.at),
+        Block::Text(m) | Block::Thinking(m) | Block::Plan(m) | Block::Notice { message: m, .. } | Block::MachineGrant { message: m, .. } => Some(m.at),
         Block::Tool(c) => Some(c.at),
         _ => None,
     };
@@ -462,6 +479,7 @@ pub fn top_gap(prev: Option<&Row>, row: &Row) -> f32 {
         (
             _,
             Row::Question { .. }
+            | Row::Page { .. }
             | Row::Compacted { .. }
             | Row::Notice { .. }
             | Row::Note { .. }
@@ -642,7 +660,7 @@ mod tests {
     }
 
     fn turn(id: &str, blocks: Vec<Block>, end: Option<End>) -> Turn {
-        Turn { id: id.into(), prompt: Some(msg("go")), blocks, end }
+        Turn { handoff: None, id: id.into(), prompt: Some(msg("go")), blocks, end }
     }
 
     fn one(blocks: Vec<Block>) -> Transcript {
@@ -711,8 +729,41 @@ mod tests {
         assert_eq!(rows(&t, 0, false)[2..5], [Row::Phase { turn: 0, blocks: 0..1 }, Row::Question { turn: 0, block: 1 }, Row::Phase { turn: 0, blocks: 2..3 }]);
     }
 
+    #[test]
+    fn a_rendered_page_stands_apart_from_the_work_while_one_rendering_or_failed_stays_a_step() {
+        let page = |status| call(ToolKind::Page { title: "Q3".into(), path: "/s/pages/a.html".into() }, status);
+        let t = one(vec![shell(), page(ToolStatus::Ok), shell()]);
+        assert_eq!(rows(&t, 0, false)[2..5], [Row::Phase { turn: 0, blocks: 0..1 }, Row::Page { turn: 0, block: 1 }, Row::Phase { turn: 0, blocks: 2..3 }]);
+        for status in [ToolStatus::Running, ToolStatus::Failed] {
+            let t = one(vec![shell(), page(status), shell()]);
+            assert_eq!(rows(&t, 0, false)[2], Row::Phase { turn: 0, blocks: 0..3 });
+        }
+    }
+
+    #[test]
+    fn an_html_file_written_stands_apart_like_a_page_but_an_edit_to_one_stays_a_step() {
+        let write = |path: &str| call(ToolKind::Write { path: path.into(), diff: None }, ToolStatus::Ok);
+        let t = one(vec![shell(), write("/r/site.html"), shell()]);
+        assert_eq!(rows(&t, 0, false)[2..5], [Row::Phase { turn: 0, blocks: 0..1 }, Row::Page { turn: 0, block: 1 }, Row::Phase { turn: 0, blocks: 2..3 }]);
+        let edit = call(ToolKind::Edit { path: "/r/site.html".into(), diff: None }, ToolStatus::Ok);
+        for step in [write("/r/site.css"), edit] {
+            let t = one(vec![shell(), step, shell()]);
+            assert_eq!(rows(&t, 0, false)[2], Row::Phase { turn: 0, blocks: 0..3 });
+        }
+    }
+
     fn todos(text: &str) -> Block {
         Block::Todos { id: text.into(), todos: vec![crate::Todo { text: text.into(), status: crate::TodoStatus::Pending }] }
+    }
+
+    #[test]
+    fn a_standalone_compaction_has_no_reply_footer_but_still_shows_errors() {
+        let compact = Turn { prompt: None, ..turn("c", vec![Block::Compacted { id: "c".into(), auto: false }], done()) };
+        let mut t = Transcript { turns: vec![compact] };
+        assert_eq!(ids_of(&t), ["c#0"]);
+
+        t.turns[0].end = Some(End::Failed { error: "failed".into(), duration_ms: 1 });
+        assert_eq!(ids_of(&t), ["c#0", "c#end"]);
     }
 
     #[test]
@@ -819,8 +870,9 @@ mod tests {
         assert_eq!(rows(&ended, 0, false).last(), Some(&Row::End { turn: 0 }));
         assert_eq!(rows(&ended, 1, true)[4..], [Row::Pending(0), Row::Working]);
         assert_eq!(rows(&ended, 1, false)[4..], [Row::Pending(0)], "a send not delivered waits on no one");
-        let compacted =
-            Transcript { turns: vec![Turn { id: "c".into(), prompt: None, blocks: vec![Block::Compacted { id: "c".into(), auto: true }], end: None }] };
+        let compacted = Transcript {
+            turns: vec![Turn { handoff: None, id: "c".into(), prompt: None, blocks: vec![Block::Compacted { id: "c".into(), auto: true }], end: None }],
+        };
         assert_eq!(rows(&compacted, 0, false), vec![Row::Compacted { turn: 0, block: 0 }]);
     }
 
@@ -915,6 +967,7 @@ mod tests {
             })
         };
         let own = Turn {
+            handoff: None,
             id: "n1".into(),
             prompt: None,
             blocks: vec![Block::Text(Message { id: "r".into(), at: 10_500, text: "It found two.".into() })],

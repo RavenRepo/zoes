@@ -61,6 +61,8 @@ type Session struct {
 	said map[string]string
 	// kids is each sub-agent's history at resume, by its thread, for replay to nest under its call.
 	kids map[string][]turn
+	// turns are the ids of the thread's turns, oldest first, as far back as its resume read.
+	turns []string
 }
 
 type item struct {
@@ -87,6 +89,12 @@ type item struct {
 	AgentThreadID string `json:"agentThreadId"`
 	AgentPath     string `json:"agentPath"`
 	Model         string `json:"model"`
+	Result        *struct {
+		Content []struct{ Text string } `json:"content"`
+	} `json:"result"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
 }
 
 type turn struct {
@@ -235,6 +243,10 @@ func (s *Session) replay(r resumed) {
 	if r.ReasoningEffort != "" {
 		s.sink.SetEffort(r.ReasoningEffort)
 	}
+	s.turns = s.turns[:0]
+	for _, t := range r.Thread.Turns {
+		s.turns = append(s.turns, t.ID)
+	}
 	if s.Shown {
 		s.reconcile(r.Thread.Turns)
 	} else {
@@ -349,6 +361,9 @@ func (s *Session) Notify(method string, params json.RawMessage) {
 			s.sink.Apply(timeline.Event{Kind: "assistant_text", Text: p.Delta})
 		case "turn/started":
 			s.turning, s.begun = true, false
+			if p.Turn.ID != "" && !slices.Contains(s.turns, p.Turn.ID) {
+				s.turns = append(s.turns, p.Turn.ID)
+			}
 		case "turn/completed":
 			s.midTurn = false
 			s.turning, s.begun = false, false
@@ -479,13 +494,31 @@ func (s *Session) completed(it item, parent string) {
 			return
 		}
 		ok := it.Status == "completed" && (it.ExitCode == nil || *it.ExitCode == 0)
-		e := timeline.Event{Kind: "tool_end", ToolUseID: it.ID, OK: ok, Output: it.AggregatedOutput}
+		e := timeline.Event{Kind: "tool_end", ToolUseID: it.ID, OK: ok, Output: output(it)}
 		if it.DurationMs != nil {
 			e.DurationMs = *it.DurationMs
 		}
 		s.apply(parent, e)
 		delete(s.details, it.ID)
 	}
+}
+
+// output is what a tool printed, or the text an MCP tool replied with.
+func output(it item) *string {
+	if it.Error != nil {
+		return &it.Error.Message
+	}
+	if it.Result == nil {
+		return it.AggregatedOutput
+	}
+	var parts []string
+	for _, c := range it.Result.Content {
+		if c.Text != "" {
+			parts = append(parts, c.Text)
+		}
+	}
+	text := strings.Join(parts, "\n")
+	return &text
 }
 
 // turnDone ends turn t, live when it ended just now rather than in a replay.
@@ -557,7 +590,8 @@ func decision(d string) map[string]string { return map[string]string{"decision":
 
 // ownServers are the MCP servers orchhost's CodexConfig gives a chat:
 // pocketd's own, whose tools run unasked, as Claude's --allowedTools lets them.
-var ownServers = []string{"anywhere", "anywhere-direct"}
+// The anywhere pair is what sessions configured before the rename still ask through.
+var ownServers = []string{"zoes", "zoes-direct", "anywhere", "anywhere-direct"}
 
 // elicitation is codex's mcpServer/elicitation/request. Codex asks before
 // an MCP tool call with a form of no fields, whose _meta names the tool.
@@ -675,4 +709,20 @@ func (s *Session) Close() {
 func mustJSON(v any) json.RawMessage {
 	raw, _ := json.Marshal(v)
 	return raw
+}
+
+// Turns are the ids of the thread's turns, oldest first, as far back as its resume read.
+func (s *Session) Turns() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.turns)
+}
+
+// Reverted drops turn and every later one, as thread/revert did.
+func (s *Session) Reverted(turn string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := slices.Index(s.turns, turn); i >= 0 {
+		s.turns = s.turns[:i]
+	}
 }

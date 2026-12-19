@@ -1,5 +1,179 @@
 # Changelog
 
+## 0.1.101
+
+- The homepage shows how coding agents work in Zoes (#912): (f4f8a7861)
+- HTML pages open as a floating peek that zooms in (#911): (896aea8a2)
+- The composer shows where a prompt runs in a well above the box (#910): (76724e6d1)
+- A blue glow rims the browser page while an agent drives it (#905): (f06d7c037)
+- Dictate a prompt from the composer with Claude Code's voice (#906): (af55fae75)
+- The sign-in screen offers to continue without an account (#908): (0345bb64f)
+
+## 0.1.100
+
+- Image previews open when a .png file holds JPEG data (#903): (bcb6eff4)
+- Windows shows Minimize, Maximize and Close in each screen's top bar (#902): (16d31cb3)
+- A task an agent hands to a linked host no longer adds a sidebar row (#899): (4dacb9e0)
+- Homebrew install steps tap and trust the cask first (#900): (8449a8d0)
+- Agents wait less to open a page, take a screenshot and stop a recording (#860): (0f27e505)
+- The Mac app installs with Homebrew (#897): (dde7a846)
+- Avoid redundant parent walks and stop when changed files fill the page (#887): (846bc2e2)
+- docs(web): explain when parallel agents need a workspace (#898): (54a0ef70)
+- Linux and Windows desktops update themselves (#893): (0b430c42)
+- The agent's browser tab goes to any site, and its user can step in (#889): (c24fa967)
+- Match nested folders in desktop search includes (#886): (4dc55015)
+- Windows gets its Minimize, Maximize and Close buttons (#896): (fe2ff02f)
+- Windows keeps redrawing the window after it was hidden or just opened (#894): (7eb48e91)
+- Scrolling on macOS no longer stalls waiting for a Metal drawable (#890): (ee4b2b54)
+- Push retries work at the time the relay reports (#884): (baa70509)
+- Chat tables select across cells when a drag leaves its first cell (#883): (6d25891f)
+- Run the protocol golden tests with the same glob as CI (#885): (5716e945)
+- Bots show worker tasks, decisions and comments in one inbox (#881): (dbe0566c)
+
+## 0.1.99
+
+- Desktop text on macOS is drawn as thick as before #738 again (#879): (fd0e56796)
+- Host previews open any server the host's user runs, not only Terminal ones (#876): (9e0c4813c)
+- The Zoes API limits floods and oversized requests (#877): (ef09a5413)
+- Toasts show over a browser page instead of under it (#875): (07aa1fa2f)
+- Animations no longer redraw the whole window at every step (#873): (d52be4ac1)
+- Clarify another folder versus another computer in the session move guide (#856): (4853f2dd6)
+- Bots follow each request as one goal, check it and retry within a limit (#852): (5eed7ed20)
+- A new bot's first message follows its owner's language and recent work (#872): (c3badb0c9)
+- Bots remember Project conventions, learn from corrections and review sessions (#854): (b372ad77c)
+- Agents can request a private credential for one approved action (#821): (3fca334da)
+- Agents can test web apps in a private browser tab beside the chat (#820): (dac66c7f2)
+- Move ready updates to the rail above Settings (#871): (be20918a8)
+- Bots suggest next steps from their failed work (#853): (e5c3861dc)
+- Mirror a host bot's ask when the host writes it (#866): (1b977cdc2)
+- Stub gh in the new-worktree error test so it doesn't wait on the host's real gh (#865): (1d0325c2d)
+- The Antigravity e2e test puts its fake agy on a fish login shell's PATH too (#863): (16bb1883d)
+- Cancel-tree e2e: keep the middle session in its turn until the interrupt (#862): (6486158bd)
+- Bot e2e tests stop flaking and a prompted Codex chat counts as working (#861): (8c0fb0ec7)
+- The 51 MB bundle e2e test gives pocketd time to pack before the card (#868): (8f7ec98dc)
+- The orch follow-up tests wait for the follow-up to settle (#869): (d0fe6e136)
+- Fix flaky holder relay test: read the whole output before expecting EOF (#867): (43390f7fa)
+- A hand-off to a bot reports the bot's answer to it, not its kickoff reply (#859): (f178123be)
+- A bot's first run ends on its host before its owner's computer reads it back (#858): (026256c6e)
+- Zoes shows a mascot animation while it restarts to update on macOS (#843): (2ed6f9a01)
+- Open HTML file links in the iOS chat preview (#835): (a3a33361a)
+- A thread moved to another machine stays a thread there (#844): (b5e958546)
+- A Codex chat keeps its Zoes tools across a pocketd upgrade (#842): (fa98baefd)
+- feat: zoes bot (#738): (98a35f1d3)
+- Chat replies parse once when they first come into view (#839): (0b2c395c1)
+- Opening a sidechat's model picker no longer opens the main chat's (#838): (ccdf5fbfa)
+
+## 0.1.98
+
+- Show progress while the first prompt transfers chat context (#832): (9cd209a0)
+- Chat hides the empty reply footer after context compaction (#831): (b2043ba3)
+- fix(desktop): keep long slash commands inside the suggestion menu (#830): (7276c8ce)
+- The landing page gains a filterable Board and an animated headline (#829): (ef3e7b6b)
+- Keep the borders of stacked chat composer cards continuous (#828): (43ec40c8)
+- Long chats update faster while replies stream and Find is open (#822): (5f20d6e7)
+- Document how to switch chat providers with editable context (#827): (b4981122)
+- docs(web): clarify Conductor comparison for Mac users (#825): (7c9e441c)
+- Chats can switch providers with an editable context handoff (#817): (22e66f79)
+- Let users dismiss Agent updates before and during updates (#823): (b1decb3b)
+- iOS can preview HTML pages rendered outside the project (#816): (f59ae2d5)
+- HTML previews open at the right size and keep the controls clear (#815): (4f042022)
+- The iPhone composer keeps its text above the pills with an image attached (#818): (9174676b)
+- The landing page scrolls cleanly on phones and shows its demos as desktop miniatures (#819): (dd63d2be)
+
+## 0.1.97
+
+- Mac browser tabs open dev servers on linked hosts (#805): (d0c8306e3)
+- The website shows a live Zoes window and a feature tour drawn from source (#810): (0df868e87)
+- HTML pages an agent writes open in a preview with Preview and Source (#783): (62f67b655)
+- Zoes runs GitHub Copilot CLI, Kimi Code CLI, Cline and Mistral Vibe (#807): (6f414d736)
+- SSH machines can update pocketd even when /tmp is full (#808): (1fa302532)
+- Agents show the images they make or take in their reply (#800): (2bf9d4d45)
+
+## 0.1.96
+
+- The Windows release builds its setup .exe again (#799): (6977d2e0)
+- A turn that pulls or switches branch counts only its own changes (#796): (59cc50e3)
+- Hovering a quote in a sent prompt shows no tooltip (#798): (b8107671)
+- Open in Zoes links wait out a slow start (#793): (df5a8c75)
+
+## 0.1.95
+
+- New session page fills its card, with no empty bar on top (#790): (9011fb059)
+- zoes host add returns without waiting for the install (#779): (51dd6d615)
+- README opens with a recording of the app instead of a still (#787): (b2a07a9c5)
+- Long PR comments fade out above Show more, over glass too (#786): (6006f747c)
+- A timed-out or cancelled command on a host ends what it started too (#784): (4f9187293)
+- Changes rows give the file name the hover buttons' room until hovered (#785): (4c0779d4d)
+- Images show in a chat running on another machine (#782): (355668d7a)
+- Sessions and worktrees on a lost machine can be deleted (#781): (9567a349f)
+- Sessions start on a machine that already has the repo or just signed in (#780): (04e903b8b)
+- A host's dev server opens in a browser tab here, through its pocketd (#771): (e543df1a6)
+- Ignored-file lists scroll in the Add to and Move dialogs, with only env files ticked (#778): (7232c5694)
+- Linux installs with one command and Windows with a setup .exe (#777): (67e0020e2)
+
+## 0.1.94
+
+- pocketd runs the zoes command as pocketd zoes (#775): (a5d0e81fb)
+
+## 0.1.93
+
+- Hosts behind instabox's SSH gateway link, and can be added from the CLI (#765): (31bf1652)
+- Bot comments in a PR's Conversation read as tables and folds (#768): (41aa1bc9)
+- fix(desktop): re-register pocketd when launchd lost its agent after a reboot (#766): (82b4285a)
+- Projects and sessions can go to a machine that doesn't have the repo (#762): (f4b308b5)
+- fix(desktop): restore chat line breaks when closing a split pane (#758): (cb6708a9)
+- The hosts' git poll leaves this Mac's watched trees alone (#761): (27610e97)
+- Terminal programs can copy to the clipboard with OSC 52 (#760): (6badc189)
+- Git refresh reads a tree when it changes, not every 2 seconds (#757): (ad40b112)
+- Machines shows Zoes Cloud for machines signed in to your account (#756): (51d3426b)
+- Machine pickers show one line per machine, dimmed when it can't be picked (#754): (c2c69dba)
+- A session started on a host can move to this Mac, and a refused move says why (#755): (7366d979)
+
+## 0.1.92
+
+- A failed session move shows in a modal you can cancel or retry (#752): (52f32c60f)
+- Top bar gives its row to the panes, and chats open a sidechat beside them (#751): (d47cd4459)
+- Previews show as a tab, + opens beside the chat, and machine UI polish (#749): (87565b497)
+- Machines: one sidebar, permissions, moves, shared tasks, host links and Cloud sessions (#742): (f3d6e86d5)
+- fix(desktop): show a picture of web pages under menus and modals instead of a blank pane (#740): (ce9ffd0ca)
+- Add account menu no longer opens with a divider line (#739): (0637c8148)
+- Chat shows html_render pages inline and opens images with a zoom (#734): (eebd4781d)
+- feat(desktop): in-app browser on Linux, in Chromium (CEF) (#735): (7ddf8323b)
+- feat: checkpoint each chat turn, show what it changed, and edit a chat from an earlier message (#707): (2bd39677f)
+- feat: Add to chat types each quote inline in the composer (#736): (a5cb349da)
+- Dark menus and modals are darker glass, like Raycast's (#737): (1d101a1d6)
+- feat: chat composer suggests a next message after each reply (#733): (162f7196f)
+- fix(ios): retry adding a TestFlight build to its group while the group 404s (#732): (4ff28926f)
+
+## Unreleased
+
+- Existing machines now start at Ask me first for agent requests. This Mac starts at Nothing. Change these in Settings › Machines.
+
+## 0.1.91
+
+- feat: run sessions on Boat cloud machines (#728): (d23f2b03c)
+- fix(desktop): open links in the system browser on Linux, where pages can't open in the app (#727): (221599382)
+- feat: chat shows images in a lightbox and html_render pages as cards (#730): (d01dc2a5c)
+- fix(desktop): closing a worktree's last tab opens the New session page (#729): (d37e52313)
+- The landing page shows how agents work across machines (#726): (c4c8d9aa3)
+- feat: show and drive the Mac's iOS Simulator from Zoes desktop and iOS (#725): (cbf765ae6)
+- fix(desktop): Focus pane leaves GNOME's workspace keys, and Keyboard settings warn about desktop keys on Linux (#723): (6e440da11)
+
+## 0.1.90
+
+- feat(desktop): add Zoes to the Linux app menu and Windows Start menu (#721): (740562cc)
+- Background image shows only on the New session page (#720): (110e36f7)
+- fix(ios): call the notification-tap completion handler on the main thread (#719): (9bdd8c46)
+- fix(desktop): Providers rows round their hover at the card's corners and track the pointer (#718): (fdd39b89)
+- Site and README point iPhone users to the TestFlight public beta (#717): (dceecd63)
+
+## 0.1.89
+
+- fix(pocketd): retry a host that refused the key when a phone or desktop says hello (#714): (817c7b67)
+- feat(desktop): new tab in a worktree, PR tab states, #121212 pane card (#715): (7ee119d4)
+- feat(desktop): window shell — panes, panel tabs, side panel (#709): (92cb5a42)
+- feat: regenerate a worktree's title from its latest conversation (#708): (2fbd0f59)
+
 ## 0.1.88
 
 - fix(pocketd): read a terminal's group from its own tree on Linux (#694): (a0a2fabc)

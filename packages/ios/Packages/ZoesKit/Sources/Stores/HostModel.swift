@@ -247,6 +247,8 @@ extension ServerMessage {
         case .agentTimeline(let m): m.agentId
         case .permissionRequest(let m): m.request.agentId
         case .namingFailed(let m): m.agentId
+        case .checkpointList(let m): m.agentId
+        case .checkpointUpdate(let m): m.agentId
         default: nil
         }
     }
@@ -255,6 +257,12 @@ extension ServerMessage {
 extension HostModel {
     /// This phone may answer a session's asks.
     public var canApprove: Bool { Composer.canApprove(hello?.scopes ?? []) }
+
+    /// The Mac's iOS Simulator page; nil when the phone reaches the Mac off the tailnet, where the page can't load.
+    public func simulatorPage(dark: Bool) async throws -> URL? {
+        guard case .simOpened(let page) = try await connection.request(.simOpen) else { return nil }
+        return DaemonEndpoint.simPage(page.url, host: credentials.host, dark: dark)
+    }
 
     /// Answers an ask from outside its chat; the session's list updates when pocketd says it's resolved.
     public func answer(_ request: PermissionRequest, _ decision: Decision) async throws {

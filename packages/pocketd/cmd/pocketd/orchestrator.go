@@ -17,10 +17,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"pocketd/internal/agent"
 	"pocketd/internal/automation"
+	"pocketd/internal/checkpoint"
 	"pocketd/internal/config"
 	"pocketd/internal/handoff"
 	"pocketd/internal/hosts"
@@ -30,6 +33,7 @@ import (
 	"pocketd/internal/orch"
 	"pocketd/internal/orchhost"
 	"pocketd/internal/proto"
+	"pocketd/internal/rewind"
 	"pocketd/internal/state"
 	"pocketd/internal/worktree"
 	"pocketd/internal/wsserver"
@@ -43,7 +47,19 @@ type orchestrator struct {
 	tools  *mcp.Toolkit
 	server *mcp.Server
 	ln     net.Listener
+	// checkpoints keeps each chat turn's work tree.
+	checkpoints *rewind.Tracker
+	// tasksChanged hears what changed of the bots' tasks, for their inboxes; set once the ws server is.
+	tasksChanged atomic.Pointer[func(orch.Change)]
 }
+
+func (o *orchestrator) tellTasks(c orch.Change) {
+	if f := o.tasksChanged.Load(); f != nil {
+		(*f)(c)
+	}
+}
+
+func busy(status string) bool { return status == "working" || status == "needsYou" }
 
 // openOrchestrator sets the registry's sink, so it runs before any agent is added.
 // inherited is the MCP listener's fd an upgrading pocketd handed down, or 0.
@@ -88,6 +104,7 @@ func openOrchestrator(home string, settings *config.Settings, reg *agent.Registr
 	o.host.SetEngine(e)
 	o.engine = e
 	e.Agent = orchhost.AgentInfo
+	e.Bots, e.Refused = o.host.Hop, o.host.HopRefused
 	e.Limits = func() orch.Limits {
 		d, s, m := settings.Limits()
 		return orch.Limits{Depth: d, PerSession: s, PerMac: m}
@@ -100,14 +117,28 @@ func openOrchestrator(home string, settings *config.Settings, reg *agent.Registr
 		s := a.Summary()
 		o := orch.Session{ID: s.ID, Agent: s.Provider, Access: s.Access, Status: s.Status, Project: s.Project, Cwd: s.Cwd, Worktree: s.Worktree, Title: s.Title,
 			Conversation: s.ProviderSessionID, Terminal: s.TerminalID, CreatedAt: s.CreatedAt}
+		// Every bot session is a Bot to the rules, with a template role or none, and so is a bot's worker.
 		if s.Bot != nil {
 			o.Bot = s.Bot.Role
+			if o.Bot == "" {
+				o.Bot = "bot"
+			}
 		}
 		return o, true
 	}
+	news := taskNews{store: store}
+	publish := func(t orch.Delegation) {
+		h.Publish(proto.NewDelegationUpdate(t.ParentID, wsserver.WireDelegation(e, t)))
+	}
 	e.OnChange = func(c orch.Change) {
 		for _, t := range c.Delegations {
-			h.Publish(proto.NewDelegationUpdate(t.ParentID, wsserver.WireDelegation(e, t)))
+			if t.Terminal() && o.host.Tasks != nil {
+				o.host.EndTask(t.TaskID)
+			}
+			news.tell(t.TaskID, func(t orch.Delegation) {
+				publish(t)
+				o.host.Changed(t)
+			})
 			if t.ChildID != "" {
 				// A change to an older task of the child, as its read result, leaves the child showing its newest.
 				if a, err := reg.Get(t.ChildID); err == nil {
@@ -120,9 +151,44 @@ func openOrchestrator(home string, settings *config.Settings, reg *agent.Registr
 		for _, s := range c.Queues {
 			h.Publish(proto.NewQueueUpdate(s, wsserver.QueueEntries(e, s)))
 		}
+		o.tellTasks(c)
 	}
-	o.sink.OnTurn = e.OnTurn
+	o.checkpoints = &rewind.Tracker{Store: store, Registry: reg, Publish: h.Publish, Git: checkpoint.Git{Env: func() []string {
+		if o.host.LoginEnv != nil {
+			return o.host.LoginEnv()
+		}
+		return nil
+	}}}
+	o.host.Checkpoints = o.checkpoints
+	o.checkpoints.Stop = func(session string) error {
+		_, err := e.DispatchWait(orch.Command{Kind: orch.CmdSessionStop, Session: session}, 30*time.Second)
+		return err
+	}
+	// The sink hands turn changes to their own goroutine: capturing a turn's end takes git a while, and the sink's
+	// writes, the turn's items among them, mustn't wait on it.
+	turns := make(chan orch.TurnChange, 1024)
+	go func() {
+		for c := range turns {
+			// The turn's end is captured before the engine sends what waits for the session, whose turn would change it.
+			if busy(c.From) && !busy(c.To) {
+				o.checkpoints.End(context.Background(), c.Session)
+			}
+			e.OnTurn(c)
+		}
+	}()
+	o.sink.OnTurn = func(c orch.TurnChange) { turns <- c }
+	o.sink.OnWork = workShown(func(session string) {
+		ts, err := store.Delegations(`child_id = ? AND status = ?`, session, orch.TaskWorking)
+		if err != nil {
+			log.Printf("orch: work of %s: %v", session, err)
+		}
+		for _, t := range ts {
+			news.tell(t.TaskID, publish)
+		}
+		o.tellTasks(orch.Change{Delegations: ts})
+	})
 	o.tools = mcp.NewToolkit(o.host)
+	o.tools.Pages = filepath.Join(home, "state", "pages")
 	e.OnClosed = func(session string) {
 		o.host.Closed(session)
 		if a, err := reg.Get(session); err == nil {
@@ -133,17 +199,55 @@ func openOrchestrator(home string, settings *config.Settings, reg *agent.Registr
 	return o, nil
 }
 
-// ask records a broker ask: AskUserQuestion is a question, anything else a permission ask.
-func (o *orchestrator) ask(req proto.PermissionRequest) {
-	kind := "permission"
-	if req.ToolName == "AskUserQuestion" {
-		kind = "question"
-	}
-	o.engine.AskOpened(req.AgentID, req.RequestID, kind, req.Detail.Input)
+const workEvery = time.Second
+
+// taskNews tells of a task as it is stored by then, one at a time: changes are heard after they commit, in any order, and
+// an older one told last would stay on show.
+type taskNews struct {
+	mu    sync.Mutex
+	store *orch.Store
 }
 
-func (o *orchestrator) asked(req proto.PermissionRequest) {
-	o.engine.AskClosed(req.AgentID, req.RequestID)
+func (n *taskNews) tell(id string, show func(orch.Delegation)) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	ts, err := n.store.Delegations(`task_id = ?`, id)
+	if err != nil {
+		log.Printf("orch: task %s: %v", id, err)
+	}
+	for _, t := range ts {
+		show(t)
+	}
+}
+
+// workShown has show called with each session it hears, at most once per workEvery, off the caller's goroutine.
+func workShown(show func(session string)) func(session string) {
+	var mu sync.Mutex
+	waiting := map[string]bool{}
+	return func(session string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if waiting[session] {
+			return
+		}
+		waiting[session] = true
+		time.AfterFunc(workEvery, func() {
+			mu.Lock()
+			delete(waiting, session)
+			mu.Unlock()
+			show(session)
+		})
+	}
+}
+
+// ask records a broker ask: AskUserQuestion is a question, anything else a permission ask.
+func (o *orchestrator) ask(req proto.PermissionRequest) {
+	if req.ToolName == "AskUserQuestion" && !req.OwnerOnly {
+		o.engine.AskOpened(req.AgentID, req.RequestID, "question", req.Detail.Input)
+		return
+	}
+	payload, _ := json.Marshal(orch.PermissionOf(req))
+	o.engine.AskOpened(req.AgentID, req.RequestID, "permission", payload)
 }
 
 func (o *orchestrator) run(ctx context.Context) {
@@ -152,6 +256,7 @@ func (o *orchestrator) run(ctx context.Context) {
 		log.Printf("orch: recover: %v", err)
 	}
 	o.engine.Resume()
+	o.host.AskStarts()
 	if o.ln != nil {
 		go func() {
 			if err := o.server.Serve(ctx, o.ln); err != nil {
@@ -168,6 +273,8 @@ func (o *orchestrator) run(ctx context.Context) {
 			log.Printf("orch: archive: %v", err)
 		} else if err := o.store.Prune(now); err != nil {
 			log.Printf("orch: prune: %v", err)
+		} else if err := o.checkpoints.Prune(ctx); err != nil {
+			log.Printf("checkpoint: prune: %v", err)
 		}
 		select {
 		case <-ctx.Done():

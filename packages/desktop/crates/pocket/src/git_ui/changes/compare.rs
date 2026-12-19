@@ -1,8 +1,11 @@
 use super::{Changes, ChangesEvent};
 use crate::desktop::Desktop;
+use crate::git_ui::diff::At;
 use crate::modals::new_session::listed_branches;
 use git::FileStat;
 use gpui_kit::*;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use store::scope::{Against, Scope};
 use workspace::Doc;
 
@@ -22,12 +25,82 @@ impl Choice {
     }
 }
 
-/// The branch `against` names in a worktree whose base is `base`; `None` for a base it doesn't have.
+/// The branch `against` names in a worktree whose base is `base`, or a turn's `start..end`; `None` for a base it doesn't have.
 pub fn branch_named(against: &Against, base: Option<&str>) -> Option<String> {
     match against {
         Against::Base => base.map(str::to_string),
         Against::Ref(b) => Some(b.clone()),
+        Against::Turn { range, .. } => Some(range.clone()),
     }
+}
+
+/// A chat turn the scope's turn list offers, as pocketd checkpointed it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnChoice {
+    /// The chat's title and the turn's number in it.
+    pub label: String,
+    /// The turn's number in its chat, from 1.
+    pub number: usize,
+    /// The chat's title.
+    pub chat: String,
+    /// The prompt that started the turn; "" when the chat's timeline isn't held.
+    pub prompt: String,
+    pub range: String,
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
+    pub at: i64,
+}
+
+impl TurnChoice {
+    pub fn against(&self) -> Against {
+        Against::Turn { range: self.range.clone(), label: self.label.clone() }
+    }
+}
+
+/// How many turns' files are kept before they're all let go.
+const KEPT_TURNS: usize = 200;
+
+/// How many turns the list offers, newest first.
+pub(crate) const TURNS_LISTED: usize = 20;
+
+/// The ended turns of the chats in a work tree, newest first, each numbered among its chat's turns, named by `title`, its chat's
+/// title, and carrying the `prompt` at its item seq.
+pub fn turn_choices<'a>(
+    turns: impl Iterator<Item = (&'a str, &'a agents::checkpoints::Turn)>,
+    title: impl Fn(&str) -> String,
+    prompt: impl Fn(&str, i64) -> Option<String>,
+) -> Vec<TurnChoice> {
+    let mut by_chat: std::collections::BTreeMap<&str, Vec<&agents::checkpoints::Turn>> = Default::default();
+    for (agent, turn) in turns {
+        by_chat.entry(agent).or_default().push(turn);
+    }
+    let mut out = Vec::new();
+    for (agent, mut turns) in by_chat {
+        turns.sort_by_key(|t| t.item_seq);
+        let name = title(agent);
+        for (n, turn) in turns.into_iter().enumerate() {
+            let Some(range) = turn.range() else { continue };
+            if turn.files == 0 {
+                continue;
+            }
+            let label = format!("Turn {} · {name}", n + 1);
+            let prompt = prompt(agent, turn.item_seq).unwrap_or_default();
+            out.push(TurnChoice {
+                label,
+                number: n + 1,
+                chat: name.clone(),
+                prompt,
+                range,
+                files: turn.files,
+                added: turn.added,
+                removed: turn.removed,
+                at: turn.at,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.label.cmp(&b.label)));
+    out
 }
 
 /// The branches holding `search`: the base, then the others as the new session's branch menu lists them, less `current`.
@@ -39,9 +112,22 @@ pub fn choices(base: Option<&str>, current: &str, branches: &[(String, Option<i6
     out
 }
 
-/// What the scope switch says: `Uncommitted`, or the ref compared against.
-pub fn switch_label(scope: &Scope, against: Option<&str>) -> String {
-    if scope.compare { format!("vs {}", against.unwrap_or("base")) } else { "Uncommitted".into() }
+/// Which of the scope's segments is picked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Segment {
+    Uncommitted,
+    Turns,
+    Branch,
+}
+
+impl Segment {
+    pub fn of(scope: &Scope) -> Segment {
+        match &scope.against {
+            _ if !scope.compare => Segment::Uncommitted,
+            Against::Turn { .. } => Segment::Turns,
+            _ => Segment::Branch,
+        }
+    }
 }
 
 /// A Compare read for a worktree: the ref it was against, and the files it found; `None` when the ref named no commit.
@@ -49,7 +135,7 @@ pub fn switch_label(scope: &Scope, against: Option<&str>) -> String {
 pub struct Shown {
     pub cwd: String,
     pub against: String,
-    pub files: Option<Vec<FileStat>>,
+    pub files: Option<Arc<[FileStat]>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -68,6 +154,10 @@ pub struct CompareView {
     notice: Option<(String, String)>,
     /// The read last started and not shown, so a redraw doesn't start another; kept when git failed to answer, leaving the retry to the next refresh.
     pub(crate) pending: Option<(String, String)>,
+    /// Turns read before, by worktree and range: a turn's two checkpoints never move, so neither do its files.
+    turns: HashMap<(String, String), Arc<[FileStat]>>,
+    /// Turns read ahead of a pick, or being read: each once, as one that failed or lost a checkpoint is read again only when picked.
+    reading: HashSet<(String, String)>,
 }
 
 impl CompareView {
@@ -79,6 +169,34 @@ impl CompareView {
     /// Whether `cwd`'s Compare against `against` is neither on screen nor being read.
     pub fn needs_read(&self, cwd: &str, against: &str) -> bool {
         self.get(cwd, against).is_none() && self.pending.as_ref().is_none_or(|(c, a)| c != cwd || a != against)
+    }
+
+    /// Keeps a turn's files, read for `cwd` across `range`.
+    pub fn keep_turn(&mut self, cwd: &str, range: &str, files: Arc<[FileStat]>) {
+        let key = (cwd.to_string(), range.to_string());
+        if self.turns.len() >= KEPT_TURNS {
+            self.turns.clear();
+        }
+        self.turns.insert(key, files);
+    }
+
+    /// Shows the turn `range` of `cwd` at once if it was read before; false when it has to be read.
+    pub fn show_kept(&mut self, cwd: &str, range: &str) -> bool {
+        let Some(files) = self.turns.get(&(cwd.to_string(), range.to_string())) else { return false };
+        self.shown = Some(Shown { cwd: cwd.to_string(), against: range.to_string(), files: Some(files.clone()) });
+        true
+    }
+
+    /// Of `ranges`, the turns of `cwd` neither kept nor being read, now marked as being read.
+    pub fn claim_unread<'a>(&mut self, cwd: &str, ranges: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        let mut out = Vec::new();
+        for range in ranges {
+            let key = (cwd.to_string(), range.to_string());
+            if !self.turns.contains_key(&key) && self.reading.insert(key) {
+                out.push(range.to_string());
+            }
+        }
+        out
     }
 
     /// The ref the Compare on screen is against, which its rows open.
@@ -100,11 +218,13 @@ impl CompareView {
 
     /// Points `cwd`'s `scope` back at the base after `gone`, what it compared against, went away, and says so; false when it was on the base already.
     pub fn fall_back(&mut self, cwd: &str, scope: &mut Scope, gone: &str) -> bool {
-        if scope.against == Against::Base {
-            return false;
-        }
+        let notice = match &scope.against {
+            Against::Base => return false,
+            Against::Turn { label, .. } => format!("{label} isn't checkpointed any more, so this compares with the base."),
+            Against::Ref(_) => format!("Can't find {gone}, so this compares with the base."),
+        };
         scope.against = Against::Base;
-        self.notice = Some((cwd.to_string(), format!("Can't find {gone}, so this compares with the base.")));
+        self.notice = Some((cwd.to_string(), notice));
         true
     }
 
@@ -117,7 +237,7 @@ impl CompareView {
         if read.is_none() && self.fall_back(cwd, scope, &against) {
             return Landed::Again;
         }
-        let shown = Shown { cwd: cwd.to_string(), against, files: read };
+        let shown = Shown { cwd: cwd.to_string(), against, files: read.map(Arc::from) };
         if self.shown.as_ref() == Some(&shown) {
             return Landed::Same;
         }
@@ -129,6 +249,28 @@ impl CompareView {
 impl Desktop {
     pub(crate) fn scope(&self, cwd: &str) -> Scope {
         self.store.scopes.get(cwd).cloned().unwrap_or_default()
+    }
+
+    /// The name the turn list gives `agent`'s turns: its chat's title.
+    pub(crate) fn turn_title(&self, agent: &str) -> String {
+        self.agents.get(agent).map(|a| a.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Chat".into())
+    }
+
+    /// Shows in Changes what the turn `agent`'s prompt at `item_seq` started changed, as a Compare of its two checkpoints.
+    pub(crate) fn show_turn(&mut self, agent: &str, item_seq: i64, cx: &mut Context<Self>) {
+        let Some(turn) = self.agents.checkpoints.turn(agent, item_seq) else { return };
+        let top = turn.top.clone();
+        let Some(range) = turn.range() else { return };
+        let turns = self.agents.checkpoints.of(agent).iter().map(|t| (agent, t));
+        let Some(choice) = turn_choices(turns, |a| self.turn_title(a), |_, _| None).into_iter().find(|c| c.range == range) else { return };
+        self.set_scope(top, Scope { compare: true, against: choice.against() }, cx);
+        self.show_panel(workspace::Panel::Changes, cx);
+    }
+
+    /// The first line of the prompt at `item_seq` in `agent`'s chat, if its timeline is held.
+    pub(crate) fn turn_prompt(&self, agent: &str, item_seq: i64) -> Option<String> {
+        let item = self.agents.timelines.get(agent)?.iter().find(|i| i.seq == item_seq && i.kind == "user")?;
+        item.text.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string)
     }
 
     pub(super) fn set_scope(&mut self, cwd: String, scope: Scope, cx: &mut Context<Self>) {
@@ -148,10 +290,13 @@ impl Changes {
         scope.compare.then(|| branch_named(&scope.against, base)).flatten()
     }
 
-    /// Reads the shown worktree's Compare off the UI thread.
+    /// Reads the shown worktree's Compare off the UI thread; a turn read before shows at once.
     pub(crate) fn load_compare(&mut self, cx: &mut Context<Self>) {
         let Some(cwd) = self.inputs.cwd.clone() else { return };
         let Some(against) = self.compare_branch() else { return };
+        if self.turn_scope() && self.view.show_kept(&cwd, &against) {
+            return cx.notify();
+        }
         self.view.pending = Some((cwd.clone(), against.clone()));
         let task = cx.background_executor().spawn({
             let (cwd, against) = (cwd.clone(), against.clone());
@@ -168,6 +313,9 @@ impl Changes {
         if self.inputs.cwd.as_ref() != Some(&cwd) || self.compare_branch().as_ref() != Some(&against) {
             return;
         }
+        if let (true, Ok(Some(files))) = (self.turn_scope(), &read) {
+            self.view.keep_turn(&cwd, &against, Arc::from(files.clone()));
+        }
         let mut scope = self.inputs.scope.clone();
         match self.view.land(&cwd, against, read, &mut scope) {
             Landed::Same => {}
@@ -179,6 +327,37 @@ impl Changes {
                 self.load_compare(cx);
             }
         }
+    }
+
+    fn turn_scope(&self) -> bool {
+        matches!(self.inputs.scope.against, Against::Turn { .. })
+    }
+
+    /// Reads the listed turns' files in the background, one after another, so picking one shows it at once.
+    pub(super) fn read_turns_ahead(&mut self, cx: &mut Context<Self>) {
+        let Some(cwd) = self.inputs.cwd.clone() else { return };
+        let ranges = self.view.claim_unread(&cwd, self.inputs.turns.iter().map(|t| t.range.as_str()));
+        if ranges.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for range in ranges {
+                let read = cx.background_executor().spawn({
+                    let (cwd, range) = (cwd.clone(), range.clone());
+                    async move { git::compare::read(&hosts::runner_for(&cwd), &cwd, &range) }
+                });
+                let read = read.await;
+                let kept = this.update(cx, |c, _| {
+                    if let Ok(Some(files)) = read {
+                        c.view.keep_turn(&cwd, &range, Arc::from(files));
+                    }
+                });
+                if kept.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Changes the shown worktree's scope and reads its Compare again.
@@ -193,12 +372,12 @@ impl Changes {
         cx.notify();
     }
 
-    pub(super) fn pick_compare(&mut self, choice: Choice, cx: &mut Context<Self>) {
+    pub(super) fn pick_compare(&mut self, against: Against, cx: &mut Context<Self>) {
         self.compare_menu = false;
         self.change_scope(
             |s| {
                 s.compare = true;
-                s.against = choice.against();
+                s.against = against;
             },
             cx,
         );
@@ -241,9 +420,14 @@ impl Changes {
     }
 
     /// Opens `path` as the Compare on screen shows it.
+    /// Shows a Compare's file beside the list; a double click opens it in a tab of its own.
     pub(crate) fn open_compare_file(&mut self, path: String, pin: bool, cx: &mut Context<Self>) {
         let Some(against) = self.view.against().map(str::to_string) else { return };
-        cx.emit(ChangesEvent::OpenDoc(Doc::CompareFile { against, path }, pin));
+        if pin {
+            cx.emit(ChangesEvent::OpenDoc(Doc::CompareFile { against, path }, true));
+        } else {
+            self.show(path, At::Compare(against), cx);
+        }
     }
 
     pub(crate) fn compared_first(&self) -> Option<String> {
@@ -253,7 +437,8 @@ impl Changes {
 
 #[cfg(test)]
 mod tests {
-    use super::{Choice, CompareView, Landed, branch_named, choices, switch_label};
+    use super::{Choice, CompareView, Landed, Segment, branch_named, choices, turn_choices};
+    use agents::checkpoints::Turn;
     use git::FileStat;
     use store::scope::{Against, Scope};
 
@@ -358,11 +543,70 @@ mod tests {
         assert_eq!(Choice::Branch("origin/feat/z".into()).against(), Against::Ref("origin/feat/z".into()));
     }
 
+    fn turn(item_seq: i64, at: i64, end: &str) -> Turn {
+        Turn { item_seq, top: "/w/app".into(), start: format!("s{item_seq}"), end: end.into(), files: 2, at, ..Turn::default() }
+    }
+
     #[test]
-    fn the_switch_says_uncommitted_or_the_ref() {
-        let compare = Scope { compare: true, ..Scope::default() };
-        assert_eq!(switch_label(&Scope::default(), Some("origin/main")), "Uncommitted");
-        assert_eq!(switch_label(&compare, Some("origin/main")), "vs origin/main");
-        assert_eq!(switch_label(&compare, None), "vs base");
+    fn the_menu_offers_each_chats_ended_turns_newest_first_numbered_within_their_chat() {
+        let a = [turn(1, 10, "e1"), turn(5, 30, "e5"), turn(9, 50, "")];
+        let b = [turn(3, 20, "e3")];
+        let all = a.iter().map(|t| ("h/a", t)).chain(b.iter().map(|t| ("h/b", t)));
+        let prompt = |agent: &str, seq| (agent == "h/a" && seq == 5).then(|| "make the button blue".to_string());
+        let offered = turn_choices(all, |agent| if agent == "h/a" { "Fix login".into() } else { "Docs".into() }, prompt);
+        let shown: Vec<_> = offered.iter().map(|t| (t.label.as_str(), t.range.as_str(), t.number, t.prompt.as_str())).collect();
+        assert_eq!(
+            shown,
+            [("Turn 2 · Fix login", "s5..e5", 2, "make the button blue"), ("Turn 1 · Docs", "s3..e3", 1, ""), ("Turn 1 · Fix login", "s1..e1", 1, "")]
+        );
+    }
+
+    #[test]
+    fn a_turn_that_changed_no_file_is_left_out_but_keeps_the_numbering() {
+        let quiet = Turn { files: 0, ..turn(3, 20, "e3") };
+        let turns = [turn(1, 10, "e1"), quiet, turn(5, 30, "e5")];
+        let offered = turn_choices(turns.iter().map(|t| ("h/a", t)), |_| "Fix login".into(), |_, _| None);
+        let numbers: Vec<_> = offered.iter().map(|t| t.number).collect();
+        assert_eq!(numbers, [3, 1]);
+    }
+
+    #[test]
+    fn the_scope_picks_uncommitted_a_turn_or_a_branch() {
+        let turn = Against::Turn { range: "s1..e1".into(), label: "Turn 1 · Docs".into() };
+        assert_eq!(Segment::of(&Scope::default()), Segment::Uncommitted);
+        assert_eq!(Segment::of(&Scope { compare: false, against: turn.clone() }), Segment::Uncommitted);
+        assert_eq!(Segment::of(&Scope { compare: true, against: turn }), Segment::Turns);
+        assert_eq!(Segment::of(&Scope { compare: true, against: Against::Ref("main".into()) }), Segment::Branch);
+        assert_eq!(Segment::of(&Scope { compare: true, against: Against::Base }), Segment::Branch);
+    }
+
+    #[test]
+    fn a_turn_compares_its_two_checkpoints() {
+        let against = Against::Turn { range: "s1..e1".into(), label: "Turn 1 · Fix login".into() };
+        assert_eq!(branch_named(&against, Some("origin/main")), Some("s1..e1".into()));
+    }
+
+    #[test]
+    fn a_turn_whose_checkpoints_went_away_falls_back_to_the_base_and_names_the_turn() {
+        let mut view = CompareView::default();
+        let mut scope = Scope { compare: true, against: Against::Turn { range: "s1..e1".into(), label: "Turn 1 · Docs".into() } };
+        assert_eq!(view.land("/w/fix", "s1..e1".into(), Ok(None), &mut scope), Landed::Again);
+        assert_eq!(scope.against, Against::Base);
+        assert_eq!(view.notice("/w/fix"), Some("Turn 1 · Docs isn't checkpointed any more, so this compares with the base."));
+    }
+
+    #[test]
+    fn a_turn_read_before_shows_at_once_and_is_read_ahead_only_once() {
+        let mut view = CompareView::default();
+        assert!(!view.show_kept("/w/fix", "a..b"), "never read");
+        assert_eq!(view.claim_unread("/w/fix", ["a..b", "b..c"]), ["a..b", "b..c"]);
+        assert!(view.claim_unread("/w/fix", ["a..b", "b..c"]).is_empty(), "already being read");
+        view.keep_turn("/w/fix", "a..b", vec![file("a.rs")].into());
+        assert!(view.show_kept("/w/fix", "a..b"));
+        assert_eq!(view.against(), Some("a..b"));
+        assert!(view.get("/w/fix", "a..b").is_some());
+        assert!(!view.show_kept("/w/other", "a..b"), "another worktree's turn");
+        assert!(!view.show_kept("/w/fix", "b..c"), "read ahead without an answer, so read when picked");
+        assert!(view.claim_unread("/w/fix", ["b..c"]).is_empty(), "and not read ahead again");
     }
 }

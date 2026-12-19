@@ -107,6 +107,8 @@ impl Store {
         }
         self.tracked.retain(|t| !on(host, t));
         self.tracked.extend(list.tracked.iter().filter(|t| on(host, t)).cloned());
+        self.origins.retain(|path, _| !on(host, path));
+        self.origins.extend(list.projects.iter().filter_map(|p| Some((p.path.clone(), p.origin.clone().filter(|o| !o.is_empty())?))));
         self.ids.retain(|path, _| !on(host, path));
         self.ids.extend(list.projects.iter().filter(|p| !p.id.is_empty()).map(|p| (p.path.clone(), p.id.clone())));
         if host.is_none() {
@@ -145,9 +147,31 @@ impl Store {
             id: String::new(),
             path: path.clone(),
             repo: serde_json::to_value(repo).unwrap_or_default(),
+            origin: self.origins.get(path).cloned(),
         }));
         list.tracked.extend(tracked.iter().cloned());
         projects.into_iter().map(|(path, repo)| Change::Add(path, repo)).chain(set).chain(tracked.into_iter().map(|t| Change::Track(t, true))).collect()
+    }
+
+    /// What tells `host`'s pocketd of the deletions made here while it was out of reach; telling it twice changes nothing.
+    pub fn unsent_removals(&self, host: &str) -> Vec<Change> {
+        let theirs = self.forgotten.keys().filter(|key| on(Some(host), key));
+        theirs.map(|key| if project::scratch::made(key) { Change::Remove(key.clone()) } else { Change::Track(key.clone(), false) }).collect()
+    }
+
+    /// Takes what was deleted here out of `list`, from `host`, so it doesn't come back; a thread `host` dropped is hidden no more.
+    pub fn hide_forgotten(&mut self, host: Option<&str>, list: &mut List) {
+        self.forgotten.retain(|key, _| !on(host, key) || !project::scratch::made(key) || list.projects.iter().any(|p| p.path == *key));
+        list.projects.retain(|p| !self.forgotten.contains_key(&p.path));
+        list.tracked.retain(|t| !self.forgotten.contains_key(t));
+    }
+
+    /// Stops hiding the worktrees `host` no longer has, so a new one at the same path shows. `lists` says whether a project
+    /// holds a worktree: `None` when `host` couldn't read that project, which says nothing of its worktrees.
+    pub fn settle_forgotten(&mut self, host: &str, lists: impl Fn(&str, &str) -> Option<bool>) -> bool {
+        let before = self.forgotten.len();
+        self.forgotten.retain(|key, project| !on(Some(host), key) || lists(project, key) != Some(false));
+        self.forgotten.len() != before
     }
 
     /// The project `host`'s pocketd (this Mac's for `None`) gave id `id`; each pocketd mints its own.
@@ -162,7 +186,7 @@ mod tests {
     use serde_json::json;
 
     fn project(id: &str, path: &str, repo: serde_json::Value) -> Project {
-        Project { id: id.into(), path: path.into(), repo }
+        Project { id: id.into(), path: path.into(), repo, ..Default::default() }
     }
 
     fn list(projects: &[(&str, &str)]) -> List {
@@ -176,6 +200,69 @@ mod tests {
         assert_eq!(s.projects, ["/b", "/a", "/c", "/d"]);
         assert!(s.collapsed.is_empty());
         assert_eq!((s.project_with_id(None, "p2"), s.project_with_id(None, "nope"), s.project_with_id(Some("devbox"), "p2")), (Some("/c"), None, None));
+    }
+
+    #[test]
+    fn what_was_deleted_while_its_machine_was_away_stays_gone_after_a_restart_until_the_machine_drops_it() {
+        let (thread, tree) = ("//devbox/home/me/.zoes/sessions/calm-river", "//devbox/home/me/w/app-fox");
+        let app = "//devbox/home/me/app";
+        let forgotten = [(thread, thread), (tree, app), ("//laptop/w/x", "//laptop/x")].map(|(k, p)| (k.to_string(), p.to_string()));
+        let s = Store { forgotten: forgotten.into(), ..Store::default() };
+        let mut s: Store = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(s.unsent_removals("devbox"), [Change::Remove(thread.into()), Change::Track(tree.into(), false)]);
+
+        let mut back = list(&[("h1", thread), ("h2", app)]);
+        back.tracked = vec![tree.into(), "//devbox/home/me/w/app-owl".into()];
+        s.hide_forgotten(Some("devbox"), &mut back);
+        s.apply_registry(Some("devbox"), &back);
+        assert_eq!((s.projects.as_slice(), s.is_tracked(tree)), (&[app.to_string()][..], false));
+        assert!(s.is_tracked("//devbox/home/me/w/app-owl"));
+
+        assert!(s.forgotten.contains_key(thread), "still listed there");
+        s.hide_forgotten(Some("devbox"), &mut list(&[("h2", app)]));
+        assert!(!s.forgotten.contains_key(thread));
+
+        assert!(!s.settle_forgotten("devbox", |_, _| Some(true)));
+        assert!(!s.settle_forgotten("devbox", |_, _| None), "its project couldn't be read");
+        assert!(s.settle_forgotten("devbox", |project, _| Some(project != app)));
+        assert_eq!(s.forgotten.keys().collect::<Vec<_>>(), ["//laptop/w/x"], "another machine's stay");
+    }
+
+    #[test]
+    fn adding_or_importing_what_was_deleted_shows_it_again() {
+        let mut s = Store { forgotten: ["//devbox/app", "//devbox/w/fox"].map(|k| (k.to_string(), "//devbox/app".to_string())).into(), ..Store::default() };
+        s.add("//devbox/app");
+        s.track("//devbox/w/fox");
+        assert!(s.forgotten.is_empty());
+    }
+
+    #[test]
+    fn a_list_keeps_each_projects_origin_by_machine_and_a_machine_that_drops_off_keeps_its_last() {
+        let origin = |path: &str, o: Option<&str>| Project { origin: o.map(String::from), ..project("", path, json!({})) };
+        let mut s = Store::default();
+        s.apply_registry(None, &List { projects: vec![origin("/a", Some("git@x:me/a")), origin("/b", None)], ..List::default() });
+        s.apply_registry(Some("devbox"), &List { projects: vec![origin("//devbox/a", Some("git@x:me/a"))], ..List::default() });
+        assert_eq!(s.origins.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>(), [("//devbox/a", "git@x:me/a"), ("/a", "git@x:me/a")]);
+        s.apply_registry(None, &List { projects: vec![origin("/a", Some("git@x:me/other"))], ..List::default() });
+        assert_eq!(s.origins["/a"], "git@x:me/other");
+        assert_eq!(s.origins["//devbox/a"], "git@x:me/a", "another machine's list leaves it alone");
+        let raw = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Store>(&raw).unwrap().origins, s.origins, "it survives a restart");
+    }
+
+    #[test]
+    fn checkouts_on_two_machines_merge_and_hand_the_sidebars_keys_to_the_first() {
+        let mut s = Store { projects: ["/a", "//devbox/a", "//devbox/b"].map(String::from).to_vec(), ..Store::default() };
+        s.origins = [("/a", "o"), ("//devbox/a", "o")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        s.collapsed.insert("//devbox/a".into());
+        s.sections.pin(crate::sections::Pin::Project("//devbox/a".into()));
+        let merged = project::merged::merge(&s.checkouts(), &Default::default());
+        s.settle_merged(&merged);
+        assert_eq!(merged.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["/a", "//devbox/b"]);
+        assert_eq!(
+            (s.collapsed.iter().collect::<Vec<_>>(), s.sections.pinned.clone()),
+            (vec![&"/a".to_string()], vec![crate::sections::Pin::Project("/a".into())])
+        );
     }
 
     #[test]

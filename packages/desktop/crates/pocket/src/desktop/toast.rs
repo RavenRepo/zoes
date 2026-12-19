@@ -10,6 +10,8 @@ use workspace::Tab;
 
 /// The pane tab strip's height.
 const STRIP: f32 = 40.;
+/// How long a toast telling a small result stays.
+const TOLD_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Frame {
@@ -41,20 +43,64 @@ impl EventEmitter<ToastEvent> for Toasts {}
 
 pub(crate) struct Toasts {
     error: Option<Failure>,
+    /// A small result to tell, and how many were told before it, so only the newest one's timer takes it away.
+    told: Option<(String, u64)>,
     pr: Entity<PrSide>,
     frame: Frame,
+    /// Where the toasts that park a native page under them drew last, in the window.
+    covering: Vec<Bounds<Pixels>>,
     _subs: Vec<Subscription>,
 }
 
 impl Toasts {
     pub(crate) fn new(pr: Entity<PrSide>, cx: &mut Context<Self>) -> Self {
         let _subs = vec![cx.observe(&pr, |_, _, cx| cx.notify())];
-        Self { error: None, pr, frame: Frame::default(), _subs }
+        Self { error: None, told: None, pr, frame: Frame::default(), covering: Vec::new(), _subs }
     }
 
     pub(crate) fn fail(&mut self, failure: Failure, cx: &mut Context<Self>) {
         self.error = Some(failure);
         cx.notify();
+    }
+
+    /// Shows `text` beside a check for a moment.
+    pub(crate) fn tell(&mut self, text: String, cx: &mut Context<Self>) {
+        let n = self.told.as_ref().map_or(0, |(_, n)| n + 1);
+        self.told = Some((text, n));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TOLD_FOR).await;
+            this.update(cx, |t, cx| {
+                if t.told.as_ref().is_some_and(|(_, m)| *m == n) {
+                    t.told = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn told_toast(&self) -> Option<impl IntoElement + use<>> {
+        let (text, n) = self.told.as_ref()?;
+        let toast = self
+            .float(ui::pop(div()).id(("told-toast", *n as usize)), if self.error.is_some() { 72. } else { 16. })
+            .h(px(36.))
+            .px(px(14.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(18.))
+            .text_size(px(13.))
+            .text_color(TEXT)
+            .whitespace_nowrap()
+            .child(icon("circle-check", 15., SUCCESS_TEXT))
+            .child(text.clone());
+        Some(toast.with_animation(("told-toast-in", *n as usize), Animation::new(MENU_IN).with_easing(ease_out_quint()), |d, t| d.opacity(t)))
+    }
+
+    pub(crate) fn covering(&self) -> &[Bounds<Pixels>] {
+        &self.covering
     }
 
     pub(crate) fn clear_error(&mut self, cx: &mut Context<Self>) {
@@ -159,7 +205,8 @@ impl Toasts {
     }
 
     fn pr_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if self.error.is_some() {
+        // Updating PrSide from here counts as a write and rebuilds its readers, so skip it when nothing shows.
+        if self.error.is_some() || self.pr.read(cx).notice.is_none() {
             return None;
         }
         let raised = self.frame.deleting.is_some() || self.frame.added.is_some();
@@ -174,14 +221,29 @@ impl Toasts {
 
 impl Render for Toasts {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let this = cx.weak_entity();
+        // Only toasts that go on their own or can be closed park the page under them; deleting stays until git is done.
+        let parking = div()
             .absolute()
             .inset_0()
+            .on_children_prepainted(move |drawn, _, cx| {
+                if this.upgrade().is_some_and(|t| t.read(cx).covering != drawn) {
+                    let this = this.clone();
+                    cx.defer(move |cx| {
+                        this.update(cx, |t, cx| {
+                            t.covering = drawn;
+                            cx.notify();
+                        })
+                        .ok();
+                    });
+                }
+            })
             .children(self.error_toast(cx))
-            .children(self.deleting_toast())
+            .children(self.told_toast())
             .children(self.added_toast())
             .children(self.tree_toast(cx))
-            .children(self.pr_notice(cx))
+            .children(self.pr_notice(cx));
+        div().absolute().inset_0().children(self.deleting_toast()).child(parking)
     }
 }
 
@@ -198,6 +260,15 @@ impl Desktop {
             return self.settings.update(cx, |s, cx| s.toast(toast, cx));
         }
         self.toasts.update(cx, |t, cx| t.fail(failure, cx));
+    }
+
+    /// Tells a small result in a toast with a check; inside Settings, in Settings' own stack.
+    pub(crate) fn tell(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+        let text = text.into();
+        if self.screen == crate::desktop::chrome::Screen::Settings {
+            return self.settings.update(cx, |s, cx| s.toast(crate::settings::toasts::Toast::tell(text), cx));
+        }
+        self.toasts.update(cx, |t, cx| t.tell(text, cx));
     }
 
     pub(crate) fn toasts_view(&self, cx: &mut Context<Self>) -> Entity<Toasts> {

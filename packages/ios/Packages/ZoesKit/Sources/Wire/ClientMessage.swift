@@ -5,6 +5,8 @@ public enum ClientMessage: Codable, Hashable, Sendable {
     case agentList
     case pairBegin
     case agentPrompt(ClientMessage.AgentText)
+    case agentHandoffPreview(ClientMessage.HandoffPreview)
+    case agentHandoff(ClientMessage.Handoff)
     case agentInterrupt(ClientMessage.AgentRef)
     case agentSendNow(ClientMessage.AgentRef)
     case agentCompact(ClientMessage.AgentRef)
@@ -14,13 +16,30 @@ public enum ClientMessage: Codable, Hashable, Sendable {
     case skillsList(ClientMessage.SkillsList)
     case agentMcp(ClientMessage.AgentMcp)
     case agentBtw(ClientMessage.AgentText)
+    case agentSuggest(ClientMessage.AgentRef)
     case agentRemoteControl(ClientMessage.AgentRemoteControl)
     case agentSettings(ClientMessage.AgentSettings)
     case agentPin(ClientMessage.AgentPin)
+    case agentRename(ClientMessage.AgentRename)
     case agentView(ClientMessage.AgentView)
     case agentSeen(ClientMessage.AgentIds)
     case agentTimeline(ClientMessage.AgentTimeline)
     case permissionResolve(ClientMessage.PermissionResolve)
+    case sessionMove(SessionMoveStart)
+    case sessionMoveList
+    case sessionMoveNow(SessionMoveID)
+    case sessionMoveCancel(SessionMoveID)
+    case sessionMoveRetry(SessionMoveID)
+    case sessionMoveDelete(SessionMoveDelete)
+    case machinePolicyList
+    case machinePolicySet(MachinePolicySet)
+    case taskBridge(TaskBridge)
+    case taskResult(TaskReply)
+    case hostLinksList
+    case hostLinksSet(DirectLinkSet)
+    case hostLinksConfigure(DirectLinkConfigure)
+    case machineTasksList
+    case machineTasksSet(MachineTasksSet)
     case projectList
     case agentCreate(ClientMessage.AgentCreate)
     case agentProviders(ClientMessage.AgentProviders = .init())
@@ -47,6 +66,9 @@ public enum ClientMessage: Codable, Hashable, Sendable {
     case terminalResize(ClientMessage.TerminalResize)
     case terminalCreate(ClientMessage.TerminalCreate)
     case terminalClose(ClientMessage.TerminalRef)
+    case portsList
+    case portStop(ClientMessage.PortStop)
+    case simOpen
     case worktreeCreate(ClientMessage.WorktreeCreate)
     case projectAdd(ClientMessage.ProjectAdd)
     case projectRemove(ClientMessage.ProjectPath)
@@ -93,6 +115,9 @@ public enum ClientMessage: Codable, Hashable, Sendable {
     case queueSendNow(ClientMessage.QueueEntryRef)
     case queueEdit(ClientMessage.QueueEdit)
     case queueReorder(ClientMessage.QueueReorder)
+    case checkpointList(ClientMessage.AgentRef)
+    case checkpointPreview(ClientMessage.CheckpointItem)
+    case checkpointRewind(ClientMessage.CheckpointRewind)
     case hostList
     case hostAdd(ClientMessage.HostAdd)
     case hostEdit(ClientMessage.HostEdit)
@@ -100,9 +125,60 @@ public enum ClientMessage: Codable, Hashable, Sendable {
     case hostRetry(ClientMessage.HostRef)
     case hostInstall(ClientMessage.HostInstall)
     case hostSignIn(ClientMessage.HostSignIn)
-    case teamCreate(ClientMessage.TeamCreate)
-    case teamReset(ClientMessage.TeamReset)
-    case teamDelete(ClientMessage.TeamRef)
+    case botCreate(ClientMessage.BotCreate)
+    case botUpdate(ClientMessage.BotUpdate)
+    case botDelete(ClientMessage.BotRef)
+    case botOpen(ClientMessage.BotRef)
+    case botKickoffRetry(ClientMessage.BotRef)
+    case botFileRead(ClientMessage.BotFileRef)
+    case botFileWrite(ClientMessage.BotFileWrite)
+    case botSkillApprove(ClientMessage.SkillApprove)
+    case botSkillReject(ClientMessage.SkillRef)
+    case groupCreate(ClientMessage.GroupCreate)
+    case groupUpdate(ClientMessage.GroupUpdate)
+    case groupDelete(ClientMessage.GroupRef)
+    case groupMove(ClientMessage.GroupMove)
+    case draftAccept(ClientMessage.DraftAccept)
+    case draftDismiss(ClientMessage.DraftRef)
+    case templateList
+    case templateSave(ClientMessage.TemplateSave)
+    case templateDelete(ClientMessage.TemplateRef)
+    case botConnectorSet(ClientMessage.ConnectorSet)
+    case botConnectorDelete(ClientMessage.ConnectorRef)
+    case botMemory(ClientMessage.BotRef)
+    case botMemorySet(ClientMessage.MemorySet)
+    case botMemorySuggest(ClientMessage.MemorySuggest)
+    case botMemoryUndo(ClientMessage.MemoryUndo)
+    case botActivity(ClientMessage.BotRef)
+    case botSuggestionDismiss(ClientMessage.SuggestionDismiss)
+    case botTimeline(ClientMessage.BotTimelinePage)
+    case botRead(ClientMessage.BotRead)
+    case botAttachment(ClientMessage.BotAttachmentRead)
+    case botReact(ClientMessage.BotReact)
+    case botPin(ClientMessage.BotPin)
+    case botLibrary(ClientMessage.BotLibraryPage)
+    case botAttachmentPut(ClientMessage.BotAttachmentPut)
+    case botStop(ClientMessage.BotRef)
+    case botsStop
+    case botThread(ClientMessage.BotThread)
+    case botWorkerStop(ClientMessage.WorkerRef)
+    case botProof(ClientMessage.WorkerRef)
+    case botTasksList(ClientMessage.BotTasksList)
+    case botTaskDetail(ClientMessage.WorkerRef)
+    case botTaskActivity(ClientMessage.TaskPage)
+    case botTaskComments(ClientMessage.TaskPage)
+    case botTaskComment(ClientMessage.BotTaskComment)
+    case botGoalClose(ClientMessage.GoalRef)
+    case botTicketHand(ClientMessage.TicketHand)
+    case hostWake(ClientMessage.HostRef)
+    case hostSleep(ClientMessage.HostRef)
+    case boatStatus
+    case boatSignin
+    case boatSigninCancel
+    case boatDisconnect
+    case boatCreate(ClientMessage.BoatCreate)
+    case hostAgentLogin(ClientMessage.HostAgentLogin)
+    case hostAgentLoginCancel(ClientMessage.HostRef)
     case cloudStatus
     case cloudLogin(ClientMessage.CloudLogin)
     case cloudCancel
@@ -120,6 +196,8 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case "agent.list": self = .agentList
         case "pair.begin": self = .pairBegin
         case "agent.prompt": self = .agentPrompt(try ClientMessage.AgentText(from: decoder))
+        case "agent.handoff.preview": self = .agentHandoffPreview(try ClientMessage.HandoffPreview(from: decoder))
+        case "agent.handoff": self = .agentHandoff(try ClientMessage.Handoff(from: decoder))
         case "agent.interrupt": self = .agentInterrupt(try ClientMessage.AgentRef(from: decoder))
         case "agent.send_now": self = .agentSendNow(try ClientMessage.AgentRef(from: decoder))
         case "agent.compact": self = .agentCompact(try ClientMessage.AgentRef(from: decoder))
@@ -129,13 +207,30 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case "skills.list": self = .skillsList(try ClientMessage.SkillsList(from: decoder))
         case "agent.mcp": self = .agentMcp(try ClientMessage.AgentMcp(from: decoder))
         case "agent.btw": self = .agentBtw(try ClientMessage.AgentText(from: decoder))
+        case "agent.suggest": self = .agentSuggest(try ClientMessage.AgentRef(from: decoder))
         case "agent.remote_control": self = .agentRemoteControl(try ClientMessage.AgentRemoteControl(from: decoder))
         case "agent.settings": self = .agentSettings(try ClientMessage.AgentSettings(from: decoder))
         case "agent.pin": self = .agentPin(try ClientMessage.AgentPin(from: decoder))
+        case "agent.rename": self = .agentRename(try ClientMessage.AgentRename(from: decoder))
         case "agent.view": self = .agentView(try ClientMessage.AgentView(from: decoder))
         case "agent.seen": self = .agentSeen(try ClientMessage.AgentIds(from: decoder))
         case "agent.timeline": self = .agentTimeline(try ClientMessage.AgentTimeline(from: decoder))
         case "permission.resolve": self = .permissionResolve(try ClientMessage.PermissionResolve(from: decoder))
+        case "session.move": self = .sessionMove(try SessionMoveStart(from: decoder))
+        case "session.move.list": self = .sessionMoveList
+        case "session.move.now": self = .sessionMoveNow(try SessionMoveID(from: decoder))
+        case "session.move.cancel": self = .sessionMoveCancel(try SessionMoveID(from: decoder))
+        case "session.move.retry": self = .sessionMoveRetry(try SessionMoveID(from: decoder))
+        case "session.move.delete": self = .sessionMoveDelete(try SessionMoveDelete(from: decoder))
+        case "task.bridge": self = .taskBridge(try TaskBridge(from: decoder))
+        case "task.result": self = .taskResult(try TaskReply(from: decoder))
+        case "host.links.list": self = .hostLinksList
+        case "host.links.set": self = .hostLinksSet(try DirectLinkSet(from: decoder))
+        case "host.links.configure": self = .hostLinksConfigure(try DirectLinkConfigure(from: decoder))
+        case "machine.tasks.list": self = .machineTasksList
+    case "machine.tasks.set": self = .machineTasksSet(try MachineTasksSet(from: decoder))
+        case "machine.policy.list": self = .machinePolicyList
+        case "machine.policy.set": self = .machinePolicySet(try MachinePolicySet(from: decoder))
         case "project.list": self = .projectList
         case "agent.create": self = .agentCreate(try ClientMessage.AgentCreate(from: decoder))
         case "agent.providers": self = .agentProviders(try ClientMessage.AgentProviders(from: decoder))
@@ -162,6 +257,9 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case "terminal.resize": self = .terminalResize(try ClientMessage.TerminalResize(from: decoder))
         case "terminal.create": self = .terminalCreate(try ClientMessage.TerminalCreate(from: decoder))
         case "terminal.close": self = .terminalClose(try ClientMessage.TerminalRef(from: decoder))
+        case "ports.list": self = .portsList
+        case "port.stop": self = .portStop(try ClientMessage.PortStop(from: decoder))
+        case "sim.open": self = .simOpen
         case "worktree.create": self = .worktreeCreate(try ClientMessage.WorktreeCreate(from: decoder))
         case "project.add": self = .projectAdd(try ClientMessage.ProjectAdd(from: decoder))
         case "project.remove": self = .projectRemove(try ClientMessage.ProjectPath(from: decoder))
@@ -208,6 +306,9 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case "queue.send_now": self = .queueSendNow(try ClientMessage.QueueEntryRef(from: decoder))
         case "queue.edit": self = .queueEdit(try ClientMessage.QueueEdit(from: decoder))
         case "queue.reorder": self = .queueReorder(try ClientMessage.QueueReorder(from: decoder))
+        case "checkpoint.list": self = .checkpointList(try ClientMessage.AgentRef(from: decoder))
+        case "checkpoint.preview": self = .checkpointPreview(try ClientMessage.CheckpointItem(from: decoder))
+        case "checkpoint.rewind": self = .checkpointRewind(try ClientMessage.CheckpointRewind(from: decoder))
         case "host.list": self = .hostList
         case "host.add": self = .hostAdd(try ClientMessage.HostAdd(from: decoder))
         case "host.edit": self = .hostEdit(try ClientMessage.HostEdit(from: decoder))
@@ -215,9 +316,60 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case "host.retry": self = .hostRetry(try ClientMessage.HostRef(from: decoder))
         case "host.install": self = .hostInstall(try ClientMessage.HostInstall(from: decoder))
         case "host.sign_in": self = .hostSignIn(try ClientMessage.HostSignIn(from: decoder))
-        case "team.create": self = .teamCreate(try ClientMessage.TeamCreate(from: decoder))
-        case "team.reset": self = .teamReset(try ClientMessage.TeamReset(from: decoder))
-        case "team.delete": self = .teamDelete(try ClientMessage.TeamRef(from: decoder))
+        case "bot.create": self = .botCreate(try ClientMessage.BotCreate(from: decoder))
+        case "bot.update": self = .botUpdate(try ClientMessage.BotUpdate(from: decoder))
+        case "bot.delete": self = .botDelete(try ClientMessage.BotRef(from: decoder))
+        case "bot.open": self = .botOpen(try ClientMessage.BotRef(from: decoder))
+        case "bot.kickoff.retry": self = .botKickoffRetry(try ClientMessage.BotRef(from: decoder))
+        case "bot.file.read": self = .botFileRead(try ClientMessage.BotFileRef(from: decoder))
+        case "bot.file.write": self = .botFileWrite(try ClientMessage.BotFileWrite(from: decoder))
+        case "bot.skill.approve": self = .botSkillApprove(try ClientMessage.SkillApprove(from: decoder))
+        case "bot.skill.reject": self = .botSkillReject(try ClientMessage.SkillRef(from: decoder))
+        case "group.create": self = .groupCreate(try ClientMessage.GroupCreate(from: decoder))
+        case "group.update": self = .groupUpdate(try ClientMessage.GroupUpdate(from: decoder))
+        case "group.delete": self = .groupDelete(try ClientMessage.GroupRef(from: decoder))
+        case "group.move": self = .groupMove(try ClientMessage.GroupMove(from: decoder))
+        case "draft.accept": self = .draftAccept(try ClientMessage.DraftAccept(from: decoder))
+        case "draft.dismiss": self = .draftDismiss(try ClientMessage.DraftRef(from: decoder))
+        case "template.list": self = .templateList
+        case "template.save": self = .templateSave(try ClientMessage.TemplateSave(from: decoder))
+        case "template.delete": self = .templateDelete(try ClientMessage.TemplateRef(from: decoder))
+        case "bot.connector.set": self = .botConnectorSet(try ClientMessage.ConnectorSet(from: decoder))
+        case "bot.connector.delete": self = .botConnectorDelete(try ClientMessage.ConnectorRef(from: decoder))
+        case "bot.memory": self = .botMemory(try ClientMessage.BotRef(from: decoder))
+        case "bot.memory.set": self = .botMemorySet(try ClientMessage.MemorySet(from: decoder))
+        case "bot.memory.suggest": self = .botMemorySuggest(try ClientMessage.MemorySuggest(from: decoder))
+        case "bot.memory.undo": self = .botMemoryUndo(try ClientMessage.MemoryUndo(from: decoder))
+        case "bot.activity": self = .botActivity(try ClientMessage.BotRef(from: decoder))
+        case "bot.suggestion.dismiss": self = .botSuggestionDismiss(try ClientMessage.SuggestionDismiss(from: decoder))
+        case "bot.timeline": self = .botTimeline(try ClientMessage.BotTimelinePage(from: decoder))
+        case "bot.read": self = .botRead(try ClientMessage.BotRead(from: decoder))
+        case "bot.attachment": self = .botAttachment(try ClientMessage.BotAttachmentRead(from: decoder))
+        case "bot.react": self = .botReact(try ClientMessage.BotReact(from: decoder))
+        case "bot.pin": self = .botPin(try ClientMessage.BotPin(from: decoder))
+        case "bot.library": self = .botLibrary(try ClientMessage.BotLibraryPage(from: decoder))
+        case "bot.attachment.put": self = .botAttachmentPut(try ClientMessage.BotAttachmentPut(from: decoder))
+        case "bot.stop": self = .botStop(try ClientMessage.BotRef(from: decoder))
+        case "bots.stop": self = .botsStop
+        case "bot.thread": self = .botThread(try ClientMessage.BotThread(from: decoder))
+        case "bot.worker.stop": self = .botWorkerStop(try ClientMessage.WorkerRef(from: decoder))
+        case "bot.proof": self = .botProof(try ClientMessage.WorkerRef(from: decoder))
+        case "bot.tasks.list": self = .botTasksList(try ClientMessage.BotTasksList(from: decoder))
+        case "bot.task.detail": self = .botTaskDetail(try ClientMessage.WorkerRef(from: decoder))
+        case "bot.task.activity": self = .botTaskActivity(try ClientMessage.TaskPage(from: decoder))
+        case "bot.task.comments": self = .botTaskComments(try ClientMessage.TaskPage(from: decoder))
+        case "bot.task.comment": self = .botTaskComment(try ClientMessage.BotTaskComment(from: decoder))
+        case "bot.goal.close": self = .botGoalClose(try ClientMessage.GoalRef(from: decoder))
+        case "bot.ticket.hand": self = .botTicketHand(try ClientMessage.TicketHand(from: decoder))
+        case "host.wake": self = .hostWake(try ClientMessage.HostRef(from: decoder))
+        case "host.sleep": self = .hostSleep(try ClientMessage.HostRef(from: decoder))
+        case "boat.status": self = .boatStatus
+        case "boat.signin": self = .boatSignin
+        case "boat.signin.cancel": self = .boatSigninCancel
+        case "boat.disconnect": self = .boatDisconnect
+        case "boat.create": self = .boatCreate(try ClientMessage.BoatCreate(from: decoder))
+        case "host.agent_login": self = .hostAgentLogin(try ClientMessage.HostAgentLogin(from: decoder))
+        case "host.agent_login.cancel": self = .hostAgentLoginCancel(try ClientMessage.HostRef(from: decoder))
         case "cloud.status": self = .cloudStatus
         case "cloud.login": self = .cloudLogin(try ClientMessage.CloudLogin(from: decoder))
         case "cloud.cancel": self = .cloudCancel
@@ -240,6 +392,8 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case .agentList: break
         case .pairBegin: break
         case .agentPrompt(let m): try m.encode(to: encoder)
+        case .agentHandoffPreview(let m): try m.encode(to: encoder)
+        case .agentHandoff(let m): try m.encode(to: encoder)
         case .agentInterrupt(let m): try m.encode(to: encoder)
         case .agentSendNow(let m): try m.encode(to: encoder)
         case .agentCompact(let m): try m.encode(to: encoder)
@@ -249,13 +403,29 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case .skillsList(let m): try m.encode(to: encoder)
         case .agentMcp(let m): try m.encode(to: encoder)
         case .agentBtw(let m): try m.encode(to: encoder)
+        case .agentSuggest(let m): try m.encode(to: encoder)
         case .agentRemoteControl(let m): try m.encode(to: encoder)
         case .agentSettings(let m): try m.encode(to: encoder)
         case .agentPin(let m): try m.encode(to: encoder)
+        case .agentRename(let m): try m.encode(to: encoder)
         case .agentView(let m): try m.encode(to: encoder)
         case .agentSeen(let m): try m.encode(to: encoder)
         case .agentTimeline(let m): try m.encode(to: encoder)
         case .permissionResolve(let m): try m.encode(to: encoder)
+        case .sessionMove(let m): try m.encode(to: encoder)
+        case .sessionMoveList: break
+        case .sessionMoveNow(let m): try m.encode(to: encoder)
+        case .sessionMoveCancel(let m): try m.encode(to: encoder)
+        case .sessionMoveRetry(let m): try m.encode(to: encoder)
+        case .sessionMoveDelete(let m): try m.encode(to: encoder)
+        case .hostLinksList: break
+        case .hostLinksSet(let m): try m.encode(to: encoder)
+        case .hostLinksConfigure(let m): try m.encode(to: encoder)
+        case .machineTasksList, .machinePolicyList: break
+        case .taskBridge(let m): try m.encode(to: encoder)
+        case .taskResult(let m): try m.encode(to: encoder)
+        case .machineTasksSet(let m): try m.encode(to: encoder)
+        case .machinePolicySet(let m): try m.encode(to: encoder)
         case .projectList: break
         case .agentCreate(let m): try m.encode(to: encoder)
         case .agentProviders(let m): try m.encode(to: encoder)
@@ -276,6 +446,8 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case .boardMove(let m): try m.encode(to: encoder)
         case .boardLimit(let m): try m.encode(to: encoder)
         case .terminalList: break
+        case .portsList, .simOpen: break
+        case .portStop(let m): try m.encode(to: encoder)
         case .terminalAttach(let m): try m.encode(to: encoder)
         case .terminalDetach(let m): try m.encode(to: encoder)
         case .terminalInput(let m): try m.encode(to: encoder)
@@ -322,10 +494,12 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case .pushUnregister: break
         case .pushTest: break
         case .cloudToken(let m): try m.encode(to: encoder)
-        case .agentDelegations(let m), .queueList(let m): try m.encode(to: encoder)
+        case .agentDelegations(let m), .queueList(let m), .checkpointList(let m): try m.encode(to: encoder)
         case .queueCancel(let m), .queueSendNow(let m): try m.encode(to: encoder)
         case .queueEdit(let m): try m.encode(to: encoder)
         case .queueReorder(let m): try m.encode(to: encoder)
+        case .checkpointPreview(let m): try m.encode(to: encoder)
+        case .checkpointRewind(let m): try m.encode(to: encoder)
         case .hostList: break
         case .hostAdd(let m): try m.encode(to: encoder)
         case .hostEdit(let m): try m.encode(to: encoder)
@@ -333,9 +507,51 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case .hostRetry(let m): try m.encode(to: encoder)
         case .hostInstall(let m): try m.encode(to: encoder)
         case .hostSignIn(let m): try m.encode(to: encoder)
-        case .teamCreate(let m): try m.encode(to: encoder)
-        case .teamReset(let m): try m.encode(to: encoder)
-        case .teamDelete(let m): try m.encode(to: encoder)
+        case .botCreate(let m): try m.encode(to: encoder)
+        case .botUpdate(let m): try m.encode(to: encoder)
+        case .botDelete(let m), .botOpen(let m), .botKickoffRetry(let m): try m.encode(to: encoder)
+        case .botFileRead(let m): try m.encode(to: encoder)
+        case .botFileWrite(let m): try m.encode(to: encoder)
+        case .botSkillApprove(let m): try m.encode(to: encoder)
+        case .botSkillReject(let m): try m.encode(to: encoder)
+        case .groupCreate(let m): try m.encode(to: encoder)
+        case .groupUpdate(let m): try m.encode(to: encoder)
+        case .groupMove(let m): try m.encode(to: encoder)
+        case .groupDelete(let m): try m.encode(to: encoder)
+        case .draftAccept(let m): try m.encode(to: encoder)
+        case .draftDismiss(let m): try m.encode(to: encoder)
+        case .templateList: break
+        case .templateSave(let m): try m.encode(to: encoder)
+        case .templateDelete(let m): try m.encode(to: encoder)
+        case .botConnectorSet(let m): try m.encode(to: encoder)
+        case .botConnectorDelete(let m): try m.encode(to: encoder)
+        case .botMemory(let m): try m.encode(to: encoder)
+        case .botMemorySet(let m): try m.encode(to: encoder)
+        case .botMemorySuggest(let m): try m.encode(to: encoder)
+        case .botMemoryUndo(let m): try m.encode(to: encoder)
+        case .botActivity(let m): try m.encode(to: encoder)
+        case .botSuggestionDismiss(let m): try m.encode(to: encoder)
+        case .botTimeline(let m): try m.encode(to: encoder)
+        case .botRead(let m): try m.encode(to: encoder)
+        case .botAttachment(let m): try m.encode(to: encoder)
+        case .botReact(let m): try m.encode(to: encoder)
+        case .botPin(let m): try m.encode(to: encoder)
+        case .botLibrary(let m): try m.encode(to: encoder)
+        case .botAttachmentPut(let m): try m.encode(to: encoder)
+        case .botStop(let m): try m.encode(to: encoder)
+        case .botsStop: break
+        case .botThread(let m): try m.encode(to: encoder)
+        case .botWorkerStop(let m), .botProof(let m), .botTaskDetail(let m): try m.encode(to: encoder)
+        case .botTasksList(let m): try m.encode(to: encoder)
+        case .botTaskActivity(let m), .botTaskComments(let m): try m.encode(to: encoder)
+        case .botTaskComment(let m): try m.encode(to: encoder)
+        case .botGoalClose(let m): try m.encode(to: encoder)
+        case .botTicketHand(let m): try m.encode(to: encoder)
+        case .hostWake(let m), .hostSleep(let m): try m.encode(to: encoder)
+        case .boatStatus, .boatSignin, .boatSigninCancel, .boatDisconnect: break
+        case .boatCreate(let m): try m.encode(to: encoder)
+        case .hostAgentLogin(let m): try m.encode(to: encoder)
+        case .hostAgentLoginCancel(let m): try m.encode(to: encoder)
         case .cloudLogin(let m): try m.encode(to: encoder)
         case .cloudRoute(let m): try m.encode(to: encoder)
         case .cloudRevoke(let m): try m.encode(to: encoder)
@@ -350,6 +566,8 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case .agentList: "agent.list"
         case .pairBegin: "pair.begin"
         case .agentPrompt: "agent.prompt"
+        case .agentHandoffPreview: "agent.handoff.preview"
+        case .agentHandoff: "agent.handoff"
         case .agentInterrupt: "agent.interrupt"
         case .agentSendNow: "agent.send_now"
         case .agentCompact: "agent.compact"
@@ -359,13 +577,30 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case .skillsList: "skills.list"
         case .agentMcp: "agent.mcp"
         case .agentBtw: "agent.btw"
+        case .agentSuggest: "agent.suggest"
         case .agentRemoteControl: "agent.remote_control"
         case .agentSettings: "agent.settings"
         case .agentPin: "agent.pin"
+        case .agentRename: "agent.rename"
         case .agentView: "agent.view"
         case .agentSeen: "agent.seen"
         case .agentTimeline: "agent.timeline"
         case .permissionResolve: "permission.resolve"
+        case .sessionMove: "session.move"
+        case .sessionMoveList: "session.move.list"
+        case .sessionMoveNow: "session.move.now"
+        case .sessionMoveCancel: "session.move.cancel"
+        case .sessionMoveRetry: "session.move.retry"
+        case .sessionMoveDelete: "session.move.delete"
+        case .taskBridge: "task.bridge"
+        case .taskResult: "task.result"
+        case .hostLinksList: "host.links.list"
+        case .hostLinksSet: "host.links.set"
+        case .hostLinksConfigure: "host.links.configure"
+        case .machineTasksList: "machine.tasks.list"
+    case .machineTasksSet: "machine.tasks.set"
+        case .machinePolicyList: "machine.policy.list"
+        case .machinePolicySet: "machine.policy.set"
         case .projectList: "project.list"
         case .agentCreate: "agent.create"
         case .agentProviders: "agent.providers"
@@ -392,6 +627,9 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case .terminalResize: "terminal.resize"
         case .terminalCreate: "terminal.create"
         case .terminalClose: "terminal.close"
+        case .portsList: "ports.list"
+        case .portStop: "port.stop"
+        case .simOpen: "sim.open"
         case .worktreeCreate: "worktree.create"
         case .projectAdd: "project.add"
         case .projectRemove: "project.remove"
@@ -438,6 +676,9 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case .queueSendNow: "queue.send_now"
         case .queueEdit: "queue.edit"
         case .queueReorder: "queue.reorder"
+        case .checkpointList: "checkpoint.list"
+        case .checkpointPreview: "checkpoint.preview"
+        case .checkpointRewind: "checkpoint.rewind"
         case .hostList: "host.list"
         case .hostAdd: "host.add"
         case .hostEdit: "host.edit"
@@ -445,9 +686,60 @@ public enum ClientMessage: Codable, Hashable, Sendable {
         case .hostRetry: "host.retry"
         case .hostInstall: "host.install"
         case .hostSignIn: "host.sign_in"
-        case .teamCreate: "team.create"
-        case .teamReset: "team.reset"
-        case .teamDelete: "team.delete"
+        case .botCreate: "bot.create"
+        case .botUpdate: "bot.update"
+        case .botDelete: "bot.delete"
+        case .botOpen: "bot.open"
+        case .botKickoffRetry: "bot.kickoff.retry"
+        case .botFileRead: "bot.file.read"
+        case .botFileWrite: "bot.file.write"
+        case .botSkillApprove: "bot.skill.approve"
+        case .botSkillReject: "bot.skill.reject"
+        case .groupCreate: "group.create"
+        case .groupUpdate: "group.update"
+        case .groupDelete: "group.delete"
+        case .groupMove: "group.move"
+        case .draftAccept: "draft.accept"
+        case .draftDismiss: "draft.dismiss"
+        case .templateList: "template.list"
+        case .templateSave: "template.save"
+        case .templateDelete: "template.delete"
+        case .botConnectorSet: "bot.connector.set"
+        case .botConnectorDelete: "bot.connector.delete"
+        case .botMemory: "bot.memory"
+        case .botMemorySet: "bot.memory.set"
+        case .botMemorySuggest: "bot.memory.suggest"
+        case .botMemoryUndo: "bot.memory.undo"
+        case .botActivity: "bot.activity"
+        case .botSuggestionDismiss: "bot.suggestion.dismiss"
+        case .botTimeline: "bot.timeline"
+        case .botRead: "bot.read"
+        case .botAttachment: "bot.attachment"
+        case .botReact: "bot.react"
+        case .botPin: "bot.pin"
+        case .botLibrary: "bot.library"
+        case .botAttachmentPut: "bot.attachment.put"
+        case .botStop: "bot.stop"
+        case .botsStop: "bots.stop"
+        case .botThread: "bot.thread"
+        case .botWorkerStop: "bot.worker.stop"
+        case .botProof: "bot.proof"
+        case .botTasksList: "bot.tasks.list"
+        case .botTaskDetail: "bot.task.detail"
+        case .botTaskActivity: "bot.task.activity"
+        case .botTaskComments: "bot.task.comments"
+        case .botTaskComment: "bot.task.comment"
+        case .botGoalClose: "bot.goal.close"
+        case .botTicketHand: "bot.ticket.hand"
+        case .hostWake: "host.wake"
+        case .hostSleep: "host.sleep"
+        case .boatStatus: "boat.status"
+        case .boatSignin: "boat.signin"
+        case .boatSigninCancel: "boat.signin.cancel"
+        case .boatDisconnect: "boat.disconnect"
+        case .boatCreate: "boat.create"
+        case .hostAgentLogin: "host.agent_login"
+        case .hostAgentLoginCancel: "host.agent_login.cancel"
         case .cloudStatus: "cloud.status"
         case .cloudLogin: "cloud.login"
         case .cloudCancel: "cloud.cancel"

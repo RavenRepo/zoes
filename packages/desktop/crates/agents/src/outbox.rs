@@ -1,9 +1,10 @@
 use crate::McpAction;
 use crate::automations::AutomationDraft;
+use crate::checkpoints;
 use crate::hosts;
 use crate::ids::{
-    BTW, COMMANDS, CREATE, DELEGATIONS, INTERRUPT, MCP, MCP_ACT, NEXT, PAIR, QUEUE, REMOTE_CONTROL, RETITLE, SETTINGS, auto_id, board_id, cloud_id, delete_id,
-    host_id, inspect_id, prompt_id, queue_id, registry_id, request_id, team_request_id,
+    BTW, COMMANDS, CREATE, DELEGATIONS, INTERRUPT, MCP, MCP_ACT, MOVE, NEXT, PAIR, QUEUE, REMOTE_CONTROL, RETITLE, SETTINGS, SUGGEST, auto_id, board_id,
+    boat_id, cloud_id, delete_id, host_id, inspect_id, login_id, prompt_id, queue_id, registry_id, request_id,
 };
 use crate::locals::Local;
 use crate::registry::Shared;
@@ -14,11 +15,14 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 
+mod bots;
+
 /// A reply to a permission ask. pocketd interrupts the turn on a deny.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Decision {
     Allow,
     Deny,
+    Always,
 }
 
 /// Client messages for pocketd. They wait in a queue while it is unreachable.
@@ -32,6 +36,49 @@ impl From<Sender<Value>> for Outbox {
 }
 
 impl Outbox {
+    pub fn move_session(&self, request: &str, agent: &str, machine: &str, now: bool, options: Option<&crate::moves::MoveOptions>) {
+        let mut message = json!({"type":"session.move","id":format!("{MOVE}{request}"),"requestId":request,"agentId":agent,"machineId":machine,"now":now});
+        if let Some(o) = options {
+            if let Some(files) = &o.files {
+                message["files"] = json!(files);
+            }
+            if let Some(worktree) = &o.worktree {
+                message["worktree"] = worktree.as_str().into();
+            }
+            if let Some(into) = &o.into {
+                message["into"] = into.as_str().into();
+            }
+            if o.copy {
+                message["copy"] = true.into();
+            }
+        }
+        self.send(message);
+    }
+
+    /// Asks for the ignored files the checkout at `path` could bring along; the answer is `project.ignored` with `id`.
+    pub fn project_ignored(&self, id: &str, path: &str) {
+        self.send(json!({"type": "project.ignored.list", "id": id, "path": path}));
+    }
+    pub fn move_action(&self, request: &str, action: &str, force: bool) {
+        let mut msg = json!({"type":format!("session.move.{action}"),"id":format!("{MOVE}{request}:{action}"),"requestId":request});
+        if action == "delete" {
+            msg["force"] = force.into();
+        }
+        self.send(msg);
+    }
+
+    pub fn machine_tasks(&self, settings: &crate::machine_policy::Tasks) {
+        self.send(json!({"type":"machine.tasks.set","id":"machine-tasks","settings":settings}));
+    }
+
+    pub fn host_link(&self, source: &str, target: &str, enabled: bool) {
+        self.send(json!({"type":"host.links.set","id":"host-links","sourceId":source,"targetId":target,"enabled":enabled}));
+    }
+
+    pub fn machine_policy(&self, policy: &crate::machine_policy::Policy) {
+        self.send(json!({"type":"machine.policy.set", "id":"machine-policy", "policy":policy}));
+    }
+
     pub fn view(&self, ids: &[String]) {
         self.send(json!({"type": "agent.view", "id": "view", "agentIds": ids}));
     }
@@ -59,6 +106,20 @@ impl Outbox {
         self.send(json!({"type": "agent.retitle", "id": format!("{RETITLE}{}", NEXT.fetch_add(1, Ordering::Relaxed)), "agentId": agent_id}));
     }
 
+    pub fn preview_context(&self, agent_id: &str, provider: &str, model: &str) -> String {
+        let id = format!("{}{}", crate::chat_handoff::PREVIEW, request_id());
+        self.send(json!({"type":"agent.handoff.preview","id":id,"agentId":agent_id,"provider":provider,"model":model}));
+        id
+    }
+
+    pub fn handoff(&self, agent_id: &str, provider: &str, model: &str, revision: &str, body: &str, text: &str) -> String {
+        let id = prompt_id();
+        self.send(
+            json!({"type":"agent.handoff","id":id,"agentId":agent_id,"provider":provider,"model":model,"revision":revision,"contextText":body,"text":text}),
+        );
+        id
+    }
+
     /// Types `text` into the agent's terminal and presses Enter; returns the request id a refusal names.
     pub fn prompt(&self, agent_id: &str, text: &str) -> String {
         let id = prompt_id();
@@ -70,6 +131,23 @@ impl Outbox {
     pub fn prompt_queued(&self, agent_id: &str, text: &str) -> String {
         let id = prompt_id();
         self.send(json!({"type": "agent.prompt", "id": id, "agentId": agent_id, "text": text, "queue": true}));
+        id
+    }
+
+    /// Prompts a bot's home chat with what the owner's message replies to, as `(agent, item)`, and the files sent with it.
+    pub fn prompt_bot(&self, agent_id: &str, text: &str, queue: bool, reply_to: Option<(&str, &str)>, files: &[String]) -> String {
+        let id = prompt_id();
+        let mut m = json!({"type": "agent.prompt", "id": id, "agentId": agent_id, "text": text});
+        if queue {
+            m["queue"] = json!(true);
+        }
+        if let Some((agent, item)) = reply_to {
+            m["replyTo"] = json!({"agentId": agent, "itemId": item});
+        }
+        if !files.is_empty() {
+            m["files"] = json!(files);
+        }
+        self.send(m);
         id
     }
 
@@ -92,6 +170,23 @@ impl Outbox {
 
     pub fn queue_send_now(&self, agent_id: &str, entry: &str) {
         self.send(json!({"type": "queue.send_now", "id": queue_id(), "agentId": agent_id, "entryId": entry}));
+    }
+
+    /// Asks for the chat's turns and their checkpoints.
+    pub fn checkpoints(&self, agent_id: &str) {
+        self.send(json!({"type": "checkpoint.list", "id": format!("{}{agent_id}", checkpoints::LIST), "agentId": agent_id}));
+    }
+
+    /// Asks what taking the chat back to before the prompt at `item_seq` would do to its files.
+    pub fn rewind_preview(&self, agent_id: &str, item_seq: i64) {
+        self.send(
+            json!({"type": "checkpoint.preview", "id": format!("{}{item_seq}:{agent_id}", checkpoints::PREVIEW), "agentId": agent_id, "itemSeq": item_seq}),
+        );
+    }
+
+    /// Takes the chat back to before the prompt at `item_seq`, and with `files` the files its turns changed since.
+    pub fn rewind(&self, agent_id: &str, item_seq: i64, files: bool) {
+        self.send(json!({"type": "checkpoint.rewind", "id": format!("{}{item_seq}:{agent_id}", checkpoints::REWIND), "agentId": agent_id, "itemSeq": item_seq, "files": files}));
     }
 
     pub fn interrupt(&self, agent_id: &str) {
@@ -141,6 +236,13 @@ impl Outbox {
         id
     }
 
+    /// Asks for the message the user would likely send next; returns the request id its `Suggestion` event names.
+    pub fn suggest(&self, agent_id: &str) -> String {
+        let id = format!("{SUGGEST}{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        self.send(json!({"type": "agent.suggest", "id": id, "agentId": agent_id}));
+        id
+    }
+
     /// Queues a Remote Control change and returns whether the queue accepted it.
     pub fn remote_control(&self, agent_id: &str, on: bool) -> bool {
         self.0.send(json!({"type": "agent.remote_control", "id": format!("{REMOTE_CONTROL}{agent_id}"), "agentId": agent_id, "enabled": on})).is_ok()
@@ -166,11 +268,21 @@ impl Outbox {
     }
 
     pub fn resolve(&self, request_id: &str, decision: Decision) {
+        if decision == Decision::Always {
+            self.send(json!({"type":"permission.resolve","id":"resolve","requestId":request_id,"decision":"allow","option":"always"}));
+            return;
+        }
         let decision = match decision {
             Decision::Allow => "allow",
             Decision::Deny => "deny",
+            Decision::Always => "allow",
         };
         self.send(json!({"type": "permission.resolve", "id": "resolve", "requestId": request_id, "decision": decision}));
+    }
+
+    /// Allows the ask with the allow variant `option` it offered, as a bot's "bot-always".
+    pub fn allow_with(&self, request_id: &str, option: &str) {
+        self.send(json!({"type": "permission.resolve", "id": "resolve", "requestId": request_id, "decision": "allow", "option": option}));
     }
 
     /// Allows an AskUserQuestion with `answers`, keyed by question, in place of its dialog's.
@@ -237,6 +349,28 @@ impl Outbox {
 
     pub fn project_remove(&self, path: &str) {
         self.send(json!({"type": "project.remove", "id": registry_id(), "path": path}));
+    }
+
+    /// `files` is a folder on that machine holding ignored files to copy into the checkout once it's made.
+    pub fn project_setup(&self, request: &str, origin: &str, path: &str, branch: &str, bundle: Option<&str>, files: Option<&str>) {
+        let mut message = json!({"type": "project.setup", "id": request, "requestId": request, "origin": origin, "path": path, "branch": branch});
+        if let Some(bundle) = bundle {
+            message["type"] = "project.unbundle".into();
+            message["bundle"] = bundle.into();
+        }
+        if let Some(files) = files {
+            message["files"] = files.into();
+        }
+        self.send(message);
+    }
+
+    pub fn project_setup_cancel(&self, request: &str) {
+        self.send(json!({"type": "project.setup.cancel", "id": format!("{request}:cancel"), "requestId": request}));
+    }
+
+    /// Asks the machine whether it can read `origin`; it answers with `project.setup.checked`.
+    pub fn project_setup_check(&self, request: &str, origin: &str) {
+        self.send(json!({"type": "project.setup.check", "id": request, "requestId": request, "origin": origin}));
     }
 
     pub fn project_set(&self, path: &str, repo: &Value) {
@@ -361,24 +495,6 @@ impl Outbox {
         self.send(json!({"type": "board.limit", "id": board_id(), "limit": limit}));
     }
 
-    /// Asks pocketd to make team `team_id` in the project at `project`, or in a new Scratch folder for none, its PM working on auto.
-    pub fn team_create(&self, team_id: &str, project: Option<&str>) {
-        let mut m = json!({"type": "team.create", "id": team_request_id(), "teamId": team_id, "access": "full"});
-        if let Some(project) = project {
-            m["project"] = json!(project);
-        }
-        self.send(m);
-    }
-
-    /// Starts team `team_id`'s PM over on a new conversation.
-    pub fn team_reset(&self, team_id: &str) {
-        self.send(json!({"type": "team.reset", "id": team_request_id(), "teamId": team_id}));
-    }
-
-    pub fn team_delete(&self, team_id: &str) {
-        self.send(json!({"type": "team.delete", "id": team_request_id(), "teamId": team_id}));
-    }
-
     /// Creates the automation, or replaces the one with the draft's `id`.
     pub fn automation_save(&self, draft: AutomationDraft) {
         self.send(json!({"type": "automation.save", "id": auto_id(), "automation": draft}));
@@ -431,6 +547,61 @@ impl Outbox {
     pub fn host_sign_in(&self, host_id: &str, password: &str) -> String {
         let id = self::host_id();
         self.send(json!({"type": "host.sign_in", "id": id, "hostId": host_id, "password": password}));
+        id
+    }
+
+    pub fn boat_status(&self) -> String {
+        self.boat(json!({"type": "boat.status"}))
+    }
+
+    /// Answered with the authorize URL to open in the browser; `boat.account` follows when the sign-in ends.
+    pub fn boat_signin(&self) -> String {
+        self.boat(json!({"type": "boat.signin"}))
+    }
+
+    pub fn boat_signin_cancel(&self) -> String {
+        self.boat(json!({"type": "boat.signin.cancel"}))
+    }
+
+    pub fn boat_disconnect(&self) -> String {
+        self.boat(json!({"type": "boat.disconnect"}))
+    }
+
+    /// Answered with the new host's `host.update`; it installs and connects by itself, a dev build's pocketd from
+    /// `archive_dir`.
+    pub fn boat_create(&self, name: &str, size: &str, archive_dir: Option<&str>) -> String {
+        let mut msg = json!({"type": "boat.create", "name": name, "size": size});
+        if let Some(dir) = archive_dir {
+            msg["archiveDir"] = dir.into();
+        }
+        self.boat(msg)
+    }
+
+    pub fn host_wake(&self, host_id: &str) -> String {
+        self.boat(json!({"type": "host.wake", "hostId": host_id}))
+    }
+
+    pub fn host_sleep(&self, host_id: &str) -> String {
+        self.boat(json!({"type": "host.sleep", "hostId": host_id}))
+    }
+
+    /// Answered with the URL to authorize `provider`'s own login on `host_id`.
+    pub fn host_agent_login(&self, host_id: &str, provider: &str) -> String {
+        let id = login_id();
+        self.send(json!({"type": "host.agent_login", "id": id, "hostId": host_id, "provider": provider}));
+        id
+    }
+
+    pub fn host_agent_login_cancel(&self, host_id: &str) -> String {
+        let id = login_id();
+        self.send(json!({"type": "host.agent_login.cancel", "id": id, "hostId": host_id}));
+        id
+    }
+
+    fn boat(&self, mut m: Value) -> String {
+        let id = boat_id();
+        m["id"] = id.clone().into();
+        self.send(m);
         id
     }
 
@@ -513,17 +684,6 @@ mod tests {
     }
 
     #[test]
-    fn team_verbs_name_the_team_and_a_create_with_no_project_leaves_it_out() {
-        assert_eq!(
-            sent_but_id(|o| o.team_create("team-a1", Some("/w/app"))),
-            json!({"type": "team.create", "teamId": "team-a1", "project": "/w/app", "access": "full"})
-        );
-        assert_eq!(sent_but_id(|o| o.team_create("team-a1", None)), json!({"type": "team.create", "teamId": "team-a1", "access": "full"}));
-        assert_eq!(sent_but_id(|o| o.team_reset("team-a1")), json!({"type": "team.reset", "teamId": "team-a1"}));
-        assert_eq!(sent_but_id(|o| o.team_delete("team-a1")), json!({"type": "team.delete", "teamId": "team-a1"}));
-    }
-
-    #[test]
     fn resolve_sends_permission_resolve_with_the_decision() {
         let (tx, rx) = channel();
         let out = Outbox(tx);
@@ -537,6 +697,16 @@ mod tests {
                 json!({"type": "permission.resolve", "id": "resolve", "requestId": "q2", "decision": "deny"}),
             ]
         );
+    }
+
+    #[test]
+    fn allow_with_sends_the_option_as_the_golden_does() {
+        let (tx, rx) = channel();
+        Outbox(tx).allow_with("q1", "always");
+        let mut want: Value =
+            serde_json::from_str(include_str!("../../../../pocketd/internal/proto/testdata/golden/client/permission_resolve_option.json")).unwrap();
+        want["id"] = json!("resolve");
+        assert_eq!(rx.try_iter().collect::<Vec<Value>>(), vec![want]);
     }
 
     #[test]
@@ -575,6 +745,10 @@ mod tests {
             base: String::new(),
             model: String::new(),
             effort: String::new(),
+            bot_id: String::new(),
+            time_zone: String::new(),
+            results_to: String::new(),
+            only_when_found: false,
         };
         out.automation_save(draft);
         out.automation_enable("au1", false);
@@ -622,6 +796,23 @@ mod tests {
     }
 
     #[test]
+    fn setup_and_unbundle_carry_a_wire_id_and_preserve_the_progress_request() {
+        let (tx, rx) = channel();
+        let out = Outbox::from(tx);
+        for bundle in [None, Some("/tmp/app.bundle")] {
+            out.project_setup("r1", "git@github.com:me/app.git", "~/code/app", "main", bundle, None);
+            let frame = rx.recv().unwrap();
+            assert!(frame["id"].as_str().is_some_and(|id| !id.is_empty()));
+            assert_eq!(frame["requestId"], "r1");
+            assert_eq!(frame["type"], if bundle.is_some() { "project.unbundle" } else { "project.setup" });
+            assert_eq!(frame["origin"], "git@github.com:me/app.git");
+            assert_eq!(frame["path"], "~/code/app");
+            assert_eq!(frame["branch"], "main");
+            assert_eq!(frame["bundle"].as_str(), bundle);
+        }
+    }
+
+    #[test]
     fn registry_messages_carry_a_registry_request_id_and_the_plans_fields() {
         let (tx, rx) = channel();
         let out = Outbox(tx);
@@ -655,6 +846,15 @@ mod tests {
     }
 
     #[test]
+    fn handoff_sends_the_edited_history_separately_from_the_prompt() {
+        assert_eq!(sent_but_id(|o| _ = o.preview_context("a1", "codex", "gpt-5")), without_id(golden!("client/agent_handoff_preview.json")));
+        assert_eq!(
+            sent_but_id(|o| _ = o.handoff("a1", "codex", "gpt-5", "r1", "Keep the tests", "Continue")),
+            without_id(golden!("client/agent_handoff.json"))
+        );
+    }
+
+    #[test]
     fn prompt_sends_the_golden_agent_prompt_frame_but_its_id() {
         assert_eq!(
             sent_but_id(|o| {
@@ -662,6 +862,16 @@ mod tests {
             }),
             without_id(golden!("client/agent_prompt.json"))
         );
+    }
+
+    #[test]
+    fn a_prompt_to_a_bot_carries_what_it_replies_to_and_its_files_as_the_golden_does() {
+        let files = ["f4k2".to_string()];
+        assert_eq!(
+            sent_but_id(|o| _ = o.prompt_bot("a1", "Why that one?", false, Some(("a0", "i4")), &files)),
+            without_id(golden!("client/agent_prompt_bot.json"))
+        );
+        assert_eq!(sent_but_id(|o| _ = o.prompt_bot("a1", "hi", false, None, &[])), without_id(golden!("client/agent_prompt.json")));
     }
 
     #[test]
@@ -703,6 +913,11 @@ mod tests {
     #[test]
     fn retitle_sends_the_golden_agent_retitle_frame_but_its_id() {
         assert_eq!(sent_but_id(|o| o.retitle("a1")), without_id(golden!("client/agent_retitle.json")));
+    }
+
+    #[test]
+    fn suggest_sends_the_golden_agent_suggest_frame_but_its_id() {
+        assert_eq!(sent_but_id(|o| _ = o.suggest("a1")), without_id(golden!("client/agent_suggest.json")));
     }
 
     #[test]

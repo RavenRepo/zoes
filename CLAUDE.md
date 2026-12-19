@@ -1,10 +1,18 @@
 # CLAUDE.md
 
+## Name
+
+The product is **Zoes**. "Anywhere" is the legacy name: never use it in anything a person reads (UI, bot rules and prompts, errors, docs). The identifiers that keep it on purpose are under "The old name" below.
+
 ## Where state lives
 
 pocketd is the backend. Anything another device sees (projects and their settings, tracked worktrees, sessions and which project each is in) is stored by pocketd in `state/pocketd.db` and changed only through messages to it. Clients render what it sends and never write its files, nor another host's.
 
 `desktop.json` holds this desktop's own view: window, layout, panels, appearance, project order on the sidebar. Shared fields it still writes are a cache of what pocketd last sent, never the source. The iOS app keeps its own the same way. See `docs/plans/2026-11-24-pocketd-owns-shared-state.md`.
+
+## The old name
+
+Zoes was called Anywhere. New code, names, tools and docs say Zoes. `docs/plans`, `docs/orchestrators`, `docs/designs`, `docs/mobile` and `.ui-review/prototypes` predate the rename: read Anywhere there as Zoes. The `anywhere` names still in code are kept on purpose (bundle ids, paths, refs, headers, env vars and aliases existing installs rely on; see `docs/plans/2026-12-14-drop-anywhere-name.md`); don't copy them into new names.
 
 ## Desktop code layout
 
@@ -22,12 +30,21 @@ UI follows the interaction rules in `docs/DESIGN.md` (a popover's trigger shuts 
 
 Before committing, from `packages/desktop`: `cargo fmt --all`, `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. A lint the code must break carries `#[expect(lint, reason = "…")]`, never `#[allow]`. CI also runs gofmt, `go vet` and staticcheck on pocketd, the pushrelay Worker's typecheck and tests, the protocol package's golden tests, and `swift test` on the iOS kit. For view changes, capture screens before and after with `.ui-review/fixture/capture.sh <dir> <name>=<steps>…` and compare.
 
+## Filing issues
+
+Write the body from `.github/ISSUE_TEMPLATE/bug_report.md` or `feature_request.md`, keeping its headings and labels: `gh issue create --title "…" --label bug --label "type: fix" --body-file <file>` (`--label "type: feature"` for features). A bug must reproduce from the issue alone: steps, expected vs actual, version or commit, OS and log lines. Fill only what you checked, and say whether a cause is confirmed or only read from code.
+
+## Opening PRs
+
+Write the body from `.github/pull_request_template.md`, keeping its headings, and add exactly one `type:` label.
+
 ## Desktop performance
 
 Treat repos with 1000+ changed files as the normal case.
 
-- **Every notify redraws the whole window.** The UI is one `Desktop` entity, and the daemon poll (1s), git refresh (2s), terminal output and hover all call `cx.notify()`. Render must cost what's visible, not what exists.
+- **Every notify redraws the whole window.** The UI is one `Desktop` entity, and the daemon poll (1s), git refresh (2s, or when a watched tree changes), terminal output and hover all call `cx.notify()`. Render must cost what's visible, not what exists.
 - **Virtualize lists that grow with the repo** (Changes, Explorer, diff): `uniform_list` for fixed-height rows, `list` otherwise. Never build every row per frame. Rows inside `uniform_list` need `w_full()`; add a scrollbar with `UniformListScrollHandle` + `vertical_scrollbar`.
+- **Never draw an animation straight into `Desktop`'s tree.** Each step redraws the view it is drawn in, so one in `Desktop` lays out the whole window at every step. Wrap it in `ui::own_view`, or draw it inside a feature's own view.
 - **Keep git, file IO and syntax highlighting off the UI thread**, and out of `render`.
 - **Clicks must not wait on `refresh_git`.** It reads every worktree sequentially (~130ms each), and a newer run discards the older run's result (`git_run`). Load only what the action needs in its own background task, and apply it only if the state it was for still holds (see `load_diff` / `DiffState::apply`).
 - **Keep `[profile.dev.package."*"] opt-level = 2`.** Unoptimized tree-sitter is ~6× slower. Judge speed in release: our own code is ~10× slower in debug.
@@ -42,3 +59,4 @@ Baselines to beat:
 | Chat with 1200 items scrolled back over, frames over 8.3ms of CPU (of 300) | 139 | 2 |
 | Chat with 1200 items scrolling, one frame's draw (p50) | ~5.5ms | ~3.8ms |
 | 66 sessions and 1200 changed files, one frame's draw (p50, capture `bench` with `FIXTURE_SESSIONS=60 FIXTURE_CHANGED=1200`) | 10–14ms | 5–7ms |
+| Same fixture left idle, CPU of the git processes refresh starts (% of one core; Linux, then an M-series Mac mini) | 21–24%, 72–75% | 0%, ~0.3% |

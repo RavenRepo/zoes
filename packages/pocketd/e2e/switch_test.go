@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"pocketd/internal/accounts"
 	"pocketd/internal/ops"
 	"pocketd/internal/registry"
 	"pocketd/internal/terminal"
@@ -153,6 +154,10 @@ func TestAnAgentSwitchesBackToTheBuiltInLogin(t *testing.T) {
 	h, phone, term, agent := startedClaude(t)
 	h.switchTo(agent, "work")
 	phone.WaitFor("the agent on work", isOn(t, term, agent, "work"))
+	// The account update can arrive before the replacement process is registered.
+	if n := h.runningOn("work"); n != 1 {
+		t.Fatalf("running on work = %d", n)
+	}
 
 	h.switchTo(agent, "builtin")
 
@@ -196,7 +201,7 @@ func onWork(h *Harness) {
 func TestANewSessionOnAnAccountAtItsLimitIsNamedFromAnother(t *testing.T) {
 	h := Start(t, launchReady(""), resumingAccounts, onWork)
 	os.WriteFile(filepath.Join(h.Home, ".anywhere", "accounts", "claude", "work", "limited"), nil, 0o600)
-	id, errOut, code := h.anywhere("session", "create", "--access", "ask", "--new-worktree", "--prompt", "hello")
+	id, errOut, code := h.zoes("session", "create", "--access", "ask", "--new-worktree", "--prompt", "hello")
 	if code != 0 {
 		t.Fatalf("exited %d: %s %s", code, id, errOut)
 	}
@@ -256,6 +261,39 @@ func TestASignInStaysMarkedAcrossAnUpgradeAndIsGoneAfterAReboot(t *testing.T) {
 	h.Restart()
 	if got := h.terminal(r.ID); got != nil {
 		t.Fatalf("after a reboot, listed %+v", got)
+	}
+}
+
+func TestASessionStartsOnTheAccountJustSignedInWhenTheBuiltInLoginIsSignedOut(t *testing.T) {
+	h := Start(t, launchReady(""))
+	c := h.Ops()
+	c.Send(ops.Msg{Op: "accounts.signin", Key: "claude"})
+	r, err := c.Recv()
+	if err != nil || r.Ev != "spawned" || r.Text == "" {
+		t.Fatalf("signin: %+v %v", r, err)
+	}
+	dir := filepath.Join(h.Home, ".zoes", "accounts", "claude", r.Text)
+	for name, text := range map[string]string{".claude.json": `{"oauthAccount":{"emailAddress":"me@work.dev"}}`, ".credentials.json": `{"claudeAiOauth":{"accessToken":"tok"}}`} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.Send(ops.Msg{Op: "close", ID: r.ID})
+	h.eventually("the account kept", func() bool {
+		c := h.Ops()
+		c.Send(ops.Msg{Op: "accounts"})
+		m, err := c.Recv()
+		return err == nil && slices.ContainsFunc(m.Accounts, func(a accounts.Account) bool { return a.ID == r.Text && a.SignedIn && !a.Pending })
+	})
+
+	phone := h.Owner()
+	create(phone, "r1", inRepo(h, map[string]any{"chat": true}))
+	done := reply(phone, "agent.created", "error")
+	if done.Type != "agent.created" {
+		t.Fatalf("got %s", done.Raw)
+	}
+	if n := h.runningOn(r.Text); n != 1 {
+		t.Fatalf("sessions on the account just signed in = %d, on the signed-out built-in login = %d", n, h.runningOn(accounts.BuiltIn))
 	}
 }
 

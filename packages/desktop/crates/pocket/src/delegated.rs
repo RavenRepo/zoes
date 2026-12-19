@@ -8,7 +8,6 @@ mod reports;
 mod session;
 
 pub(crate) use delivery::{Arrivals, delivered};
-pub(crate) use panel::{Material, material};
 pub(crate) use reports::{Group, Report, drawn, group, reading, spans, standing};
 
 use crate::desktop::Desktop;
@@ -180,14 +179,14 @@ fn unlisted_host<'a>(list: &[Summary], agent: &'a str) -> Option<&'a str> {
 }
 
 /// The name of the linked host a working task's session runs on, while that host's link is down. A host still connecting, or not listed (the list may not have arrived), isn't flagged.
-fn unreachable_host(d: &Delegation, list: &[Host], links: &Links) -> Option<String> {
+pub(crate) fn unreachable_host(d: &Delegation, list: &[Host], links: &Links) -> Option<String> {
     let host = hosts::session::untag(&d.child_id).0.filter(|_| d.phase() == Phase::Working)?;
     let host = list.iter().find(|h| h.id == host)?;
     matches!(links.get(&host.id), Some(Link::Retrying(_) | Link::Failed(_) | Link::Unknown)).then(|| host.name.clone())
 }
 
 /// What a task's row says in place of its phase while its host is down.
-fn unreachable_label(host: &str) -> String {
+pub(crate) fn unreachable_label(host: &str) -> String {
     format!("Host {host} unreachable")
 }
 
@@ -364,7 +363,7 @@ mod tests {
     }
 
     fn unreachable_with(link: Option<Link>, d: &Delegation) -> Option<String> {
-        let list = [Host { id: "gpu".into(), name: "GPU box".into(), target: Target::alias("gpu"), windows: false, socket: Default::default() }];
+        let list = [Host { id: "gpu".into(), name: "GPU box".into(), target: Target::alias("gpu"), windows: false, boat: None, socket: Default::default() }];
         unreachable_host(d, &list, &Links(link.into_iter().map(|l| ("gpu".to_string(), l)).collect()))
     }
 
@@ -458,5 +457,30 @@ mod tests {
         assert_eq!(state.shown_term(&list, "t-p"), "t-p");
         state.leave("p");
         assert!(state.viewing.is_empty());
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MachineFace {
+    glyph: &'static str,
+    tint: Option<u32>,
+}
+
+pub(crate) fn machine_icon(faces: &std::collections::HashMap<String, MachineFace>, id: &str) -> gpui_kit::Div {
+    let face = faces.get(id);
+    div().child(theme::icon(face.map_or("server", |f| f.glyph), 12., face.and_then(|f| f.tint).map_or(theme::TEXT_3.into(), |c| Hsla::from(rgb(c)))))
+}
+
+impl crate::desktop::Desktop {
+    pub(crate) fn task_machine_faces(&self) -> std::collections::HashMap<String, MachineFace> {
+        self.fleet
+            .hosts
+            .list
+            .iter()
+            .map(|host| {
+                let space = crate::spaces::Space::Host(host.id.clone());
+                (host.id.clone(), MachineFace { glyph: self.space_glyph(&space), tint: self.space_colour(&space) })
+            })
+            .collect()
     }
 }

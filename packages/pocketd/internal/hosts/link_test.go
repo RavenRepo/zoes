@@ -3,6 +3,7 @@ package hosts
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -86,6 +87,12 @@ func TestAThrottledHostNeverRetriesBeforeItsPenaltyEnds(t *testing.T) {
 // asked counts them. The rest it holds open unanswered.
 func watching(t *testing.T, answers func(n int32) bool) (s *supervisor, socket string, asked *atomic.Int32) {
 	t.Helper()
+	return watchingWith(t, nil, answers)
+}
+
+// watchingWith is watching, to a pocketd whose status lists caps.
+func watchingWith(t *testing.T, caps []string, answers func(n int32) bool) (s *supervisor, socket string, asked *atomic.Int32) {
+	t.Helper()
 	// t.TempDir is past a unix socket path's limit on macOS.
 	dir, err := os.MkdirTemp(socketBase(), "hl")
 	if err != nil {
@@ -108,7 +115,7 @@ func watching(t *testing.T, answers func(n int32) bool) (s *supervisor, socket s
 			var m ops.Msg
 			json.NewDecoder(c).Decode(&m)
 			if answers(asked.Add(1)) {
-				json.NewEncoder(c).Encode(ops.Msg{Status: &ops.Status{Version: "1.2.0"}})
+				json.NewEncoder(c).Encode(ops.Msg{Status: &ops.Status{Version: "1.2.0", Caps: caps}})
 			}
 			go func() {
 				io.Copy(io.Discard, c)
@@ -193,4 +200,28 @@ func TestAnOnlineHostThatStopsAnsweringForAWhileStaysOnline(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestAForwardClosedWithTheStatusUnreadIsPocketdGone(t *testing.T) {
+	dir, err := os.MkdirTemp(socketBase(), "hl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "p.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			time.Sleep(50 * time.Millisecond)
+			c.Close()
+		}
+	}()
+	if _, err := status(socket, "", time.Second); !errors.Is(err, errClosed) {
+		t.Fatalf("err = %v", err)
+	}
 }

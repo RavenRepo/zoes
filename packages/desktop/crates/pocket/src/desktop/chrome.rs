@@ -1,6 +1,7 @@
 use crate::accounts::Key;
-use crate::actions::{ResetZoom, ToggleFocus, ToggleRail, ToggleSidebar, ZoomIn, ZoomOut};
+use crate::actions::{ResetZoom, ToggleFocus, ToggleSidebar, ZoomIn, ZoomOut};
 use crate::desktop::Desktop;
+use crate::desktop::caption::{self, HAS_CAPTION, card_top, strip_shown};
 use crate::removal::{Inspection, Removal};
 use crate::settings::Section;
 use crate::sidebar::column::{changes_dot, has_changes};
@@ -22,17 +23,35 @@ pub enum Screen {
     Settings,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Side {
-    Sessions,
-    Explorer,
-    Changes,
-    PullRequest,
-}
-
 pub use store::Layout;
 
 pub(crate) const SEAM: f32 = 20.;
+
+const INSET: f32 = 8.;
+pub(crate) const CARD_RADIUS: f32 = 12.;
+
+/// The page's own colour: dark pages are glass, so the solid window colour stands in.
+pub(crate) fn card_fill() -> Hsla {
+    if is_dark() { WINDOW_SOLID.into() } else { PAGE.into() }
+}
+
+/// A screen's page, inset and outlined as the panes' card is while the window shows through, where the page's fill alone draws no
+/// edge, and on Windows, whose caption buttons sit in the card's corner as they do on the panes'.
+pub(crate) fn page_frame(page: Div) -> AnyElement {
+    if theme::see_through() || HAS_CAPTION {
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .p(px(INSET))
+            .pt(px(card_top(strip_shown(), INSET)))
+            .child(page.border_1().border_color(SEPARATOR).rounded(px(CARD_RADIUS)))
+            .into_any_element()
+    } else {
+        page.into_any_element()
+    }
+}
 
 /// Where content starts to clear the window's traffic lights, at 100%.
 pub(crate) const LIGHTS: f32 = 91.;
@@ -52,10 +71,9 @@ pub(crate) const HEADER: f32 = 42.;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Column {
     Projects,
-    Sessions,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Overlay {
     Palette,
     AddRepo,
@@ -64,6 +82,27 @@ pub enum Overlay {
     Confirm,
     PairPhone,
     Handoff,
+    NewBot,
+    /// The settings sheet of a bot, by id.
+    BotSettings(String),
+    /// By bot id.
+    DeleteBot(String),
+    /// The merge of a bot worker's PR, by task id, asked once more.
+    MergeBotPr(String),
+    BotFeedback,
+    BotActivity,
+    BotNotes,
+    BotSchedules,
+    BotWelcome,
+    BotSearch,
+    AllThreads,
+    NewThread,
+    WorkerLog(String),
+    WakeEditor,
+    Boat,
+    AddTo,
+    /// The preview of an HTML page the agent left.
+    Preview,
 }
 
 #[derive(Clone)]
@@ -79,6 +118,11 @@ pub enum Confirm {
         path: String,
         dirty: usize,
         lost: usize,
+    },
+    /// A thread or worktree on a machine that can't be reached: it leaves this app, its folder stays there.
+    Forget {
+        project: String,
+        key: String,
     },
     /// `failed`'s teardown failed, so nothing went; deleting anyway deletes `removal` again without teardowns.
     TeardownFailed {
@@ -100,10 +144,10 @@ pub enum Confirm {
     CloseFile(String),
     Quit(usize),
     Relaunch(usize),
+    #[cfg(not(target_os = "macos"))]
+    RestartToUpdate(usize),
     OpenExternal(String),
     DeleteAutomation(String),
-    /// A Software house team, by its id.
-    DeleteTeam(String),
     DeleteTicket(String),
     ResetSection(Section),
     RevokeDevice {
@@ -125,6 +169,11 @@ pub enum Confirm {
         name: String,
         uninstall: bool,
     },
+    /// Removing a Boat machine deletes its sandbox and what's on it.
+    DeleteBoatHost {
+        id: String,
+        name: String,
+    },
     /// Windows' pocketd restarts to update, closing its terminals.
     UpdateHost {
         id: String,
@@ -145,12 +194,22 @@ pub enum Confirm {
         provider: String,
         model: String,
     },
+    /// Takes the chat `agent` back to before its prompt `seq`: OK with its files, the other button the chat alone.
+    /// `preview` is what going back with files does, until pocketd has answered none. With `resend`, an edit of the
+    /// prompt is sent once it has.
+    Rewind {
+        agent: String,
+        seq: i64,
+        preview: Option<agents::checkpoints::Preview>,
+        resend: bool,
+    },
 }
 
 /// The sidebar row whose `⋯` menu is open.
 #[derive(Clone, PartialEq)]
 pub enum RowMenu {
     Project(String),
+    ProjectMerge(String),
     Tree {
         project: String,
         tree: String,
@@ -190,14 +249,34 @@ fn bar_press(click_count: usize, on_control: bool) -> Option<BarPress> {
     }
 }
 
+/// `bar` with the caption buttons at its far end, up to the page's edge, where the window has them; the room before them moves
+/// the window, as the rest of a bar full of controls can't.
+pub(crate) fn with_caption(bar: Div) -> Div {
+    match caption::in_bar() {
+        Some(buttons) => bar.pr_0().child(caption::drag_space(div().w(px(GRIP)).flex_none().self_stretch())).child(buttons.self_stretch()),
+        None => bar,
+    }
+}
+
+const GRIP: f32 = 40.;
+
 pub fn drag_area(d: Div) -> Div {
+    window_drag(d, true)
+}
+
+/// A `drag_area` whose double-click is left to the element, as a strip's empty space expands its pane.
+pub fn move_area(d: Div) -> Div {
+    window_drag(d, false)
+}
+
+fn window_drag(d: Div, zoom: bool) -> Div {
     let disarm = |_: &MouseUpEvent, _: &mut Window, cx: &mut App| cx.set_global(WindowMove(false));
     // Cleared on the way down, so only a control under this press, whose handler runs before ours on the way up, sets it.
     d.capture_any_mouse_down(|_, _, cx| cx.set_global(ui::ControlPress(false)))
-        .on_mouse_down(MouseButton::Left, |ev, window, cx| match bar_press(ev.click_count, cx.global::<ui::ControlPress>().0) {
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| match bar_press(ev.click_count, cx.global::<ui::ControlPress>().0) {
             Some(BarPress::Arm) => cx.set_global(WindowMove(true)),
-            Some(BarPress::Zoom) => window.titlebar_double_click(),
-            None => {}
+            Some(BarPress::Zoom) if zoom => window.titlebar_double_click(),
+            Some(BarPress::Zoom) | None => {}
         })
         .on_mouse_up(MouseButton::Left, disarm)
         .on_mouse_up_out(MouseButton::Left, disarm)
@@ -277,13 +356,6 @@ impl RailToggle {
         match self {
             Self::Hide => "sidebar-collapse",
             Self::Show => "sidebar-expand",
-        }
-    }
-
-    pub(crate) fn tip(self) -> &'static str {
-        match self {
-            Self::Hide => "Hide sidebar",
-            Self::Show => "Show sidebar",
         }
     }
 }
@@ -366,7 +438,6 @@ pub(crate) fn apply_zoom(zoom: f32, window: &mut Window) {
 fn bounds(col: Column) -> (f32, f32) {
     match col {
         Column::Projects => (240., 420.),
-        Column::Sessions => (280., 600.),
     }
 }
 
@@ -478,14 +549,7 @@ impl Desktop {
             .children(toggle)
             .child(crumb)
             .child(div().flex().flex_none().items_center().gap(px(8.)).child(right))
-    }
-
-    pub(crate) fn toggle_rail(&mut self, _: &ToggleRail, _: &mut Window, cx: &mut Context<Self>) {
-        // The panel shows only on the Sessions screen; flipping it elsewhere would surprise on the way back.
-        if self.screen == Screen::Sessions {
-            self.sidebar.update(cx, |s, cx| s.set_panel_open(!s.panel_open(), cx));
-            cx.notify();
-        }
+            .map(with_caption)
     }
 
     pub(crate) fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
@@ -567,6 +631,7 @@ impl Desktop {
             .child(ui::breadcrumb(crumbs))
             .child(ui::meta_row(meta))
             .child(div().ml_auto().flex().flex_none().items_center().gap(px(8.)).child(right))
+            .map(with_caption)
     }
 }
 
@@ -584,16 +649,14 @@ mod tests {
     }
 
     #[test]
-    fn the_projects_sidebar_collapses_once_dragged_under_its_narrowest_and_the_sessions_column_holds_there() {
+    fn the_projects_sidebar_collapses_once_dragged_under_its_narrowest() {
         let projects = [100., 239., 240., 300., 900.].map(|w| dragged(Column::Projects, Layout::Sidebars, w));
         assert_eq!(projects, [Edge::Collapse, Edge::Collapse, Edge::Width(240.), Edge::Width(300.), Edge::Width(420.)]);
-        assert_eq!([100., 900.].map(|w| dragged(Column::Sessions, Layout::Sidebars, w)), [Edge::Width(280.), Edge::Width(600.)]);
     }
 
     #[test]
     fn a_collapsing_sidebar_ignores_the_rest_of_the_drag() {
         assert_eq!([100., 300.].map(|w| dragged(Column::Projects, Layout::Focus, w)), [Edge::Ignore, Edge::Ignore]);
-        assert_eq!(dragged(Column::Sessions, Layout::Focus, 300.), Edge::Width(300.));
     }
 
     #[test]

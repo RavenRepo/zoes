@@ -19,7 +19,7 @@ import (
 
 func TestAnMCPCallWithABadTokenIsRefusedWith401(t *testing.T) {
 	h, _, term, _ := chatClaude(t)
-	url, auth := anywhereOf(t, h, term)
+	url, auth := zoesOf(t, h, term)
 	if got := toolsListStatus(t, url, auth); got != http.StatusOK {
 		t.Fatalf("its own token: status %d", got)
 	}
@@ -32,7 +32,7 @@ func TestAnMCPCallWithABadTokenIsRefusedWith401(t *testing.T) {
 
 func TestAnMCPTokenOfASessionThatClosedIsRefusedWith401(t *testing.T) {
 	h, phone, term, agent := chatClaude(t)
-	url, auth := anywhereOf(t, h, term)
+	url, auth := zoesOf(t, h, term)
 	if got := toolsListStatus(t, url, auth); got != http.StatusOK {
 		t.Fatalf("before it closed: status %d", got)
 	}
@@ -43,7 +43,7 @@ func TestAnMCPTokenOfASessionThatClosedIsRefusedWith401(t *testing.T) {
 
 func TestAnMCPTokenOfASessionStillRunningWorksAfterADayIdle(t *testing.T) {
 	h, _, term, _ := chatClaude(t)
-	url, auth := anywhereOf(t, h, term)
+	url, auth := zoesOf(t, h, term)
 	if got := toolsListStatus(t, url, auth); got != http.StatusOK {
 		t.Fatalf("fresh: status %d", got)
 	}
@@ -65,7 +65,7 @@ func TestAnMCPTokenOfASessionStillRunningWorksAfterADayIdle(t *testing.T) {
 
 func TestAStartThatResumesNoAgentsRevokesTheTokensOfTheSessionsItClosesAndRemovesTheirConfig(t *testing.T) {
 	h, _, term, _ := chatClaude(t)
-	before, auth := anywhereOf(t, h, term)
+	before, auth := zoesOf(t, h, term)
 
 	h.Restart()
 
@@ -85,7 +85,7 @@ func TestAToolCallOverTheCallersAccessIsRefusedAsForbidden(t *testing.T) {
 		t.Fatalf("got %s", broader.Raw)
 	}
 	args, _ := json.Marshal(map[string]string{"threadId": broader.AgentID, "message": "hello from below"})
-	phone.Prompt(parent, "mcp anywhere_thread_send "+string(args))
+	phone.Prompt(parent, "mcp zoes_thread_send "+string(args))
 	phone.WaitFor("the refusal", saysAbout(parent, `"code":"forbidden"`, "broader than this session"))
 	if got := timelineOf(phone, broader.AgentID); len(got) != 0 {
 		t.Fatalf("the session above it got %q", got)
@@ -117,6 +117,65 @@ func TestAnUpgradeKeepsTheMCPPortAndAChildLaunchedBeforeItStillCallsATool(t *tes
 	if !said {
 		again.WaitFor("the child's tool result", result)
 	}
+}
+
+func TestAnUpgradeKeepsTheZoesToolsOfAChatCodexThatKeepsItsFirstTokenAndItsCloseRevokesThem(t *testing.T) {
+	h, _, term, parent := chatCodex(t, nil)
+	url, auth := codexZoesOf(t, h)
+
+	h.Upgrade()
+
+	again := h.Owner()
+	capabilities := saysAbout(parent, "echo: ", "agents")
+	said := false
+	h.eventually("the capabilities after the upgrade", func() bool {
+		again.Prompt(parent, "mcp orchestrator_capabilities")
+		return again.WaitFor("the prompt's answer", func(m Message) bool {
+			said = said || capabilities(m)
+			return m.ID == "prompt-mcp orchestrator_capabilities" && (m.Type == "ack" || m.Type == "error")
+		}).Type == "ack"
+	})
+	if !said {
+		again.WaitFor("the capabilities", capabilities)
+	}
+	again.Prompt(parent, `mcp delegate_task {"task":"write the tests","title":"Tests"}`)
+	settledAndWoken(h, again, parent, "completed")
+
+	h.Ops().Send(ops.Msg{Op: "close", ID: term})
+	again.WaitStatus(parent, "closed")
+	h.eventually("its first token revoked", func() bool { return toolsListStatus(t, url, auth) == http.StatusUnauthorized })
+	if n := liveTokens(t, h, term); n != 0 {
+		t.Fatalf("%d of its tokens still live after close", n)
+	}
+}
+
+func codexZoesOf(t *testing.T, h *Harness) (url, auth string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(h.Home, ".codex-fake", "mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]struct {
+		URL     string            `json:"url"`
+		Headers map[string]string `json:"http_headers"`
+	}
+	json.Unmarshal(raw, &cfg)
+	s := cfg["mcp_servers.zoes"]
+	return s.URL, s.Headers["Authorization"]
+}
+
+func liveTokens(t *testing.T, h *Harness, terminal string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(h.Home, "state", "orchestrator.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM tokens WHERE session_id = ? AND revoked = 0`, terminal).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 func mcpPort(t *testing.T, h *Harness) int {

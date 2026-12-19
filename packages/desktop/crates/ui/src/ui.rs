@@ -1,14 +1,33 @@
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::PathBuf;
 use theme::*;
 
+mod bot_face;
+mod change_size;
 pub mod ease;
+pub mod mascot;
+mod morph;
 pub mod nested_scroll;
+mod own_view;
 mod scramble;
+mod segmented_control;
+mod source_chip;
 mod status_pill;
+mod step_mark;
+mod switch;
+pub use bot_face::{Eyes, Face, FaceTone, Light, bot_face};
+pub use change_size::change_size;
+pub use mascot::{Acc, Body, Look, Mood, hopping, mascot};
+pub use morph::{MORPH, morph};
+pub use own_view::{OwnView, own_view};
 pub use scramble::{scramble, scramble_duration};
+pub use segmented_control::{segmented_control, segmented_control_with};
+pub use source_chip::source_chip;
 pub use status_pill::{StatusMark, status_pill};
+pub use step_mark::{StepMark, step_mark};
+pub use switch::switch;
 
 pub fn shadow(color: impl Into<Hsla>, y: f32, blur: f32) -> BoxShadow {
     BoxShadow { color: color.into(), offset: point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset: false }
@@ -53,17 +72,17 @@ pub fn page<E: Styled>(e: E) -> E {
     e.bg(PAGE)
 }
 
-/// Translucent chrome for the rail and sidebar column, split from the next pane by a hairline.
+/// Translucent chrome for the rail and sidebar column.
 pub fn side<E: Styled>(e: E) -> E {
-    e.bg(SIDE).border_r(px(0.5)).border_color(SEPARATOR)
+    e.bg(SIDE)
 }
 
-/// How opaque a menu is over the user's background image: the faint glass tint would leave the picture under its text.
+/// How opaque a menu is over the user's background image.
 const POPOVER_OVER_IMAGE: f32 = 0.65;
 
 /// Floating menus and popovers.
 pub fn pop<E: Styled>(e: E) -> E {
-    // Only the Metal renderer blurs; elsewhere the faint glass tint would leave the menu see-through.
+    // Only the Metal renderer blurs; elsewhere the glass tint would leave the menu see-through.
     let e = match (cfg!(target_os = "macos"), image_behind(), is_dark()) {
         (true, true, _) => e.bg(Hsla::from(POPOVER).opacity(POPOVER_OVER_IMAGE)).backdrop_blur(px(POPOVER_BLUR)),
         (true, false, true) => e.bg(POPOVER_GLASS).backdrop_blur(px(POPOVER_BLUR)),
@@ -75,10 +94,10 @@ pub fn pop<E: Styled>(e: E) -> E {
 /// How opaque a sheet stays where it blurs, so its text never fights what's behind.
 const SHEET_OPACITY: f32 = 0.92;
 
-/// Modals and sheets: `pop`'s shape with a stronger tint over the blur.
+/// Modals and sheets: `pop`'s shape and dark glass, with a stronger tint in light.
 pub fn sheet<E: Styled>(e: E) -> E {
     let e = if cfg!(target_os = "macos") && (image_behind() || is_dark()) {
-        let tint = if is_dark() { Hsla::from(WINDOW_SOLID).opacity(0.55) } else { Hsla::from(POPOVER).opacity(SHEET_OPACITY) };
+        let tint = if is_dark() { POPOVER_GLASS.into() } else { Hsla::from(POPOVER).opacity(SHEET_OPACITY) };
         e.bg(tint).backdrop_blur(px(POPOVER_BLUR))
     } else {
         e.bg(POPOVER)
@@ -102,6 +121,30 @@ pub fn dropdown(top: f32, menu: impl IntoElement) -> Div {
 /// A `dropdown` hung from its parent's right edge.
 pub fn dropdown_right(top: f32, menu: impl IntoElement) -> Div {
     div().absolute().top(px(top)).right_0().child(deferred(anchored().anchor(Anchor::TopRight).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(1))
+}
+
+/// A pane's + menu coming in: a .14s fade and, for the design's scale from .96, a 4px drop over .18s, which GPUI can't scale; reduced motion only fades, over .12s.
+pub fn menu_pop_in<E: Styled + IntoElement + 'static>(id: impl Into<ElementId>, menu: E, reduce_motion: bool) -> AnimationElement<E> {
+    let total = if reduce_motion { 120. } else { 180. };
+    let (fade, settle) = (ease::cubic_bezier(0., 0., 0.58, 1.), ease::cubic_bezier(0.23, 1., 0.32, 1.));
+    menu.with_animation(id, Animation::new(std::time::Duration::from_millis(total as u64)), move |e, t| {
+        if reduce_motion {
+            return e.opacity(fade(t));
+        }
+        e.opacity(fade(t * total / 140.)).mt(px(-4. * (1. - settle(t))))
+    })
+}
+
+/// `menu_pop_in` backwards, for a menu on its way out.
+pub fn menu_pop_out<E: Styled + IntoElement + 'static>(id: impl Into<ElementId>, menu: E, reduce_motion: bool) -> AnimationElement<E> {
+    let total = if reduce_motion { 120. } else { 180. };
+    let (fade, settle) = (ease::cubic_bezier(0., 0., 0.58, 1.), ease::cubic_bezier(0.23, 1., 0.32, 1.));
+    menu.with_animation(id, Animation::new(std::time::Duration::from_millis(total as u64)), move |e, t| {
+        if reduce_motion {
+            return e.opacity(1. - fade(t));
+        }
+        e.opacity(1. - fade(t * total / 140.)).mt(px(-4. * settle(t)))
+    })
 }
 
 /// Translucent chrome for floating buttons and groups.
@@ -166,7 +209,7 @@ pub fn button(id: impl Into<ElementId>, v: Variant, icon_name: Option<&str>, lab
             .active(|s| s.opacity(0.85)),
         Variant::Secondary => d.bg(FILL_3).font_weight(FontWeight::MEDIUM).hover(|s| s.bg(FILL_4)).active(|s| s.opacity(0.85)),
         Variant::Ghost => d.font_weight(FontWeight::MEDIUM).hover(|s| s.bg(FILL_3)).active(|s| s.bg(FILL_4)),
-        Variant::Danger => d.bg(FAILED).font_weight(FontWeight::SEMIBOLD).active(|s| s.opacity(0.85)),
+        Variant::Danger => d.bg(DANGER).font_weight(FontWeight::SEMIBOLD).active(|s| s.opacity(0.85)),
     };
     d.children(icon_name.map(|n| icon(n, 14., v.fg()))).child(label)
 }
@@ -304,6 +347,40 @@ pub fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
     }))
 }
 
+/// `segmented` as a pane's head carries it: smaller, and the picked item filled rather than raised.
+pub fn segmented_compact<V: 'static, T: Copy + PartialEq + 'static>(
+    items: Vec<(T, &'static str)>,
+    active: T,
+    on: impl Fn(&mut V, T, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) -> Div {
+    let on = std::rc::Rc::new(on);
+    div().p(px(2.)).flex().flex_none().rounded(px(8.)).bg(FILL_1).children(items.into_iter().enumerate().map(|(i, (v, label))| {
+        let on = on.clone();
+        let selected = v == active;
+        div()
+            .id(("segment", i))
+            .h(px(24.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .text_color(if selected { TEXT } else { TEXT_2 })
+            .when(selected, |d| d.bg(FILL_3))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on(this, v, cx)))
+            .child(label)
+    }))
+}
+
+/// A chevron pointing right, turned down when `open`.
+pub fn disclosure(open: bool, size: f32, color: Token) -> Svg {
+    icon("chevron-right", size, color).when(open, |i| i.with_transformation(Transformation::rotate(radians(std::f32::consts::FRAC_PI_2))))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum State {
     NeedsYou,
@@ -358,7 +435,10 @@ pub fn tone(state: State) -> Option<Tone> {
 
 pub fn glyph(id: impl Into<ElementId>, t: Tone) -> AnyElement {
     match t.glyph {
-        Glyph::Spinner => gradient_spinner(id, 11.).into_any_element(),
+        Glyph::Spinner => {
+            let id = id.into();
+            own_view(id.clone(), move || gradient_spinner(id.clone(), 11.).into_any_element()).into_any_element()
+        }
         Glyph::Matrix => dot_matrix(11., t.mark, MATRIX_FULL).into_any_element(),
         Glyph::Cross => dot_matrix(11., t.mark, MATRIX_CROSS).into_any_element(),
     }
@@ -573,6 +653,14 @@ pub fn chevron(id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
 /// A row's status mark: its status's glyph.
 pub fn indicator(id: impl Into<ElementId>, state: Option<State>) -> Option<AnyElement> {
     tone(state?).map(|t| glyph(id, t))
+}
+
+/// A tab's status mark, none while nothing runs; `still` holds the working pulse.
+pub fn status_mark(id: impl Into<ElementId>, state: Option<State>, still: bool) -> Option<AnyElement> {
+    Some(match state.and_then(tone)? {
+        Tone { glyph: Glyph::Spinner, .. } if still => gradient_still(11.).into_any_element(),
+        t => glyph(id, t),
+    })
 }
 
 /// A folded row's status glyph, preceded by how many share that status when more than one.
@@ -922,12 +1010,12 @@ pub fn status_label(id: impl Into<ElementId>, state: State, stats: bool) -> Div 
 pub fn git_color(letter: char) -> Token {
     match letter {
         'A' => SUCCESS_TEXT,
-        'D' => FAILED,
-        _ => MODIFIED,
+        'D' => FAILED_TEXT,
+        _ => WAITING,
     }
 }
 
-/// `git` tints the name; only a file also shows the letter, as a folder's is drawn from what's inside it.
+/// `git` tints the name: a folder's is drawn from what's inside it, and a deleted file's is struck through.
 #[expect(clippy::too_many_arguments, reason = "a view helper takes each part it draws")]
 pub fn tree_row(
     id: impl Into<ElementId>,
@@ -939,28 +1027,39 @@ pub fn tree_row(
     touched: bool,
     git: Option<char>,
 ) -> Stateful<Div> {
+    let indent = if folder { 6. } else { 26. } + depth as f32 * 14.;
+    let tint = match git {
+        Some(_) if folder => WAITING,
+        Some(g) => git_color(g),
+        None => TEXT_BODY,
+    };
     div()
         .id(id)
-        .h(px(28.))
-        .pl(px(8. + depth as f32 * 16.))
+        .w_full()
+        .h(px(26.))
+        .pl(px(indent))
         .pr(px(10.))
         .flex()
         .flex_none()
         .items_center()
         .gap(px(6.))
-        .rounded(px(8.))
+        .rounded(px(7.))
         .cursor_pointer()
-        .text_size(px(13.5))
-        .when(selected, |d| d.bg(ACCENT_BG).font_weight(FontWeight::SEMIBOLD))
-        .when(!selected, |d| d.font_weight(FontWeight(450.)).hover(|s| s.bg(FILL_2)))
-        .child(div().w(px(12.)).flex().when(folder, |d| d.child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., TEXT_4))))
-        .child(file_icon(&label, folder, open, 16.))
-        .child(div().flex_1().truncate().when_some(git, |d, g| d.text_color(git_color(g))).child(label))
-        .when(touched, |d| d.child(dot(6., AGENT_CODEX)))
-        .children(
-            git.filter(|_| !folder)
-                .map(|g| div().font_family(MONO).text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(git_color(g)).child(g.to_string())),
+        .text_size(px(12.5))
+        .when(selected, |d| d.bg(FILL_3))
+        .when(!selected, |d| d.hover(|s| s.bg(FILL_1)).active(|s| s.bg(FILL_3)))
+        .when(folder, |d| d.child(div().w(px(14.)).flex().flex_none().justify_center().child(disclosure(open, 12., TEXT_4))))
+        .child(file_icon(&label, folder, open, 15.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(if selected && git.is_none() { TEXT } else { tint })
+                .when(!folder && git == Some('D'), |d| d.line_through())
+                .child(label),
         )
+        .when(touched, |d| d.child(dot(6., AGENT_CODEX)))
 }
 
 /// An on/off control that turns green when on. Its knob slides when `on` flips, and sits still when it first shows.
@@ -1189,10 +1288,12 @@ pub fn scrim(id: impl Into<ElementId>) -> Stateful<Div> {
     div().id(id).absolute().inset_0().bg(SCRIM).occlude()
 }
 
-/// Sheet with a title and close button, horizontally centred `top` pixels from the window's top.
+/// Sheet with a title and close button, horizontally centred `top` pixels from the window's top. It stops short of the
+/// window's bottom; a body part with `min_h_0` gives up its height to keep it there. What still doesn't fit is clipped,
+/// so no control sits outside the sheet where a click would also reach the scrim and close it.
 pub fn modal(title: &str, width: f32, top: f32, close: Stateful<Div>, body: impl IntoIterator<Item = AnyElement>) -> Div {
-    div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(
-        sheet(div().w(px(width)).pt(px(22.)).px(px(24.)).pb(px(20.)).flex().flex_col().gap(px(16.)))
+    div().absolute().top(px(top)).bottom(px(24.)).left_0().right_0().flex().justify_center().items_start().child(
+        sheet(div().w(px(width)).max_h_full().overflow_hidden().pt(px(22.)).px(px(24.)).pb(px(20.)).flex().flex_col().gap(px(16.)))
             .rounded(px(R_DIALOG))
             .occlude()
             .child(div().flex().items_center().child(div().flex_1().text_size(px(20.)).font_weight(FontWeight::BOLD).child(title.to_string())).child(close))
@@ -1299,6 +1400,11 @@ pub fn danger_row(id: impl Into<ElementId>, icon_name: &str, label: &str) -> Sta
 
 /// A menu row choosing `label`, led by `lead`; the chosen one is checked.
 pub fn menu_pick(id: impl Into<ElementId>, lead: impl IntoElement, label: &str, chosen: bool) -> Stateful<Div> {
+    menu_pick_inert(id, lead, label, chosen).cursor_pointer().hover(|s| s.bg(FILL_2))
+}
+
+/// A `menu_pick` row that can't be picked: no pointer, no hover.
+pub fn menu_pick_inert(id: impl Into<ElementId>, lead: impl IntoElement, label: &str, chosen: bool) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(32.))
@@ -1308,9 +1414,7 @@ pub fn menu_pick(id: impl Into<ElementId>, lead: impl IntoElement, label: &str, 
         .items_center()
         .gap(px(10.))
         .rounded(px(8.))
-        .cursor_pointer()
         .text_size(px(13.5))
-        .hover(|s| s.bg(FILL_2))
         .child(div().w(px(14.)).flex().flex_none().justify_center().child(lead))
         .child(div().flex_1().min_w_0().truncate().child(label.to_string()))
         .when(chosen, |d| d.child(icon("check", 13., TEXT_2)))
@@ -1392,10 +1496,22 @@ pub fn worktree_row(id: impl Into<ElementId>, icon_name: &str, label: impl IntoE
 
 /// A top-level sidebar destination: its icon sits in the project mark's column.
 pub fn nav_row(id: impl Into<ElementId>, icon_name: &str, label: &str, selected: bool) -> Stateful<Div> {
+    nav_row_with(id, icon_name, label.to_string(), selected)
+}
+
+/// A nav row whose label is any element, such as a rename field.
+pub fn nav_row_with(id: impl Into<ElementId>, icon_name: &str, label: impl IntoElement, selected: bool) -> Stateful<Div> {
+    nav_row_led(id, None, icon_name, label, selected)
+}
+
+/// A nav row led by an element before its icon, in the slot a bot row's chevron takes: a fold's chevron, so the row
+/// folds from its left.
+pub fn nav_row_led(id: impl Into<ElementId>, lead: Option<AnyElement>, icon_name: &str, label: impl IntoElement, selected: bool) -> Stateful<Div> {
     sidebar_row(id, selected)
         .text_color(if selected { TEXT } else { TEXT_2 })
+        .children(lead)
         .child(mark_slot(icon(icon_name, 15., if selected { TEXT } else { TEXT_3 })))
-        .child(div().flex_1().min_w_0().truncate().child(label.to_string()))
+        .child(div().flex_1().min_w_0().truncate().child(label))
 }
 
 pub fn menu_chip(id: &'static str, open: bool) -> Stateful<Div> {
@@ -1450,6 +1566,14 @@ pub fn failure(message: String, detail: String) -> Div {
         .when(!detail.is_empty(), |d| d.child(div().font_family(MONO).text_size(px(12.)).text_color(TEXT_2).child(detail)))
 }
 
+/// How round a bot proposal card is.
+pub const CARD_RADIUS: f32 = 9.;
+
+/// A bot proposal card's surface, before what it shows.
+pub fn card(id: impl Into<ElementId>) -> Stateful<Div> {
+    div().id(id).px(px(10.)).py(px(9.)).rounded(px(CARD_RADIUS)).bg(SURFACE).shadow(row_shadow())
+}
+
 /// A small outlined tag on a card: its PR, its diff.
 pub fn card_pill() -> Div {
     div()
@@ -1486,6 +1610,22 @@ pub fn empty_hint(hint: &'static str) -> Div {
         .line_height(px(18.))
         .text_color(TEXT_4)
         .child(hint)
+}
+
+/// The agent at work in Bot Home's Activity, where a person's avatar would go.
+pub fn agent_avatar(id: impl Into<ElementId>, provider: &str, name: String) -> Stateful<Div> {
+    let name = SharedString::from(name);
+    div()
+        .id(id)
+        .size(px(18.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(9.))
+        .bg(FILL_2)
+        .child(theme::provider_icon(provider, 11., TEXT_2))
+        .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
 }
 
 /// A card's small action button.

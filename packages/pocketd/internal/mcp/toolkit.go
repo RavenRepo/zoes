@@ -8,9 +8,14 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
+	"pocketd/internal/board"
+	"pocketd/internal/botstore"
+	"pocketd/internal/browser"
 	"pocketd/internal/orch"
 	"pocketd/internal/proto"
+	"pocketd/internal/timeline"
 )
 
 // AgentKind is one agent pocketd can run, as the tools describe it.
@@ -51,6 +56,28 @@ type Host interface {
 	// PR is the pull request of the branch checked out at tree, as gh last told, asking gh within ctx for a
 	// tree it never told of; nil when it told none.
 	PR(ctx context.Context, tree string) *proto.PR
+	// Record puts a card on session's live timeline.
+	Record(session string, e timeline.Event) error
+	// BotStore is the bots, groups and drafts; nil on a host with no bots.
+	BotStore() *botstore.Store
+	// EndHome ends botID's Home chat once its current turn is over, and a new one starts in its place.
+	EndHome(ctx context.Context, botID string) error
+	// KickoffBot starts the first turn of botID, a bot just made.
+	KickoffBot(botID string) error
+	// Board is where bots file tickets; nil on a host with no Board.
+	Board() Board
+	// BotProject is the main checkout of the project run works in, else of its bot's project; "" when this Mac lists
+	// neither.
+	BotProject(run botstore.Run) string
+}
+
+// Board is the Board's tickets, as bots file and read them.
+type Board interface {
+	File(f board.Filing, now time.Time) (proto.Ticket, bool, error)
+	Snapshot() ([]proto.Ticket, int)
+	Comment(id, request, author, body string, files []proto.CommentFileUpload, now time.Time) error
+	Save(t proto.Ticket, start bool, now time.Time) (proto.Ticket, error)
+	Log(id, actor, kind, value string, now time.Time) error
 }
 
 type Environment struct {
@@ -76,10 +103,13 @@ type Schedules interface {
 
 // Call is one tool call: who made it and with what.
 type Call struct {
-	Host   Host
-	Grant  Grant
-	Caller proto.AgentSummary
-	Args   json.RawMessage
+	Browser *browser.Bridge
+	Context context.Context
+	Host    Host
+	Grant   Grant
+	Caller  proto.AgentSummary
+	Args    json.RawMessage
+	Pages   string
 }
 
 func (c *Call) args(v any) error {
@@ -100,29 +130,42 @@ type Tool struct {
 	Run         func(ctx context.Context, c *Call) (any, error)
 }
 
-// Direct tools are listed from the start; tool_search loads the others.
-var Direct = []string{"orchestrator_capabilities", "delegate_task", "task_status", "tool_search"}
+// Direct tools are listed from the start. The browser is also listed up
+// front, but remains searchable for clients that defer their own tool lists.
+var Direct = []string{"orchestrator_capabilities", "delegate_task", "task_status", "tool_search", "html_render", "request_secret", "use_secret"}
 
-// DirectOnly are the blocking tools on Codex's second server.
-var DirectOnly = []string{"anywhere_thread_wait", "delegate_task"}
+var browserNames = func() []string {
+	var names []string
+	for _, tool := range browserTools() {
+		names = append(names, tool.Name)
+	}
+	return names
+}()
+
+// Codex exposes these tools outside code mode and deferred search. Its
+// configuration excludes the same names from the regular server.
+var DirectOnly = slices.Concat([]string{"zoes_thread_wait", "delegate_task", "request_secret", "use_secret"}, browserNames)
 
 // Toolkit holds the tools and which ones each session has loaded.
 type Toolkit struct {
 	Host  Host
 	tools map[string]Tool
+	// Pages is where html_render keeps the pages it writes.
+	Pages   string
+	Browser *browser.Bridge
 
 	mu     sync.Mutex
 	loaded map[string]map[string]bool // by terminal
 }
 
 func NewToolkit(h Host) *Toolkit {
-	k := &Toolkit{Host: h, tools: map[string]Tool{}, loaded: map[string]map[string]bool{}}
+	k := &Toolkit{Browser: &browser.Bridge{}, Host: h, tools: map[string]Tool{}, loaded: map[string]map[string]bool{}}
 	for _, t := range allTools() {
 		k.tools[t.Name] = t
 	}
 	// Call answers tool_search itself; this entry only lists it.
 	k.tools["tool_search"] = Tool{Name: "tool_search", Group: "A",
-		Description: "Find Zoes's other orchestrator tools by what you want to do (send to a thread, read a thread, schedules, queue, fork). The tools found are listed for this session from then on.",
+		Description: "Find Zoes's other orchestrator tools by what you want to do (send to a thread, read a thread, schedules, queue, fork, browser). The tools found are listed for this session from then on.",
 		Schema:      `{"type":"object","required":["query"],"properties":{"query":{"type":"string"}}}`}
 	return k
 }
@@ -135,10 +178,11 @@ type listed struct {
 
 // List is what terminal's session sees in tools/list.
 func (k *Toolkit) List(terminal string, direct bool) []listed {
-	names := slices.Clone(Direct)
+	var names []string
 	if direct {
 		names = slices.Clone(DirectOnly)
 	} else {
+		names = slices.Concat(Direct, browserNames)
 		k.mu.Lock()
 		for n := range k.loaded[terminal] {
 			if !slices.Contains(names, n) {
@@ -175,7 +219,7 @@ func (k *Toolkit) Call(ctx context.Context, g Grant, name string, args json.RawM
 		}
 		changed := false
 		for _, t := range found {
-			if !k.loaded[g.Terminal][t.Name] {
+			if !slices.Contains(browserNames, t.Name) && !k.loaded[g.Terminal][t.Name] {
 				k.loaded[g.Terminal][t.Name], changed = true, true
 			}
 		}
@@ -186,11 +230,17 @@ func (k *Toolkit) Call(ctx context.Context, g Grant, name string, args json.RawM
 		}
 		return success(map[string]any{"tools": res, "note": "These tools are now listed for this session; call them directly."}), changed
 	}
-	t, ok := k.tools[name]
+	// Sessions started before the rename still hold the old names.
+	known := name
+	if rest, old := strings.CutPrefix(name, "anywhere_"); old {
+		known = "zoes_" + rest
+	}
+	t, ok := k.tools[known]
 	if !ok {
 		return failure(&orch.Failure{Code: orch.CodeNotFound, Message: "Unknown tool " + name}), false
 	}
-	out, err := t.Run(ctx, &Call{Host: k.Host, Grant: g, Caller: caller, Args: args})
+	ctx = orch.AgentContext(ctx)
+	out, err := t.Run(ctx, &Call{Context: ctx, Host: k.Host, Grant: g, Caller: caller, Args: args, Pages: k.Pages, Browser: k.Browser})
 	if err != nil {
 		return failure(err), false
 	}

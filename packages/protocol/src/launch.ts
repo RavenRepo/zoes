@@ -15,6 +15,10 @@ export const ProviderId = Schema.Literal(
   "fx",
   "hermes",
   "antigravity",
+  "copilot",
+  "kimi",
+  "cline",
+  "vibe",
 );
 export type ProviderId = typeof ProviderId.Type;
 
@@ -73,6 +77,9 @@ export const ProviderInfo = Schema.Struct({
   chat: Schema.optional(ChatCaps),
   // It runs every tool without asking, so its access is always full. Sent only when true.
   neverAsks: Schema.optional(Schema.Boolean),
+  // How a bot runs on it: "hook" (pocketd's guard runs before each tool call) or "ask" (no guard, so a bot on it
+  // runs at Ask at most). Absent: it runs no bots yet.
+  bots: Schema.optional(Schema.Literal("hook", "ask")),
 });
 export type ProviderInfo = typeof ProviderInfo.Type;
 

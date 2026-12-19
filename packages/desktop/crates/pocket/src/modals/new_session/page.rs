@@ -2,8 +2,10 @@ use super::{NewForm, NewFormEvent, Target};
 use crate::chat::composer::drop_zone;
 use crate::chat::composer::send_button::send_button;
 use crate::chat::composer::suggest::{Press, launch_list};
+use crate::chat::composer::voice;
 use crate::composer::Frame;
 use crate::composer::rich::rich_keys;
+use crate::composer::well::{chevron, context_row, well};
 use crate::field::{self, with_field};
 use chat::Action;
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
@@ -150,13 +152,15 @@ impl Render for NewForm {
             ),
             None => (!scratch && f.target() == Target::Worktree).then(|| self.branch_select(side, cx)),
         };
-        let link = (!scratch && pr.is_none() && side.opens).then(|| self.pr_select(cx));
+        let here = self.here.is_some();
+        let link = (!scratch && !here && pr.is_none() && side.opens).then(|| self.pr_select(cx));
         let prompt = &self.prompt;
         let empty = prompt.read(cx).value().trim().is_empty() && !self.composer.read(cx).draft.sends_without_text() && self.tickets.is_empty();
         let typing = !empty || prompt.read(cx).focus_handle(cx).is_focused(window);
-        let ready = self.ready() && side.blocker.is_none();
-        let send = send_button("form-start".into(), Action::Send, empty, !ready)
-            .when(ready && !empty, |d| d.on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NewFormEvent::Start))));
+        let ready = self.ready() && side.blocker.is_none() && side.preparation.as_ref().is_none_or(|p| matches!(p.phase, agents::setup::Phase::Ready(_)));
+        let dictating = side.composer.read(cx).voice.owns(&voice::Target::Prompt(prompt.clone()));
+        let send = send_button("form-start".into(), Action::Send, empty, !ready || dictating)
+            .when(ready && !empty && !dictating, |d| d.on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NewFormEvent::Start))));
         let pill = pr.map(|n| {
             let unlink = div()
                 .id("pr-unlink")
@@ -192,6 +196,8 @@ impl Render for NewForm {
         let textarea = Textarea::new(&self.prompt);
         let trailing = link.map(IntoElement::into_any_element).into_iter().collect();
         let cards = self.ticket_cards(cx);
+        let voice =
+            voice::control(&side.composer, &side.composer.read(cx).voice, voice::Target::Prompt(self.prompt.clone()), "form-mic".into(), cx.reduce_motion());
         let frame = Frame {
             project: f.repo.clone(),
             typing,
@@ -200,6 +206,7 @@ impl Render for NewForm {
             pills: pill.into_iter().collect(),
             cards,
             trailing,
+            voice,
             send,
         };
         let composer = self.composer.update(cx, |c, cx| c.frame(textarea, frame, cx));
@@ -217,25 +224,17 @@ impl Render for NewForm {
         );
         let composer = self.suggest_keys(composer, cx);
         let composer = rich_keys(&self.prompt, composer, cx).children(list);
-        let image = side.background.is_some();
-        let veiled = |pill: Div| if image { div().rounded(px(8.)).bg(field::veil()).child(pill) } else { pill };
-        let (machine, project, checkout, branch) = (veiled(machine), veiled(project), checkout.map(veiled), branch.map(|b| veiled(b).min_w_0()));
         let error = f.reply.error.clone().map(|(message, detail)| ui::failure(message, detail).w_full().max_w(px(600.)).mt(px(10.)));
-        let footer = div()
-            .w_full()
-            .max_w(px(600.))
-            .mt(px(10.))
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .text_size(px(13.))
-            .child(machine)
-            .child(div().text_color(TEXT_4).child("·"))
-            .child(project)
-            .when(!scratch, |d| d.child(div().text_color(TEXT_4).child("·")))
-            .children(checkout)
-            .children(branch)
-            .when(!side.idle, |d| d.child(div().ml_auto().text_size(px(12.)).text_color(TEXT_4).whitespace_nowrap().child("esc to cancel")));
+        let composer = if here {
+            composer
+        } else {
+            let left = [Some(project.into_any_element()), branch.is_some().then(chevron), branch.map(IntoElement::into_any_element)];
+            let right = [Some(machine.into_any_element()), checkout.map(IntoElement::into_any_element)];
+            // Over a background image the well's own tint would let the picture through.
+            well(context_row(left.into_iter().flatten(), right.into_iter().flatten()), composer).when(side.background.is_some(), |d| d.bg(field::veil()))
+        };
+        let escape =
+            (!side.idle).then(|| div().w_full().max_w(px(600.)).mt(px(8.)).flex().justify_end().text_size(px(12.)).text_color(TEXT_4).child("esc to cancel"));
         let content = div()
             .flex()
             .flex_col()
@@ -243,7 +242,7 @@ impl Render for NewForm {
             .child(div().text_size(px(21.)).line_height(px(25.)).font_weight(FontWeight::SEMIBOLD).text_color(TEXT).child("What should we build next?"))
             .child(div().w_full().max_w(px(600.)).mt(px(20.)).child(composer))
             .children(error)
-            .child(footer)
+            .children(escape)
             .children(notice);
         let background = side.background.clone();
         let prompt = self.prompt.clone();

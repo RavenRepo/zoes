@@ -1,16 +1,17 @@
-use crate::actions::{ToggleFocus, ToggleRail, ToggleSidebar, TreeMenuArrow};
+use crate::actions::{ToggleFocus, ToggleSidebar, TreeMenuArrow};
 use crate::add_to_chat::Quote;
 use crate::chat::composer::suggest::Prompt;
 use crate::chat::tool_row::{self, Tools};
 use crate::composer::{Held, Menu};
 use crate::creating::Create;
 use crate::desktop::Desktop;
-use crate::desktop::chrome::{Confirm, Layout, Overlay, RowMenu, Screen, Side};
+use crate::desktop::chrome::{Confirm, Layout, Overlay, RowMenu, Screen};
 use crate::explorer::menu::{Arrow, TreeMenu};
 use crate::explorer::toast::Notice;
 use crate::git_ui::diff::At;
 use crate::git_ui::graph::Graph;
 use crate::git_ui::pull_request::PrView;
+use crate::machines::MachineFilter;
 use crate::modals::new_session::picker::Picker;
 use crate::settings::Section;
 use crate::sidebar::header::HeaderMenu;
@@ -29,25 +30,35 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use workspace::{Doc, Tab};
 
-type Step = fn(&mut Desktop, &mut Window, &mut Context<Desktop>);
+mod bots;
 
-/// The first brand pair, with grain.
-fn brand_pair() -> store::prefs::sidebar::SpaceLook {
-    let colours = theme::wash::page(1)[0].iter().map(|c| crate::spaces::wash::colour(theme::wash::Dot::from_hls(*c))).collect();
-    store::prefs::sidebar::SpaceLook { colours, intensity: 0.55, grain: 0.3, ..Default::default() }
-}
+type Step = fn(&mut Desktop, &mut Window, &mut Context<Desktop>);
 
 const RICH: &str = "Plan for the **parser** fix, see https://docs.rs/nom and [the notes](https://example.com/notes):\n- [x] read `lexer.rs`\n- [ ] rewrite _tokenize_\n  1. keep ~~the old path~~\n  2. add tests\n> ship behind a flag\n```rust\nfn quiet() {}\n```";
 /// Short enough for its bubble to show whole.
 const RICH_SENT: &str = "Fix the **parser**, see [the notes](https://example.com/notes)\n- [x] read `lexer.rs`\n```rust\nfn quiet() {}\n```";
+/// A bot's summary as CodeRabbit writes it: SVG buttons and icons, folds, a table with `<br>`, and checkboxes behind HTML comments.
+const BOT_COMMENT: &str = "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n<a href=\"https://app.coderabbit.ai/change-stack\"><picture><img src=\"https://storage.googleapis.com/x/explain-change.svg\" alt=\"Explain Change →\" height=\"32\"></picture></a>\n\nNo actionable comments were generated in the recent review.\n\n<details>\n<summary><strong>Walkthrough</strong></summary>\n<dl>\n<dd>\n<br>\n\n**Changes: Host onboarding**\n\n|Layer / File(s)|Summary|\n|:---|:---|\n|**Host connection fallback** <br> `packages/pocketd/internal/hosts/*`|pocketd detects SSH socket-forward refusals and retries using TCP forwarding.|\n|**CLI host add** <br> `packages/pocketd/cmd/pocketd/*`|The CLI adds `host add` with alias lookup and a three-minute timeout.|\n\n</dd>\n</dl>\n</details>\n\n**Change:** Feature · **Severity of issue fixed:** Medium\n<details>\n<summary><strong>Merge Risk:</strong> <strong><picture><img src=\"https://storage.googleapis.com/x/risk-16.svg\" width=\"16\" height=\"16\" alt=\"\"></picture> Minimal</strong> · up to <code>83919</code></summary>\n\n[View Merge Risk details in Change Stack](https://app.coderabbit.ai/change-stack)\n</details>\n<details>\n<summary><strong>Finishing Touches</strong></summary>\n<details open>\n<summary><strong>Generate unit tests</strong></summary>\n\n- [ ] <!-- {\"checkboxId\": \"6ba7b810\"} --> Commit to this branch\n- [ ] <!-- {\"checkboxId\": \"f47ac10b\"} --> Create a new PR\n</details>\n</details>";
 const RICH_FILE: &str = "/repo/docs/Parser notes.pdf";
 
-/// The team `.ui-review/fixture/fixture.ts` runs on app-android with FIXTURE_BOTS.
-const BOTS_TEAM: &str = "team-android";
-
-const STEPS: [(&str, Step); 430] = [
+const STEPS: &[(&str, Step)] = &[
     ("session", session),
     ("chat", chat_session),
+    ("move-chat", |d, window, cx| {
+        let id = d.agents.moves.values().find(|m| m.state == "moved").map(|m| m.new_agent_id.clone()).unwrap_or_else(|| "parser".into());
+        if let Some(term) = d.agents.get(&id).map(|a| a.terminal_id.clone()) {
+            d.store.chats.insert(term.clone());
+            d.focus_agent(&id, window, cx);
+            d.focus_chat_or_terminal(term, window, cx);
+        }
+    }),
+    ("move-picker", |d, _, cx| d.chats.composer.update(cx, |c, cx| c.open_menu(crate::composer::Menu::Host, cx))),
+    ("move-choice", |d, _, cx| {
+        d.chats.composer.update(cx, |c, cx| {
+            c.move_target = Some("devbox".into());
+            c.open_menu(crate::composer::Menu::Host, cx)
+        })
+    }),
     ("delegate", |d, window, cx| {
         chat_session(d, window, cx);
         fixture(d, "delegate");
@@ -88,6 +99,14 @@ const STEPS: [(&str, Step); 430] = [
         }
     }),
     ("reduce-motion", |_, _, cx| cx.set_reduce_motion(true)),
+    ("top-new-session", |d, window, cx| d.start_session_action(window, cx)),
+    ("top-provisional", |d, _, _| {
+        let id = d.session().map(str::to_string);
+        if let Some(a) = d.agents.list.iter_mut().find(|a| Some(&a.id) == id.as_ref()) {
+            a.title = "can you fix the login redirect when the token expires".into();
+            a.provisional = true;
+        }
+    }),
     ("delegate-solid", |d, window, cx| {
         cx.set_global(crate::desktop::ReduceTransparency(true));
         if let Some(agent) = d.session().map(str::to_string) {
@@ -99,6 +118,20 @@ const STEPS: [(&str, Step); 430] = [
     ("compose-local", |d, window, cx| {
         d.store.agents.start_as_chat = true;
         d.new_session(Some("Fix the flaky parser test".into()), false, window, cx);
+    }),
+    ("share-reports", |d, _, cx| {
+        let Some(agent) = d.session().map(str::to_string) else { return };
+        let Some(view) = d.chats.views.get(&agent).cloned() else { return };
+        view.update(cx, |v, cx| {
+            let s = v.session();
+            let Some(ix) = s.rows.iter().position(|r| matches!(r, Row::Reports { .. })) else { return };
+            let id = s.ids[ix].clone();
+            let open = s.open(&id, false);
+            v.list().scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
+            if !open {
+                v.toggle_row(&id, false, cx);
+            }
+        });
     }),
     ("chat-fold-open", |d, _, cx| {
         let Some(agent) = d.session().map(str::to_string) else { return };
@@ -268,6 +301,10 @@ const STEPS: [(&str, Step); 430] = [
     }),
     ("chat-code-swipe", |d, window, cx| swipe(d, last_code, -160., window, cx)),
     ("chat-typed", |d, window, cx| d.set_chat_text("Refactor the parser", window, cx)),
+    ("chat-select-pill", |d, _, cx| {
+        let Some(agent) = d.session().map(str::to_string) else { return };
+        d.chats.select.update(cx, |s, _| s.pill(agent, point(px(520.), px(240.)), "Found it.".into()));
+    }),
     ("chat-pills", |d, window, cx| {
         let text = "Use /apple-design on `composer.rs`, then:\n```rust\nfn quiet() {}\n```";
         let content = gpui_kit::component::input::InputContent::new(text)
@@ -428,7 +465,7 @@ const STEPS: [(&str, Step); 430] = [
             d.chat_queue_resume(&agent, cx);
         }
     }),
-    ("chat-slash", |d, _, cx| {
+    ("chat-compact", |d, _, cx| {
         if let Some(agent) = d.session().map(str::to_string) {
             d.chat_command(&agent, Command::Send("/compact".into()), cx);
         }
@@ -448,12 +485,17 @@ const STEPS: [(&str, Step); 430] = [
     ("chat-clear", |d, _, _| fixture(d, "clear")),
     ("chat-restart", |d, _, _| fixture(d, "restart")),
     ("chat-permission", |d, _, _| fixture(d, "permission")),
+    ("chat-machine-permission", |d, _, _| fixture(d, "machine-permission")),
+    ("chat-machine-always", |d, _, _| {
+        if let Some(ask) = d.agents.pending.iter().find(|ask| ask.machine.is_some()) {
+            d.outbox.resolve(&ask.request_id, agents::Decision::Always);
+        }
+    }),
     ("chat-question", |d, _, _| fixture(d, "question")),
     ("chat-sub-agent", |d, _, _| fixture(d, "sub-agent")),
     ("chat-perf", |d, _, _| fixture(d, "perf-1200")),
     ("chat-stream-code", |d, _, _| fixture(d, "stream-code")),
     ("worktree", |d, _, cx| d.worktree = d.cwd(cx).and_then(|cwd| d.worktree_of(&cwd)).map(|w| w.path.clone())),
-    ("rail", |d, window, cx| d.toggle_rail(&ToggleRail, window, cx)),
     ("focus", |d, window, cx| d.toggle_focus(&ToggleFocus, window, cx)),
     ("sidebar", |d, window, cx| d.toggle_sidebar(&ToggleSidebar, window, cx)),
     // The collapsed sidebar's drawer out, as resting on the window's left edge brings it; run after `sidebar`.
@@ -466,8 +508,8 @@ const STEPS: [(&str, Step); 430] = [
     ("sections", |d, _, cx| {
         let projects = d.projects(cx);
         let sections = &mut d.store.sections;
-        let work = sections.add_group("Work", None);
-        sections.add_group("Side", None);
+        let work = sections.add_group("Work");
+        sections.add_group("Side");
         for p in projects.iter().skip(1).step_by(2) {
             sections.set_group(p, Some(work));
         }
@@ -484,9 +526,12 @@ const STEPS: [(&str, Step); 430] = [
         d.sidebar.read(cx).header.read(cx).filter.input.clone().update(cx, |s, cx| s.set_value("fix", window, cx));
     }),
     ("explore", |d, _, cx| {
-        d.side = Side::Explorer;
-        d.sidebar.update(cx, |s, cx| s.set_panel_open(true, cx));
+        d.show_panel(workspace::Panel::Files, cx);
         d.refresh_git(cx);
+    }),
+    ("explore-search", |d, window, cx| {
+        let explorer = d.explorer.clone();
+        explorer.update(cx, |e, cx| e.open_search(window, cx));
     }),
     ("tree-menu", |d, window, cx| {
         let Some(root) = d.explore_root(cx).map(PathBuf::from) else { return };
@@ -504,6 +549,55 @@ const STEPS: [(&str, Step); 430] = [
     }),
     ("changes", |d, _, cx| {
         d.open_changes(None, false, cx);
+        d.refresh_graph(cx);
+    }),
+    ("changes-narrow", |d, _, cx| {
+        d.open_changes(None, false, cx);
+        d.refresh_graph(cx);
+    }),
+    // The Changes panel previewing its first file, as wide as its pane lets it; after `sidebar` it has room for a column beside the preview.
+    ("changes-preview", |d, _, cx| {
+        d.show_panel(workspace::Panel::Changes, cx);
+        d.refresh_graph(cx);
+        if let Some(path) = d.repo(cx).and_then(|r| r.files.first()).map(|f| f.path.clone()) {
+            d.changes.update(cx, |c, cx| c.show(path, At::Working, cx));
+        }
+    }),
+    // The Changes panel zoomed over the window, wide enough for a diff's two sides; run before `changes-preview`.
+    ("changes-wide", |d, _, cx| {
+        d.show_panel(workspace::Panel::Changes, cx);
+        if let Some(tree) = d.place(cx) {
+            d.workspace(&tree, cx, |w| w.tree.zoomed = w.panel_tab(workspace::Panel::Changes).map(|(p, _)| p));
+        }
+    }),
+    // The narrow Changes feed scrolled so the row at `CAPTURE_FEED` (default 3) is at its top, under the pinned head of the card it is in.
+    ("feed-scroll", |d, _, cx| {
+        let at = std::env::var("CAPTURE_FEED").ok().and_then(|n| n.parse().ok()).unwrap_or(3);
+        d.changes.update(cx, |c, cx| c.scroll_feed_to(at, cx));
+    }),
+    // The graph as dragged to a quarter of the Changes height, as a saved share would leave it.
+    ("graph-share", |d, _, cx| {
+        d.graph.update(cx, |g, cx| {
+            g.share = Some(0.25);
+            cx.notify();
+        })
+    }),
+    ("diff-unified", |d, _, cx| {
+        d.store.diff.split = false;
+        d.apply_diff_style(cx);
+    }),
+    ("files-drill", |d, _, cx| {
+        d.open_changes(None, false, cx);
+        d.show_panel(workspace::Panel::Files, cx);
+        if let Some(path) = d.cwd(cx).zip(d.repo(cx).and_then(|r| r.files.first())).map(|(root, f)| format!("{root}/{}", f.path)) {
+            d.explorer.update(cx, |e, cx| e.open(path, false, cx));
+        }
+    }),
+    ("changes-clean", |d, _, cx| {
+        d.show_panel(workspace::Panel::Changes, cx);
+        if let Some(repo) = d.cwd(cx).and_then(|cwd| d.repos.get_mut(&cwd)) {
+            Arc::make_mut(repo).files.clear();
+        }
         d.refresh_graph(cx);
     }),
     ("branch-tree", |d, _, cx| {
@@ -546,19 +640,34 @@ const STEPS: [(&str, Step); 430] = [
         let pane = d.focused_pane(cx);
         d.panels.update(cx, |p, cx| p.set_menu(Some(workspace::Place::Pane(Some(pane))), cx));
     }),
-    ("top-menu", |d, _, cx| d.panels.update(cx, |p, cx| p.set_menu(Some(workspace::Place::Top), cx))),
-    // The focused session's right-click menus: its top tab's, and its row's.
-    ("top-actions", |d, _, cx| {
-        let Some(workspace::Tab::Term(t)) = d.pane_tab(d.focused_pane(cx), cx) else { return };
-        let open = d.summary(&t).map(|s| (s.id.clone(), point(px(330.), px(36.))));
-        d.panels.update(cx, |p, cx| p.set_top_actions(open, cx));
+    // The focused pane expanded over the pane card; run after a step that splits, such as `explore`.
+    ("pane-zoom", |d, window, cx| d.zoom_pane(&crate::actions::ZoomPane, window, cx)),
+    // The split's last pane squeezed to 300px and given a second tab, so its inactive tab shows only its icon; run after `explore`.
+    ("pane-narrow", |d, _, cx| {
+        let (Some(tree), w) = (d.place(cx), d.panels.read(cx).bounds.w) else { return };
+        d.workspace(&tree, cx, |ws| {
+            if let workspace::tree::Node::Split { sizes, children, .. } = &mut ws.tree.root {
+                let n = sizes.len() as f32;
+                let last = 300. / w;
+                *sizes = (0..children.len()).map(|i| if i + 1 == children.len() { last } else { (1. - last) / (n - 1.) }).collect();
+            }
+            if let Some(&(pane, _)) = ws.tree.layout(workspace::tree::UNIT).last() {
+                ws.open_panel(workspace::Panel::Changes, Some(pane));
+            }
+        });
     }),
+    // The focused session's right-click menu: its row's.
     ("session-menu", |d, _, cx| {
         let Some(workspace::Tab::Term(t)) = d.pane_tab(d.focused_pane(cx), cx) else { return };
         d.row_menu = d.summary(&t).map(|s| RowMenu::Session(s.id.clone()));
     }),
     ("term-menu", |d, _, _| d.terminal.menu = d.terminal.focused.clone().map(|p| (p, point(px(520.), px(300.))))),
     ("browser", |d, window, cx| d.open_browser(None, window, cx)),
+    ("browser-loading", |d, window, cx| {
+        d.open_browser(None, window, cx);
+        d.browsers.tabs.values_mut().for_each(|b| b.loading = true);
+    }),
+    ("pr-overview", |d, _, cx| d.show_pr_side(cx)),
     ("file", |d, _, cx| {
         if let Some(path) = d.cwd(cx).zip(d.repo(cx).and_then(|r| r.files.first())).map(|(root, f)| format!("{root}/{}", f.path)) {
             d.open_file(path, false, cx);
@@ -686,17 +795,85 @@ const STEPS: [(&str, Step); 430] = [
     }),
     ("automations-webhook-editor", |d, window, cx| d.edit_automation(Some("au5"), window, cx)),
     ("bots", |d, window, cx| d.open_bots(window, cx)),
-    // FIXTURE_BOTS's team on app-android: its PM waits on the user and two hired Bots are at work.
-    ("bots-menu", |d, _, cx| {
-        let menu = crate::bots::Menu::Team(BOTS_TEAM.into());
-        d.bots.update(cx, |b, cx| b.set_menu(Some(menu), cx));
-    }),
-    ("bots-delete", |d, _, cx| d.ask(Confirm::DeleteTeam(BOTS_TEAM.into()), cx)),
-    ("bots-create", |d, _, cx| d.bots.update(cx, |b, cx| b.set_menu(Some(crate::bots::Menu::Create), cx))),
+    // FIXTURE_FIRST_RUN's new bots: Scout's first message is running, Nova's got no reply.
+    ("bot-scout", |d, window, cx| d.open_bot("bot_scout", window, cx)),
+    ("bot-nova", |d, window, cx| d.open_bot("bot_nova", window, cx)),
     // The sidebar's Sessions panel, where a Bot's session row names the Bot beside its agent's logo.
     ("sessions-panel", |d, _, cx| {
-        d.side = Side::Sessions;
-        d.sidebar.update(cx, |s, cx| s.set_panel_open(true, cx));
+        d.show_panel(workspace::Panel::Sessions, cx);
+    }),
+    // The side panel beside the panes: every session of the project, grouped by status.
+    ("side-panel", |d, window, cx| {
+        session(d, window, cx);
+        d.side_panel.show(store::SideTab::Sessions, true);
+        cx.notify();
+    }),
+    ("side-panel-search", |d, window, cx| {
+        session(d, window, cx);
+        d.side_panel.show(store::SideTab::Sessions, true);
+        d.side_panel.seek("fix", window, cx);
+    }),
+    // Three servers listening under the project's worktrees, as pocketd's `ports.list` would say.
+    ("side-panel-ports", |d, window, cx| {
+        session(d, window, cx);
+        let trees = d.project_trees();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64);
+        let ports = [("pnpm start", 8081, 2 * 3600 + 14 * 60), ("pnpm storybook", 6006, 38 * 60), ("node mock/server.js", 4000, 5 * 60)];
+        let listed = ports
+            .into_iter()
+            .enumerate()
+            .map(|(i, (cmd, port, up))| agents::ports::Port {
+                pid: 4242 + i as i64,
+                port,
+                cwd: trees.get(i % trees.len().max(1)).map(|t| t.0.clone()).unwrap_or_default(),
+                argv: cmd.split(' ').map(String::from).collect(),
+                started_at: now - up,
+                ..Default::default()
+            })
+            .collect();
+        d.agents.ports.insert(String::new(), listed);
+        d.side_panel.show(store::SideTab::Ports, true);
+        cx.notify();
+    }),
+    // devbox's app-ios with a dev server under it, and devbox's preview proxy at CAPTURE_PREVIEW (FIXTURE_HOST_FILES=1).
+    ("side-panel-ports-host", |d, _, cx| {
+        let project = "//devbox/home/dev/code/app-ios".to_string();
+        d.select_project(project, cx);
+        let port = std::env::var("CAPTURE_HOST_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5173);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64);
+        let dev = agents::ports::Port {
+            pid: 7001,
+            port,
+            cwd: "/home/dev/code/app-ios".into(),
+            argv: vec!["pnpm".into(), "dev".into()],
+            started_at: now - 90,
+            ..Default::default()
+        };
+        d.agents.ports.insert("devbox".into(), vec![dev]);
+        if let Some(socks) = std::env::var("CAPTURE_PREVIEW").ok().and_then(|p| p.parse().ok()) {
+            d.fleet.hosts.previews.insert("devbox".into(), socks);
+            if let Some(key) = std::env::var("CAPTURE_PREVIEW_KEY").ok().and_then(|s| serde_json::from_str(&s).ok()) {
+                d.fleet.hosts.preview_keys.insert("devbox".into(), key);
+            }
+            web::set_reach("devbox", Some(socks));
+        }
+        d.side_panel.show(store::SideTab::Ports, true);
+        cx.notify();
+    }),
+    ("side-panel-ports-empty", |d, window, cx| {
+        session(d, window, cx);
+        d.agents.ports.clear();
+        d.side_panel.show(store::SideTab::Ports, true);
+        cx.notify();
+    }),
+    ("open-worktree-in", |d, window, cx| d.open_worktree_in(&crate::actions::OpenWorktreeIn, window, cx)),
+    // A right-click on the side panel's first row, which holds the session on screen.
+    ("side-panel-row-menu", |d, window, cx| {
+        session(d, window, cx);
+        d.side_panel.show(store::SideTab::Sessions, true);
+        let Some(id) = d.session().map(str::to_string) else { return };
+        let menu = crate::desktop::chrome::RowMenu::Session(id);
+        d.on_menu_event(crate::sidebar::row_menu::MenuEvent::Context(menu, point(px(1200.), px(150.))), window, cx);
     }),
     // FIXTURE_BOTS's second team: app-ios's PM, on the Local worktree it shares with a plain session waiting on the user.
     ("bots-pm-b", |d, window, cx| d.focus_agent("ios-pm", window, cx)),
@@ -704,6 +881,8 @@ const STEPS: [(&str, Step); 430] = [
     ("bots-dev", |d, window, cx| d.delegated_open("fix-dev", window, cx)),
     // A plain session waiting on the user, alone on app-ios's Local worktree: the Sessions panel's rows without a Bot.
     ("focus-ios", |d, window, cx| d.focus_agent("ios", window, cx)),
+    // A plain Claude session (app-hook's), so the sidebar row and tab carry the Claude logo with no Bot anywhere.
+    ("focus-hook", |d, window, cx| d.focus_agent("hook", window, cx)),
     ("settings", |d, window, cx| d.open_settings(&crate::actions::OpenSettings, window, cx)),
     ("settings-appearance", |d, _, cx| d.settings.update(cx, |s, cx| s.set_section(Section::Appearance, cx))),
     ("settings-notifications", |d, _, cx| d.settings.update(cx, |s, cx| s.set_section(Section::Notifications, cx))),
@@ -718,6 +897,7 @@ const STEPS: [(&str, Step); 430] = [
     }),
     ("cloud-sign-in", |d, _, cx| d.cloud_ask(agents::cloud::Verb::Login, cx)),
     ("gate-github", |d, _, cx| d.pick_provider(crate::sign_in::Provider::GitHub, cx)),
+    ("gate-skip", |d, _, cx| d.continue_without_account(cx)),
     ("gate-failed", |d, _, cx| {
         d.settings.update(cx, |s, _| s.sign_in.attempt = crate::sign_in::Attempt::Failed { provider: Some(crate::sign_in::Provider::GitHub), reason: None });
         cx.notify();
@@ -738,7 +918,7 @@ const STEPS: [(&str, Step); 430] = [
         d.settings.update(cx, |s, _| s.host.devices = Some(vec![device]));
     }),
     ("settings-hosts", |d, _, cx| d.settings.update(cx, |s, cx| s.set_section(Section::Hosts, cx))),
-    ("hosts-pick-devbox", |d, _, cx| d.settings.update(cx, |s, cx| s.capture_pick_host("devbox", cx))),
+    ("hosts-pick-devbox", |d, _, cx| d.settings.update(cx, |s, cx| s.select_machine("devbox", cx))),
     ("settings-scroll-end", |d, _, cx| d.settings.update(cx, |s, cx| s.capture_scroll_end(cx))),
     // The real host the remote hosts e2e runs against; see `.ui-review/remote-hosts/`.
     ("vm", |d, _, _| {
@@ -749,6 +929,37 @@ const STEPS: [(&str, Step); 430] = [
         }
     }),
     ("wait", |_, _, _| {}),
+    // With FIXTURE_CHECKPOINTS: the shown chat's checkpointed turns, as pocketd lists them.
+    ("turn-scope", |d, _, cx| {
+        let Some(agent) = d.session().map(str::to_string) else { return };
+        if let Some(seq) = d.agents.checkpoints.of(&agent).last().map(|t| t.item_seq) {
+            d.show_turn(&agent, seq, cx);
+        }
+    }),
+    ("turn-menu", |d, window, cx| {
+        d.show_panel(workspace::Panel::Changes, cx);
+        d.sync_changes(cx);
+        d.changes.update(cx, |c, cx| c.toggle_compare_menu(window, cx));
+    }),
+    ("turn-scroll", |d, _, cx| scroll_from_prompt(d, 1, 0, cx)),
+    // Edit from here on the shown chat's second to last turn: pocketd's preview opens the sheet.
+    ("edit-from", |d, _, _| {
+        let Some(agent) = d.session().map(str::to_string) else { return };
+        let turns = d.agents.checkpoints.of(&agent);
+        if let Some(seq) = turns.iter().rev().nth(1).or(turns.last()).map(|t| t.item_seq) {
+            d.outbox.rewind_preview(&agent, seq);
+        }
+    }),
+    ("rewind-files", |d, _, cx| d.confirm.update(cx, |c, cx| c.accept(cx))),
+    // The shown chat's second to last prompt open to edit in place, as its pencil opens it.
+    ("edit-prompt", |d, window, cx| {
+        let Some(agent) = d.session().map(str::to_string) else { return };
+        let turns = d.agents.checkpoints.of(&agent);
+        let Some(seq) = turns.iter().rev().nth(1).or(turns.last()).map(|t| t.item_seq) else { return };
+        if let Some(view) = d.chats.views.get(&agent).cloned() {
+            view.update(cx, |v, cx| v.edit_at(seq, window, cx));
+        }
+    }),
     // The design's account machines as this Mac's links would show them; the fixture's addresses aren't dialled.
     ("cloud-machines", |d, _, cx| {
         let plan = &mut d.fleet.cloud.plan;
@@ -769,9 +980,9 @@ const STEPS: [(&str, Step); 430] = [
         plan.sessions("a1", std::iter::empty());
         cx.notify();
     }),
-    ("machines-pick-m1", |d, _, cx| d.settings.update(cx, |s, cx| s.capture_pick_host("m1", cx))),
-    ("machines-pick-linux", |d, _, cx| d.settings.update(cx, |s, cx| s.capture_pick_host("linux", cx))),
-    ("machines-pick-pc", |d, _, cx| d.settings.update(cx, |s, cx| s.capture_pick_host("pc", cx))),
+    ("machines-pick-m1", |d, _, cx| d.settings.update(cx, |s, cx| s.select_machine("m1", cx))),
+    ("machines-pick-linux", |d, _, cx| d.settings.update(cx, |s, cx| s.select_machine("linux", cx))),
+    ("machines-pick-pc", |d, _, cx| d.settings.update(cx, |s, cx| s.select_machine("pc", cx))),
     ("machines-menu-m1", |d, _, cx| capture_menu(d, "m1", cx)),
     ("machines-menu-pc", |d, _, cx| capture_menu(d, "pc", cx)),
     ("machines-menu-a1", |d, _, cx| capture_menu(d, "cloud:a1", cx)),
@@ -781,7 +992,42 @@ const STEPS: [(&str, Step); 430] = [
     ("machines-pc-wrong", |d, _, cx| d.sign_in("pc".into(), "wrong".into(), cx)),
     ("machines-pc-signing", |d, _, _| d.fleet.password.signing_in = true),
     ("machines-add", |d, _, _| d.fleet.form.open = true),
-    ("machines-add-error", |d, _, _| d.fleet.form.error = Some("Enter the host\u{2019}s address or name".into())),
+    ("machines-add-error", |d, _, _| d.fleet.form.error = Some("Enter the address you\u{2019}d give ssh.".into())),
+    ("add-install", |d, window, cx| {
+        use agents::hosts::{Progress, Step};
+        capture_add_install(
+            d,
+            &[Progress::Step(Step::Detect), Progress::Step(Step::Download), Progress::Step(Step::Verify), Progress::Step(Step::Unpack)],
+            window,
+            cx,
+        )
+    }),
+    ("add-installed", |d, window, cx| capture_add_install(d, &[agents::hosts::Progress::Done], window, cx)),
+    ("add-agents", |d, _, _| {
+        capture_add_agents(d, &["claude"]);
+        d.accounts.lists.insert(Some("devbox".into()), Vec::new());
+    }),
+    ("add-agents-ready", |d, _, _| {
+        capture_add_agents(d, &["claude", "pi"]);
+        d.accounts.lists.insert(
+            Some("devbox".into()),
+            vec![daemon::Account {
+                id: "builtin".into(),
+                provider: "claude".into(),
+                email: "mingo@claude.ai".into(),
+                plan: "Max".into(),
+                signed_in: true,
+                ..Default::default()
+            }],
+        );
+        d.fleet.onboard.start_install("codex");
+    }),
+    ("add-signin", |d, window, cx| {
+        capture_add_sign_in(d, "claude", b"Opening browser to sign in\xe2\x80\xa6\r\nIf the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code&state=Nwd_oVnDKfPnpygUrKjXPJ00\r\nPaste code here if prompted > ", window, cx)
+    }),
+    ("add-signin-codex", |d, window, cx| {
+        capture_add_sign_in(d, "codex", b"Follow these steps to sign in with ChatGPT using device code authorization:\r\n1. Open this link in your browser and sign in to your account\r\n   https://auth.openai.com/codex/device\r\n2. Enter this one-time code (expires in 15 minutes)\r\n   KX4F-92QD\r\n", window, cx)
+    }),
     ("machines-add-key", |d, _, _| d.fleet.form.key_file = Some("~/.ssh/id_ed25519".into())),
     ("machines-edit-m1", |d, window, cx| d.open_edit_host("m1", window, cx)),
     ("machines-remove-m1", |d, _, cx| d.ask(Confirm::RemoveHost { id: "m1".into(), name: "M1".into(), uninstall: false }, cx)),
@@ -847,46 +1093,41 @@ const STEPS: [(&str, Step); 430] = [
     ("finder-down", |d, _, cx| d.host_finder.update(cx, |f, cx| f.step("down", cx))),
     ("finder-left", |d, _, cx| d.host_finder.update(cx, |f, cx| f.step("left", cx))),
     ("finder-hidden", |d, _, cx| d.host_finder.update(cx, |f, cx| f.toggle_hidden(cx))),
-    // The sidebar's spaces, with devbox online and 10.0.4.12 retrying (FIXTURE_HOST_FILES=1).
-    ("space-mac", |d, window, cx| d.switch_space(Space::Local, window, cx)),
-    ("space-devbox", |d, window, cx| d.switch_space(Space::Host("devbox".into()), window, cx)),
-    ("space-menu", |d, window, cx| {
-        d.switch_space(Space::Host("devbox".into()), window, cx);
-        d.sidebar.read(cx).space_header.clone().update(cx, |h, cx| h.open(cx));
-    }),
-    ("space-offline", |d, window, cx| d.switch_space(Space::Host("10-0-4-12".into()), window, cx)),
-    // `wash-dark` goes before `theme-card`: the card copies the look as it opens.
-    ("wash-devbox", |d, window, cx| {
-        d.store.sidebar.space_looks.insert("devbox".into(), brand_pair());
-        d.switch_space(Space::Host("devbox".into()), window, cx);
-    }),
-    ("wash-mac", |d, _, cx| {
-        d.store.sidebar.space_looks.insert(String::new(), brand_pair());
-        cx.notify();
-    }),
-    ("theme-card", |d, _, cx| d.open_theme_card(cx)),
-    ("wash-dark", |d, _, cx| {
-        if let Some(look) = d.store.sidebar.space_looks.get_mut("devbox") {
-            look.mode = store::prefs::sidebar::LookMode::Dark;
-        }
-        cx.notify();
-    }),
-    ("space-empty", |d, window, cx| {
+    ("machines-all", |d, _, cx| d.set_machine_filter(MachineFilter::All, cx)),
+    ("machines-devbox", |d, _, cx| d.set_machine_filter(MachineFilter::Only(Space::Host("devbox".into())), cx)),
+    ("machines-mac", |d, _, cx| d.set_machine_filter(MachineFilter::Only(Space::Local), cx)),
+    ("machines-menu", |d, _, cx| d.sidebar.read(cx).machine_menu.clone().update(cx, |m, cx| m.open(cx))),
+    ("machines-offline", |d, _, cx| d.set_machine_filter(MachineFilter::Only(Space::Host("10-0-4-12".into())), cx)),
+    ("machines-empty", |d, _, cx| {
         d.store.projects.retain(|p| space_of(p) != Space::Host("devbox".into()));
-        d.switch_space(Space::Host("devbox".into()), window, cx);
+        d.set_machine_filter(MachineFilter::Only(Space::Host("devbox".into())), cx);
     }),
     // The new-session page's machine pill, with devbox's app-ios the twin of this Mac's (FIXTURE_HOST_FILES=1).
+    ("cloud-new", |d, window, cx| capture_one_form(d, "app-android", "cloud-runner", window, cx)),
+    ("cloud-missing", |d, window, cx| capture_one_form(d, "marketing", "cloud-runner", window, cx)),
+    ("one-new", |d, window, cx| capture_one_form(d, "app-android", "", window, cx)),
+    ("one-missing", |d, window, cx| capture_one_form(d, "marketing", "devbox", window, cx)),
+    ("one-set-up", |d, window, cx| d.setup_project(false, window, cx)),
+    ("one-offline", |d, window, cx| capture_one_form(d, "app-android", "10-0-4-12", window, cx)),
+    ("one-retry", |d, _, _| d.retry_host("10-0-4-12")),
+    ("one-move-menu", |d, window, cx| {
+        session(d, window, cx);
+        d.chats.composer.update(cx, |c, cx| c.open_menu(Menu::Host, cx));
+    }),
+    ("one-agent-note", |d, _, _| {
+        d.accounts.lists.insert(Some("devbox".into()), Vec::new());
+    }),
     ("form-machine", |d, _, cx| d.new_form.update(cx, |f, cx| f.toggle_picker(Picker::Machine, cx))),
     ("form-app-ios", |d, window, cx| {
         if let Some(p) = d.projects(cx).into_iter().find(|p| p.ends_with("/code/app-ios") && !p.starts_with("//")) {
             d.new_place(p, window, cx);
         }
     }),
-    ("form-space-devbox", |d, window, cx| d.pick_machine(Space::Host("devbox".into()), window, cx)),
-    ("form-mac", |d, window, cx| d.pick_machine(Space::Local, window, cx)),
+    ("form-space-devbox", |d, window, cx| d.pick_machine("devbox".into(), window, cx)),
+    ("form-mac", |d, window, cx| d.pick_machine(String::new(), window, cx)),
     // 10.0.4.12 is retrying, so the page holds its project and says why nothing starts.
     ("form-offline", |d, window, cx| {
-        d.switch_space(Space::Host("10-0-4-12".into()), window, cx);
+        d.set_machine_filter(MachineFilter::Only(Space::Host("10-0-4-12".into())), cx);
         d.new_session(None, true, window, cx);
     }),
     ("form-host-folder", |d, window, cx| {
@@ -919,7 +1160,7 @@ const STEPS: [(&str, Step); 430] = [
     }),
     ("hosts-add", |d, _, _| {
         (d.fleet.form.open, d.fleet.form.suggestions) = (true, vec!["devbox".into(), "gpu-box".into(), "nas".into()]);
-        d.fleet.form.error = Some("Enter the host's address or name".into());
+        d.fleet.form.error = Some("Enter the address you'd give ssh.".into());
     }),
     ("hosts-retry", |d, _, _| d.retry_host("10-0-4-12")),
     ("hosts-password", |d, window, cx| d.open_password("10-0-4-12".into(), window, cx)),
@@ -1022,7 +1263,7 @@ const STEPS: [(&str, Step); 430] = [
         }
     }),
     ("model-menu", |d, _, cx| {
-        let overlay = d.overlay;
+        let overlay = d.overlay.clone();
         d.settings.update(cx, |s, cx| {
             s.set_menu(
                 Some(match (overlay, s.section()) {
@@ -1274,6 +1515,7 @@ const STEPS: [(&str, Step); 430] = [
     }),
     ("dark", |d, window, cx| d.set_appearance(WindowAppearance::Dark, window, cx)),
     ("glass", |_, _, _| theme::set_glass(60)),
+    ("opaque", |_, _, _| theme::set_glass(100)),
     // `CAPTURE_BACKGROUND` is the picture's path.
     ("background", |d, _, cx| {
         d.store.appearance.background = next_arg("CAPTURE_BACKGROUND", ';');
@@ -1333,7 +1575,7 @@ const STEPS: [(&str, Step); 430] = [
     ("settings-sounds-done-off", |d, _, _| d.store.sounds.done = false),
     ("settings-banners-off", |d, _, _| d.store.notifications.banners = false),
     ("settings-sound-menu", |d, _, cx| d.settings.update(cx, |s, cx| s.set_menu(Some("notification-sound"), cx))),
-    ("settings-custom-sound", |d, _, _| d.store.sounds.add("/tmp/anywhere-capture/Doorbell.mp3".into())),
+    ("settings-custom-sound", |d, _, _| d.store.sounds.add("/tmp/zoes-capture/Doorbell.mp3".into())),
     ("settings-every-two-days", |d, _, _| d.store.automations.every = 2880),
     ("settings-undo-toast", |d, _, cx| {
         let undo = crate::settings::toasts::Undo::new(|_, _, _| {});
@@ -1540,6 +1782,17 @@ const STEPS: [(&str, Step); 430] = [
         d.prs.start(&tree, now);
         d.prs.apply(tree, now, Ok(Some(pr)), now);
     }),
+    ("pr-bot", |d, _, cx| {
+        let Some((tree, pr)) = d.shown_pr(cx) else { return };
+        let mut pr = pr.clone();
+        let mut bot = pr.notes[0].clone();
+        (bot.id, bot.author, bot.at) = ("cr".into(), "coderabbitai".into(), bot.at + 60_000);
+        bot.body = BOT_COMMENT.into();
+        pr.notes.push(bot);
+        let now = Instant::now();
+        d.prs.start(&tree, now);
+        d.prs.apply(tree, now, Ok(Some(pr)), now);
+    }),
     ("pr-sent", |d, _, cx| {
         let Some((tree, pr)) = d.shown_pr(cx) else { return };
         let pr = pr.clone();
@@ -1566,7 +1819,6 @@ const STEPS: [(&str, Step); 430] = [
             pr.url = "https://github.com/acme/payments-service/pull/34".into();
         })
     }),
-    ("panel-narrowest", |d, _, _| d.widths[crate::desktop::chrome::Column::Sessions as usize] = Some(crate::sidebar::panel::MIN)),
     ("pr-conflict", |d, _, cx| reshape_shown_pr(d, cx, |pr| pr.mergeable = Mergeable::Conflicting)),
     ("pr-none", |d, _, cx| {
         let Some(tree) = d.cwd(cx) else { return };
@@ -1614,6 +1866,30 @@ const STEPS: [(&str, Step); 430] = [
         })
     }),
     ("pr-conversation", |d, _, cx| d.pr.update(cx, |p, cx| p.show_view(PrView::Conversation, cx))),
+    ("pane-tools", |d, _, cx| d.panels.update(cx, |p, cx| p.open_tools(cx))),
+    ("pr-suggestion", |d, _, cx| {
+        let head = d.shown_pr(cx).and_then(|(tree, _)| std::process::Command::new("git").args(["-C", &tree, "rev-parse", "HEAD"]).output().ok());
+        reshape_shown_pr(d, cx, |pr| {
+            if let Some(out) = head {
+                pr.head = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            }
+            // README.md is committed and clean in the fixture's worktree, so the suggestion can land there.
+            if let Some(t) = pr.threads.iter_mut().find(|t| t.id == "t1") {
+                (t.path, t.line) = ("README.md".into(), Some(1));
+                t.comments[0].body = "Say what it is.\n```suggestion\n# app-android: the Android app\n```".into();
+            }
+        })
+    }),
+    ("pr-sent-all", |d, _, cx| {
+        let Some((tree, pr)) = d.shown_pr(cx) else { return };
+        let pr = pr.clone();
+        let failed: Vec<&Check> = pr.runs.iter().filter(|c| c.outcome == Outcome::Failed).collect();
+        let open: Vec<&Thread> = pr.threads.iter().filter(|t| !t.resolved).collect();
+        d.pr.update(cx, |p, cx| {
+            p.track.send(&tree, "capture", &pr, &open, &failed, true);
+            cx.notify();
+        });
+    }),
     ("pr-reviewers", |d, _, cx| {
         d.pr.update(cx, |p, cx| {
             p.reviewers_menu = true;
@@ -1629,12 +1905,6 @@ const STEPS: [(&str, Step); 430] = [
     ("pr-status-menu", |d, _, cx| {
         d.pr.update(cx, |p, cx| {
             p.status_menu = true;
-            cx.notify();
-        })
-    }),
-    ("pr-all", |d, _, cx| {
-        d.pr.update(cx, |p, cx| {
-            p.track.all = true;
             cx.notify();
         })
     }),
@@ -1723,7 +1993,7 @@ const STEPS: [(&str, Step); 430] = [
 /// `CAPTURE_CLICKS` ("x,y;x,y" in window points), `move` from `CAPTURE_MOVES` (the same), `drop` from `CAPTURE_DROPS` ("x,y,file;…"), `drag` from `CAPTURE_DRAGS` (the same), `paste-image` from `CAPTURE_PASTE` (a PNG),
 /// `pan` from `CAPTURE_PANS` ("x,y,dx,dy;…", a left-button drag), `pinch` from `CAPTURE_PINCHES` ("x,y,delta;…"),
 /// `import-theme` from `CAPTURE_THEMES` ("file;file"), `right-click` from `CAPTURE_CLICKS`; `clipboard` prints the clipboard's text.
-const INPUT_STEPS: [(&str, Step); 25] = [
+const INPUT_STEPS: &[(&str, Step)] = &[
     ("key", |_, window, cx| {
         let Some(k) = next_arg("CAPTURE_KEYS", ';').and_then(|k| Keystroke::parse_with_os(&k, keys::OS).ok()) else { return };
         window.defer(cx, move |window, cx| {
@@ -1993,6 +2263,15 @@ thread_local! {
 }
 
 /// The next of `var`'s `sep`-separated arguments.
+/// Every named step: the screens', the input ones and the bots.v2 screens'.
+fn steps() -> impl Iterator<Item = &'static (&'static str, Step)> {
+    STEPS.iter().chain(INPUT_STEPS).chain(bots::STEPS)
+}
+
+fn step_names() -> impl Iterator<Item = &'static str> {
+    steps().map(|(n, _)| *n)
+}
+
 fn next_arg(var: &'static str, sep: char) -> Option<String> {
     let all = std::env::var(var).ok()?;
     let n = TAKEN.with(|t| {
@@ -2038,7 +2317,22 @@ fn default_agent<const P: usize>(d: &mut Desktop, _: &mut Window, _: &mut Contex
 
 macro_rules! per_provider {
     ($step:ident) => {
-        [$step::<0>, $step::<1>, $step::<2>, $step::<3>, $step::<4>, $step::<5>, $step::<6>, $step::<7>, $step::<8>, $step::<9>]
+        [
+            $step::<0>,
+            $step::<1>,
+            $step::<2>,
+            $step::<3>,
+            $step::<4>,
+            $step::<5>,
+            $step::<6>,
+            $step::<7>,
+            $step::<8>,
+            $step::<9>,
+            $step::<10>,
+            $step::<11>,
+            $step::<12>,
+            $step::<13>,
+        ]
     };
 }
 const PROVIDER_PAGES: [Step; providers::COUNT] = per_provider!(provider_page);
@@ -2324,10 +2618,10 @@ impl Capture {
         let screens = specs
             .iter()
             .map(|spec| {
-                let (name, steps) = spec.split_once('=').unwrap_or((spec, ""));
-                let steps = steps.split(',').filter(|s| !s.is_empty()).map(|s| {
-                    STEPS.iter().chain(&INPUT_STEPS).find(|(n, _)| *n == s).map(|(_, f)| *f).or_else(|| provider_step(s)).unwrap_or_else(|| {
-                        let known: Vec<&str> = STEPS.iter().chain(&INPUT_STEPS).map(|(n, _)| *n).collect();
+                let (name, list) = spec.split_once('=').unwrap_or((spec, ""));
+                let steps = list.split(',').filter(|s| !s.is_empty()).map(|s| {
+                    steps().find(|(n, _)| *n == s).map(|(_, f)| *f).or_else(|| provider_step(s)).unwrap_or_else(|| {
+                        let known: Vec<&str> = step_names().collect();
                         fail(&format!("unknown step '{s}' in {spec}; known: {}, settings-<agent>, model-<agent>", known.join(", ")))
                     })
                 });
@@ -2354,15 +2648,25 @@ impl Capture {
     pub fn run(self, window: WindowHandle<Root>, cx: &mut App) {
         let desktop = window.read(cx).ok().and_then(|r| r.view().clone().downcast::<Desktop>().ok()).expect("desktop root");
         let window = AnyWindowHandle::from(window);
-        desktop.update(cx, |d, _| d.capturing = true);
+        desktop.update(cx, |d, _| {
+            d.capturing = true;
+            d.agents.bots_enabled = true;
+        });
         cx.spawn(async move |cx| {
             settle(cx, window, &desktop, 1500).await;
-            for (name, steps) in &self.screens {
-                for step in std::iter::once(reset as Step).chain(steps.iter().copied()) {
+            // CAPTURE_KEEP=1 resets only before the first screen, so later ones photograph one journey as it goes on.
+            let keep = std::env::var_os("CAPTURE_KEEP").is_some();
+            for (i, (name, steps)) in self.screens.iter().enumerate() {
+                let first = (!keep || i == 0).then_some(reset as Step);
+                for step in first.into_iter().chain(steps.iter().copied()) {
                     cx.update_window(window, |_, window, cx| desktop.update(cx, |d, cx| step(d, window, cx))).ok();
                     settle(cx, window, &desktop, 300).await;
                 }
                 settle(cx, window, &desktop, 300).await;
+                // CAPTURE_PAUSE_MS holds each screen that long, for someone watching the held window.
+                if let Some(ms) = std::env::var("CAPTURE_PAUSE_MS").ok().and_then(|ms| ms.parse().ok()) {
+                    settle(cx, window, &desktop, ms).await;
+                }
                 let path = self.dir.join(format!("impl-{name}.png"));
                 match cx.update_window(window, |_, window, cx| shoot(window, cx, &path)) {
                     #[expect(clippy::print_stdout, reason = "drive.sh reads each screenshot path from stdout")]
@@ -2418,17 +2722,17 @@ fn reset(d: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>) {
     d.first_run = crate::welcome::FirstRun::default();
     d.cancel_chat(window, cx);
     d.store.chats.clear();
+    d.store.account_skipped = false;
     d.set_chat_text("", window, cx);
     d.close_overlay(window, cx);
     d.automations.update(cx, |a, _| a.reset());
-    d.bots.update(cx, |b, _| b.reset());
-    (d.screen, d.side) = (Screen::Sessions, Side::Sessions);
+    (d.bot_screens.selected, d.bot_screens.tab, d.bot_screens.panel, d.bot_screens.menu) = (None, Default::default(), None, None);
+    d.screen = Screen::Sessions;
     d.settings.update(cx, |s, cx| {
         s.reset(window, cx);
         s.set_menu(None, cx);
     });
     (d.layout, d.widths) = (Layout::Sidebars, [None; 2]);
-    d.sidebar.update(cx, |s, cx| s.set_panel_open(false, cx));
     d.inbox(cx).update(cx, |i, cx| i.shut(cx));
     d.panels.update(cx, |p, cx| p.set_menu(None, cx));
     (d.worktree, d.terminal.focused) = (None, None);
@@ -2443,7 +2747,7 @@ fn reset(d: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>) {
     d.creates.update(cx, |c, _| c.list.clear());
     d.graph.update(cx, |g, _| *g = Graph::default());
     d.pr.update(cx, |p, cx| {
-        (p.track.view, p.track.all, p.track.checks_open) = (PrView::Main, false, false);
+        (p.track.view, p.track.checks_open) = (PrView::Main, false);
         p.lightbox = None;
         cx.notify();
     });
@@ -2453,9 +2757,8 @@ fn reset(d: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>) {
         s.rename = None;
         cx.notify();
     });
-    d.spaces.reset();
-    d.sidebar.read(cx).space_header.clone().update(cx, |h, cx| h.reset(cx));
-    d.store.sidebar.space_looks.clear();
+    d.set_machine_filter(MachineFilter::All, cx);
+    d.sidebar.read(cx).machine_menu.clone().update(cx, |m, cx| m.shut(cx));
     d.updates.update = Update::Idle;
     d.terminals.update(cx, |t, _| {
         t.link.up();
@@ -2559,11 +2862,13 @@ fn syntax(d: &mut Desktop, palette: store::SyntaxTheme, cx: &mut Context<Desktop
 fn seed_inbox(d: &mut Desktop) {
     use agents::{Detail, DiffLine, FileDiff, Permission};
     let ask = |agent: &str, n: usize, tool: &str, detail: Detail, feedback: bool| Permission {
+        machine: None,
         request_id: format!("inbox-{agent}-{n}"),
         agent_id: agent.into(),
         tool_name: tool.into(),
         detail,
         feedback,
+        options: Vec::new(),
     };
     let line = |kind: &str, text: &str| DiffLine { number: None, kind: kind.into(), text: text.into() };
     let diff = FileDiff {
@@ -2638,8 +2943,66 @@ fn capture_link(d: &mut Desktop, id: &str, link: agents::hosts::Link, cx: &mut C
     cx.notify();
 }
 
+fn capture_add_install(d: &mut Desktop, steps: &[agents::hosts::Progress], window: &mut Window, cx: &mut Context<Desktop>) {
+    d.fleet.form.open = true;
+    d.fleet.onboard.step = crate::fleet::onboard::Step::Installing("devbox".into());
+    capture_progress(d, "devbox", false, steps, window, cx);
+}
+
+fn capture_add_agents(d: &mut Desktop, found: &[&str]) {
+    d.fleet.form.open = true;
+    d.fleet.onboard.step = crate::fleet::onboard::Step::Agents("devbox".into());
+    let providers =
+        ["claude", "codex", "pi"].map(|id| providers::ProviderInfo { id: id.into(), available: found.contains(&id), ..Default::default() }).to_vec();
+    d.agents.host_providers.insert("devbox".into(), providers);
+}
+
+fn capture_add_sign_in(d: &mut Desktop, provider: &str, output: &[u8], window: &mut Window, cx: &mut Context<Desktop>) {
+    capture_add_agents(d, &["claude", "codex", "pi"]);
+    let id = "fx-signin".to_string();
+    let mut term = term::Term::new(100, 30);
+    term.write(output);
+    d.terminals.update(cx, |t, _| {
+        t.sessions.items.push(crate::terminals::sessions::Session {
+            info: daemon::Info { id: id.clone(), ..Default::default() },
+            term: Some(crate::terminals::sessions::Grid::new(term)),
+            exit: Some(0),
+        })
+    });
+    let mut signin = d.new_sign_in(crate::accounts::Key { host: Some("devbox".into()), provider: provider.into(), id: String::new() }, window, cx);
+    (signin.terminal, signin.output_open) = (Some(id), true);
+    d.accounts.signins.push(signin);
+}
+
 fn capture_progress(d: &mut Desktop, host: &str, update: bool, steps: &[agents::hosts::Progress], window: &mut Window, cx: &mut Context<Desktop>) {
     for progress in steps {
         d.on_hosts(agents::Event::HostProgress { host: host.into(), update, progress: progress.clone() }, window, cx);
+    }
+}
+
+fn capture_one_form(d: &mut Desktop, name: &str, machine: &str, window: &mut Window, cx: &mut Context<Desktop>) {
+    let Some(project) = d.store.projects.iter().find(|p| !p.starts_with("//") && p.ends_with(&format!("/{name}"))).cloned() else { return };
+    d.new_place(project, window, cx);
+    d.pick_machine(machine.into(), window, cx);
+    d.new_form.read(cx).prompt.clone().update(cx, |p, cx| p.set_value("Search sessions on every machine", window, cx));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{step_names, steps};
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_capture_step_has_a_name_of_its_own() {
+        let mut seen = HashSet::new();
+        let taken: Vec<&str> = step_names().filter(|n| !seen.insert(*n)).collect();
+        assert!(taken.is_empty(), "step names used twice: {taken:?}");
+    }
+
+    #[test]
+    fn the_bots_table_is_searched_with_the_others() {
+        assert!(steps().any(|(n, _)| *n == "session"));
+        assert!(steps().any(|(n, _)| *n == "key"));
+        assert!(steps().count() >= 435);
     }
 }

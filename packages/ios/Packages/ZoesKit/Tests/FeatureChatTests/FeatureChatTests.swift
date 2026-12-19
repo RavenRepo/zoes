@@ -1,6 +1,7 @@
 import ChatModel
 import Fixtures
 import Foundation
+import MarkdownView
 import Stores
 import Testing
 import Wire
@@ -96,6 +97,30 @@ struct FeatureChatTests {
         #expect(footer.stats.hasPrefix("1m 4s · "))
     }
 
+    @Test("a prompt offers Edit from here only when its turn is kept, and its answer says what the turn changed")
+    func checkpoints() {
+        var items = Sample.chat("every-tool-kind")
+        items[0].id = "i1"
+        let s = ChatGallery.store(items)
+        func built(_ turns: [CheckpointTurn], rewinds: Bool) -> [RowContent] {
+            let b = RowBuilder(
+                session: s.session, provider: s.provider, model: s.summary?.model, ask: nil, stopping: false, canSendNow: true, now: Sample.now,
+                checkpoints: Checkpoints(turns), rewinds: rewinds)
+            return shown(s.session.rows.indices.map(b.item))
+        }
+        func edit(_ rows: [RowContent]) -> Int? { rows.compactMap { if case .prompt(let p) = $0 { p.edit } else { nil } }.first }
+        func changed(_ rows: [RowContent]) -> TurnChange? { rows.compactMap { if case .end(.done(let f?)) = $0 { f.changed } else { nil } }.first }
+        let done = CheckpointTurn(itemSeq: 1, top: "/w", start: "s1", end: "e1", files: 7, added: 120, removed: 34)
+        #expect(edit(built([done], rewinds: true)) == 1)
+        #expect(changed(built([done], rewinds: true)) == TurnChange(files: 7, added: 120, removed: 34, tree: "/w", range: "s1..e1", number: 1))
+        #expect(edit(built([done], rewinds: false)) == nil, "a phone that only watches, or a pocketd without checkpoints, offers no rewind")
+        #expect(changed(built([done], rewinds: false)) != nil)
+        var running = done
+        running.end = ""
+        #expect(changed(built([running], rewinds: true)) == nil)
+        #expect(edit(built([], rewinds: true)) == nil)
+    }
+
     @Test("a failed turn shows its error and a stopped one asks what to do instead")
     func ends() {
         let ends = shown(rows(ChatGallery.store(Sample.chat("repro-ingestion-interrupt-then-done")))).compactMap { c -> EndContent? in
@@ -177,4 +202,99 @@ func layoutScrollsToTheEndAreCappedPerSecond() {
     #expect(burst.last == false)
     let nextSecond = limit.allows(at: start.addingTimeInterval(1))
     #expect(nextSecond)
+}
+
+@Test("the Simulator page's posts read as a shot, a prompt or a close, and anything else is ignored")
+func simulatorPosts() {
+    let jpeg = Data([0xFF, 0xD8, 0xFF])
+    #expect(SimulatorPost(#"{"kind":"sim.shot","path":"/tmp/a.png","thumb":"data:image/jpeg;base64,\#(jpeg.base64EncodedString())"}"#) == .shot(path: "/tmp/a.png", thumbnail: jpeg))
+    #expect(SimulatorPost(#"{"kind":"sim.shot","path":"/tmp/a.png","thumb":"data:image/png;base64,AAAA"}"#) == .shot(path: "/tmp/a.png", thumbnail: nil))
+    #expect(SimulatorPost(#"{"kind":"sim.ask","text":"Set up serve-sim"}"#) == .ask("Set up serve-sim"))
+    #expect(SimulatorPost(#"{"kind":"sim.close"}"#) == .close)
+    for junk in [#"{"kind":"sim.shot","path":""}"#, #"{"kind":"sim.ask","text":""}"#, #"{"kind":"sim.appstore"}"#, "not json", "[]"] {
+        #expect(SimulatorPost(junk) == nil, "\(junk)")
+    }
+}
+
+@Test("chat HTML links preview project pages, leaving line references and other files in Files")
+func chatPageLinks() throws {
+    func page(_ link: String) -> ChatPageLink? {
+        guard case .file(let path, let line) = MarkdownLink.target(link) else { return nil }
+        return ChatPageLink(path: path, line: line, tree: "/project")
+    }
+    #expect(page("/project/dashboard.html")?.path == "dashboard.html")
+    #expect(page("file:///project/site/Study%20report.HTM")?.path == "site/Study report.HTM")
+    #expect(page("./site/index.html")?.path == "site/index.html")
+    #expect(page("/tmp/report.html")?.path == "/tmp/report.html")
+    for link in ["../outside.html", "notes.md", "folder.html/", "example.html:5:1", "example.html#L42", "https://example.org/index.html"] {
+        #expect(page(link) == nil)
+    }
+}
+
+@Test("a linked dashboard reads the page and its sibling assets and handles an unavailable file")
+@MainActor func chatPageLoad() async throws {
+    let files = ["report/index.html": #"<script src="chart.js"></script>"#, "report/chart.js": "draw()"]
+    let page = try #require(ChatPageLink(path: "/project/report/index.html", line: nil, tree: "/project"))
+    let loaded = await PageText.load(page.path) { files[$0] }
+    #expect(loaded?.complete == true)
+    #expect(loaded?.html.contains("data:text/javascript") == true)
+    #expect(await PageText.load("missing.html") { files[$0] } == nil)
+}
+
+@Test("a page shared as a file gets a safe .html name")
+func aPageSharedAsAFileGetsASafeHtmlName() {
+    #expect(PageFile.fileName("build-only-you.html") == "build-only-you.html")
+    #expect(PageFile.fileName("Q3 sales by region") == "Q3 sales by region.html")
+    #expect(PageFile.fileName("a/b: c?") == "a-b- c-.html")
+    #expect(PageFile.fileName("  ") == "page.html")
+    #expect(PageFile.fileName("Index.HTM") == "Index.HTM")
+}
+
+@Test("a page shared as a file leaves nothing behind once removed")
+func aPageSharedAsAFileLeavesNothingBehindOnceRemoved() throws {
+    let url = try #require(PageFile.write("<h1>Hi</h1>", named: "a"))
+    #expect(try String(contentsOf: url, encoding: .utf8) == "<h1>Hi</h1>")
+    PageFile.remove(url)
+    #expect(!FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path))
+    PageFile.remove(nil)
+}
+
+@Test("a page file's own stylesheet and script go into it, and nothing else does")
+@MainActor func aPageFilesOwnStylesheetAndScriptGoIntoItAndNothingElseDoes() async {
+    let files = ["/r/site/app.js": "go()</script>", "/r/site/css/a.css": "b{}"]
+    let html = #"<link rel="stylesheet" href="css/a.css"><script src="./app.js"></script><script src="https://x/y.js"></script><script src="gone.js"></script>"#
+    let out = await PageAssets.inlined(html, at: "/r/site/index.html") { files[$0] }
+    #expect(out.html == #"<link rel="stylesheet" href="data:text/css;charset=utf-8;base64,Ynt9"><script src="data:text/javascript;charset=utf-8;base64,Z28oKTwvc2NyaXB0Pg=="></script><script src="https://x/y.js"></script><script src="gone.js"></script>"#)
+    #expect(!out.complete, "gone.js couldn't be read")
+    let kept = #"<script type="module" src="app.js"></script><script defer src="app.js"></script><link rel="stylesheet" media="print" href="css/a.css">"#
+    let same = await PageAssets.inlined(kept, at: "/r/site/index.html") { files[$0] }
+    #expect(same.html == kept && same.complete, "inline, these would run or apply differently")
+    let nested = #"<script src="app.js" data-x="<link rel='stylesheet' href='css/a.css'>"></script>"#
+    #expect(await PageAssets.inlined(nested, at: "/r/site/index.html") { files[$0] }.html == nested, "a tag inside another's attribute is left alone")
+    let text = #"<!-- <link rel="stylesheet" href="css/a.css"> --><script>const m='<link rel="stylesheet" href="css/a.css">'</script><textarea><script src="app.js"></script></textarea>"#
+    #expect(await PageAssets.inlined(text, at: "/r/site/index.html") { files[$0] }.html == text, "text in a comment, a script or a textarea is no element")
+    #expect(await PageAssets.inlined(#"<link rel="stylesheet" href="css/a.css"#, at: "/r/site/index.html") { files[$0] }.html == #"<link rel="stylesheet" href="css/a.css"#, "a tag never closed")
+    for closed in [#"<!-->"#, #"<!--->"#, #"<!-- x --!>"#] {
+        let page = closed + #"<script src="app.js"></script>"#
+        #expect(await PageAssets.inlined(page, at: "/r/site/index.html") { files[$0] }.html == closed + #"<script src="data:text/javascript;charset=utf-8;base64,Z28oKTwvc2NyaXB0Pg=="></script>"#, "\(closed) ends its comment")
+    }
+    let reads = Reads()
+    _ = await PageAssets.inlined(#"<script src="gone.js"></script><script src="gone.js"></script>"#, at: "/r/site/index.html") { _ in
+        reads.count += 1
+        return nil
+    }
+    #expect(reads.count == 1, "a file that couldn't be read is tried once")
+    #expect(PageAssets.reference("a&amp;b%20c&#x2E;js") == "a&b%20c.js")
+    let escaped = await PageAssets.inlined(#"<script src="a%23b%20c.js"></script><script src="d.js#x"></script>"#, at: "/r/site/index.html") { ["/r/site/a#b c.js": "x()"][$0] }
+    #expect(escaped.html == #"<script src="data:text/javascript;charset=utf-8;base64,eCgp"></script><script src="d.js#x"></script>"#, "an escaped # is part of the name; a real one is a fragment")
+    #expect(PageAssets.reference("a&b&unknown;.js") == "a&b&unknown;.js", "an & that starts no reference stays")
+    #expect(PageAssets.sibling("../lib/app.js", of: "index.html") == "../lib/app.js", "a .. above the page's folder stays")
+    #expect(PageAssets.sibling("../../x.js", of: "/r/a.html") == "/x.js")
+    #expect(PageAssets.sibling("../lib/x.js", of: "/r/site/index.html") == "/r/lib/x.js")
+    #expect(PageAssets.sibling("app.js", of: "index.html") == "app.js")
+}
+
+@MainActor
+private final class Reads {
+    var count = 0
 }

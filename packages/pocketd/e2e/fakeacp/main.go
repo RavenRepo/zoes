@@ -1,21 +1,25 @@
 // Command fakeacp stands in for the agents Pocket's chat drives over ACP in
-// e2e tests: hermes, opencode, cursor-agent, grok, fx and agy, whichever
-// name it is built under. It speaks JSON-RPC on stdio, one session,
+// e2e tests: hermes, opencode, cursor-agent, grok, fx, agy, copilot, kimi,
+// cline and vibe-acp, whichever name it is built under. It speaks JSON-RPC on stdio, one session,
 // with notes on stderr, which is the Terminal's screen. Sessions are kept
 // under $HOME/.acp-fake, so a restarted one loads. Prompts:
 //
 //	<text>          reply "echo: <text>" in two chunks
 //	run <cmd>       ask to run cmd, then reply "echo: ran <cmd>", or "echo: skipped <cmd>" if refused
-//	mcp <tool> <json>  call an Anywhere tool through the servers session/new gave, or "mcp tools/list", then reply its result;
+//	mcp <tool> <json>  call a Zoes tool through the servers session/new gave, or "mcp tools/list", then reply its result;
 //	                more lines go on: "mcp <tool> <json>" again, or "await <name>" until $HOME/.acp-fake/<name> exists
 //	delegate <task> run a sub-agent on task in a session of its own, as OpenCode 2 does, which reports "did <task>";
 //	                as hermes, in the background, telling its work only in a transcript;
 //	                as agy, in an invoke_subagent call that ends as it launches (or once $HOME/.acp-fake/<name> exists
 //	                for "delegate await <name>"), then the sub-agent's "echo <task>" on this session, its id "<sub-agent>:<call>";
 //	                "delegate await <name>" runs its first call until $HOME/.acp-fake/<name> exists
-//	[Anywhere internal background handoff] …
+//	[Zoes internal background handoff] …
 //	                as hermes, reply "echo: took back <summary>" of each transcript tail it holds
 //	think <text>    think first, then reply
+//	put-file <path> <text>  write text to path under its cwd, then reply "echo: wrote <path>"
+//	instructions    as opencode, reply with the MCP server names and AGENTS.md the session opened with
+//	history         reply the prompts the session holds before this one, those a context block carried first,
+//	                as "echo: a | b"; a prompt that starts with <context …>…</context> and a blank line carries them
 //	plan <a>, <b>   tell a plan of those entries, then reply "echo: planned"
 //	slow <text>     reply after 3s, unless cancelled
 //	hang <text>     reply only if not cancelled in 30s
@@ -30,6 +34,9 @@
 // As agy, a prompt sent while a turn runs steers it: the prompt under way is
 // answered at once, and the turn says "echo: <text>" after its step and
 // answers the steer as it ends.
+//
+// A prompt that carries the previous chat history after a harness switch is
+// read as its "Current user message:" alone.
 //
 // With $HOME/.acp-fake/start it never opens a session: "exit <message>" has
 // it say message and exit 1, "refuse <message>" refuse session/new with it.
@@ -60,7 +67,8 @@ import (
 type agent struct {
 	name string // hermes, opencode, …
 
-	start string // what $HOME/.acp-fake/start says
+	start        string // what $HOME/.acp-fake/start says
+	instructions string
 
 	mu      sync.Mutex
 	out     *json.Encoder
@@ -85,6 +93,8 @@ type session struct {
 	Model   string           `json:"model"`
 	Mode    string           `json:"mode"`
 	History []map[string]any `json:"history"`
+	// Carried are the user's prompts a context block at the head of a prompt carried in from another session.
+	Carried []string `json:"carried"`
 }
 
 func main() {
@@ -95,7 +105,7 @@ func main() {
 		return
 	}
 	fmt.Fprintf(os.Stderr, "fake %s ready %s\r\n", name, strings.Join(args, " "))
-	if !slices.Contains(args, "acp") && !slices.Contains(args, "stdio") {
+	if !slices.Contains(args, "acp") && !slices.Contains(args, "--acp") && !slices.Contains(args, "stdio") && name != "vibe-acp" {
 		in := bufio.NewScanner(os.Stdin)
 		for in.Scan() {
 			fmt.Printf("typed: %s\r\n", in.Text())
@@ -265,8 +275,7 @@ func (a *agent) handle(id json.RawMessage, method string, p map[string]any) {
 			mode, prefix = "build", "ses_"
 		}
 		a.session = &session{ID: prefix + hex(8), Model: models[0], Mode: mode}
-		servers, _ := p["mcpServers"].([]any)
-		a.useMCP(servers)
+		a.useMCP(p)
 		a.save()
 		note("session: %s", a.session.ID)
 		res := a.opened()
@@ -291,10 +300,9 @@ func (a *agent) handle(id json.RawMessage, method string, p map[string]any) {
 		// A sub-agent's session loads beside the one open.
 		if a.session == nil {
 			a.session = s
+			a.useMCP(p)
 		}
 		note("load: %s", s.ID)
-		servers, _ := p["mcpServers"].([]any)
-		a.useMCP(servers)
 		a.mu.Lock()
 		history := slices.Clone(s.History)
 		a.mu.Unlock()
@@ -310,6 +318,10 @@ func (a *agent) handle(id json.RawMessage, method string, p map[string]any) {
 	case "session/set_model":
 		a.setModel(id, str("modelId"), func() { a.reply(id, map[string]any{}) })
 	case "session/set_mode":
+		if a.start == "reject mode" {
+			a.refuse(id, -32602, "Mode rejected", nil)
+			return
+		}
 		a.session.Mode = str("modeId")
 		note("set_mode: %s", a.session.Mode)
 		a.reply(id, map[string]any{})
@@ -413,6 +425,22 @@ func (a *agent) say(text string) {
 }
 
 func (a *agent) turn(id json.RawMessage, text string, stop chan struct{}, t *steering) {
+	if ctx, rest, ok := strings.Cut(text, "</context>\n\n"); ok && strings.HasPrefix(ctx, "<context") {
+		var carried []string
+		for _, line := range strings.Split(ctx, "\n") {
+			if said, ok := strings.CutPrefix(line, "User: "); ok {
+				carried = append(carried, said)
+			}
+		}
+		note("context: %d prompts", len(carried))
+		a.mu.Lock()
+		a.session.Carried = append(a.session.Carried, carried...)
+		a.mu.Unlock()
+		text = rest
+	}
+	if _, rest, ok := strings.Cut(text, "\n\nCurrent user message:\n"); ok && strings.HasPrefix(text, "Previous chat history follows.") {
+		text = rest
+	}
 	note("prompt: %s", text)
 	if a.name == "opencode" && text == "/compact" {
 		// The real one keeps its summary as a reply no prompt asked for.
@@ -438,6 +466,24 @@ func (a *agent) turn(id json.RawMessage, text string, stop chan struct{}, t *ste
 		return
 	} else if cmd, ok := arg("run "); ok {
 		reason = a.run(cmd, stop)
+	} else if rest, ok := arg("put-file "); ok {
+		path, body, _ := strings.Cut(rest, " ")
+		cwd, _ := os.Getwd()
+		os.MkdirAll(filepath.Dir(filepath.Join(cwd, path)), 0o755)
+		os.WriteFile(filepath.Join(cwd, path), []byte(body+"\n"), 0o644)
+		a.say("wrote " + path)
+	} else if a.name == "opencode" && text == "instructions" {
+		a.say(a.instructions)
+	} else if text == "history" {
+		a.mu.Lock()
+		said := slices.Clone(a.session.Carried)
+		for _, u := range a.session.History[:len(a.session.History)-1] {
+			if c, _ := u["content"].(map[string]string); c != nil {
+				said = append(said, c["text"])
+			}
+		}
+		a.mu.Unlock()
+		a.say(strings.Join(said, " | "))
 	} else if strings.HasPrefix(text, "mcp ") {
 		if result, ok := a.script(text, stop); ok {
 			a.say(result)
@@ -446,7 +492,7 @@ func (a *agent) turn(id json.RawMessage, text string, stop chan struct{}, t *ste
 		}
 	} else if task, ok := arg("delegate "); ok {
 		a.delegate(task)
-	} else if strings.HasPrefix(text, "[Anywhere internal background handoff]") && a.name == "hermes" {
+	} else if strings.HasPrefix(text, "[Zoes internal background handoff]") && a.name == "hermes" {
 		a.takeBack(text)
 	} else if rest, ok := arg("think "); ok {
 		a.update(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": textBlock("thinking about " + rest)})

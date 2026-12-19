@@ -2,6 +2,7 @@ package launch
 
 import (
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -26,10 +27,23 @@ func acpArgv(p *providers.Spec, l state.Launch, argv []string) []string {
 		argv = append(flags(p, l, append(plan(p, l, argv), "agent", "--no-leader")), "stdio")
 	case &providers.Fx:
 		argv = flags(p, l, append(argv, "acp"))
+	case &providers.Copilot, &providers.Cline:
+		argv = append(argv, "--acp")
+	case &providers.Vibe:
+		// serverExe runs its server, which takes no subcommand.
 	default:
 		argv = append(argv, "acp")
 	}
 	return argv
+}
+
+// serverExe is what runs provider's chat: the ACP server beside exe, its
+// command, for one whose server is a program of its own.
+func serverExe(provider, exe string) string {
+	if p := providers.Get(provider); p != nil && p.ACPCommand != "" {
+		return filepath.Join(filepath.Dir(exe), p.ACPCommand)
+	}
+	return exe
 }
 
 // piArgv adds what runs argv's command for pi's RPC on stdio. Planning is
@@ -103,7 +117,7 @@ func (c specCLI) argv(s proto.LaunchSpec, argv []string, _, _ string) ([]string,
 	if s.Plan && !c.chat(s) && c.p.Flags.Plan[0] == "" {
 		return nil, false, fail("access_not_allowed", c.p.Name+" can't plan first in a terminal session")
 	}
-	l := state.Launch{Access: Access(s), Plan: s.Plan, Model: s.Model, Effort: s.Effort, Options: s.Options}
+	l := state.Launch{Access: Access(s), Plan: s.Plan, Model: s.Model, Effort: s.Effort, Options: s.Options, Bot: s.Bot}
 	if c.chat(s) {
 		return c.chatArgv(l, argv), true, nil
 	}
@@ -121,7 +135,7 @@ func (c specCLI) chatResume(t state.Terminal, l state.Launch) ([]string, bool) {
 		return nil, false
 	}
 	argv := []string{c.p.Cmd()}
-	if c.p.Transport == providers.PiRPC {
+	if c.p.Transport == providers.PiRPC && !t.Fresh {
 		resume := config.DefaultArgs(c.p.ID).Resume
 		if c.p.Flags.Session != "" {
 			resume = []string{c.p.Flags.Session}

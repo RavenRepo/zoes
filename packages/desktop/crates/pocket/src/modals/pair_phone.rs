@@ -141,8 +141,9 @@ impl Desktop {
                 let open = this.update_in(cx, |d, window, cx| {
                     if d.pair.read(cx).closes(Instant::now()) {
                         d.close_overlay(window, cx);
+                        cx.notify();
                     }
-                    cx.notify();
+                    d.pair.update(cx, |_, cx| cx.notify());
                     d.overlay == Some(Overlay::PairPhone)
                 });
                 if !matches!(open, Ok(true)) {

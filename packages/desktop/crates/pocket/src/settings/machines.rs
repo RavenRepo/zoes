@@ -2,6 +2,7 @@
 //! the machines it reaches, each on its own network or over SSH.
 
 pub(crate) mod dialog;
+mod onboard;
 mod sheet;
 
 pub(crate) use sheet::SHEET_DROP;
@@ -21,7 +22,7 @@ const ACCESS_W: f32 = 208.;
 const ACTIONS_W: f32 = 32.;
 const GAP: f32 = 16.;
 /// The panel's corner, which its last row's fill follows.
-const PANEL_RADIUS: f32 = 16.;
+pub(super) const PANEL_RADIUS: f32 = 16.;
 
 /// How a row's status line starts: the shape says the state, the colour repeats it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,13 +32,16 @@ pub(super) enum Glyph {
     Working,
     Needs,
     Failed,
+    /// A Boat machine asleep.
+    Idle,
 }
 
 /// A host's link as its row's glyph: a failure that tries again needs a look, one that stopped has failed.
 pub(super) fn link_glyph(link: Option<&Link>) -> Glyph {
     match link {
         Some(Link::Online { .. }) => Glyph::Done,
-        Some(Link::Connecting) => Glyph::Working,
+        Some(Link::Connecting | Link::Waking) => Glyph::Working,
+        Some(Link::Asleep) => Glyph::Idle,
         Some(Link::Failed(_)) => Glyph::Failed,
         Some(Link::Retrying(_) | Link::Unknown) | None => Glyph::Needs,
     }
@@ -49,6 +53,7 @@ pub(super) struct Counts {
     pub ready: usize,
     pub connecting: usize,
     pub failed: usize,
+    pub asleep: usize,
 }
 
 impl Counts {
@@ -56,7 +61,8 @@ impl Counts {
     pub fn host(&mut self, link: Option<&Link>) {
         match link {
             Some(Link::Online { .. }) => self.ready += 1,
-            Some(Link::Connecting | Link::Retrying(_)) => self.connecting += 1,
+            Some(Link::Connecting | Link::Waking | Link::Retrying(_)) => self.connecting += 1,
+            Some(Link::Asleep) => self.asleep += 1,
             Some(Link::Failed(_)) => self.failed += 1,
             Some(Link::Unknown) | None => {}
         }
@@ -73,11 +79,14 @@ impl Counts {
         }
     }
 
-    /// "4 ready · 1 connecting · 1 can't connect", leaving out what's none.
+    /// "4 ready · 1 connecting · 1 asleep · 1 can't connect", leaving out what's none.
     pub fn line(self) -> String {
         let mut line = format!("{} ready", self.ready);
         if self.connecting > 0 {
             line += &format!(" \u{b7} {} connecting", self.connecting);
+        }
+        if self.asleep > 0 {
+            line += &format!(" \u{b7} {} asleep", self.asleep);
         }
         if self.failed > 0 {
             line += &format!(" \u{b7} {} can\u{2019}t connect", self.failed);
@@ -106,6 +115,7 @@ pub(super) fn glyph(id: impl Into<ElementId>, g: Glyph, size: f32) -> AnyElement
         Glyph::Working => ("state-working", WORKING),
         Glyph::Needs => ("state-needs", WAITING),
         Glyph::Failed => ("state-failed", FAILED),
+        Glyph::Idle => ("state-idle", TEXT_3),
     };
     let glyph = icon(name, size, color);
     if g != Glyph::Working {
@@ -282,22 +292,26 @@ fn group_head(label: &'static str) -> Div {
         .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(TEXT_2).child(label))
 }
 
-/// The rounded panel the table sits on.
+/// The rounded panel a table sits on, its columns named on top.
+fn surface() -> Div {
+    div().pt(px(8.)).flex().flex_col().rounded(px(PANEL_RADIUS)).bg(SURFACE).shadow(vec![ui::ring(HAIRLINE, 1.).inset()]).child(columns())
+}
+
+/// A table's line when it has no rows.
+pub(super) fn empty_note(text: &'static str) -> Div {
+    div().px(px(12.)).py(px(32.)).flex().justify_center().text_size(px(13.)).text_color(TEXT_2).child(text)
+}
+
+/// The machines table: This Mac, then Other machines.
 pub(super) fn panel(here: Vec<Div>, others: Vec<Div>) -> Div {
-    let empty =
-        others.is_empty().then(|| div().px(px(12.)).py(px(32.)).flex().justify_center().text_size(px(13.)).text_color(TEXT_2).child("No other machines yet."));
-    div()
-        .pt(px(8.))
-        .flex()
-        .flex_col()
-        .rounded(px(PANEL_RADIUS))
-        .bg(SURFACE)
-        .shadow(vec![ui::ring(HAIRLINE, 1.).inset()])
-        .child(columns())
-        .children(here)
-        .child(group_head("Other machines"))
-        .children(empty)
-        .children(others)
+    let empty = others.is_empty().then(|| empty_note("No other machines yet."));
+    surface().children(here).child(group_head("Other machines")).children(empty).children(others)
+}
+
+/// A table of its own under the machines table, for one provider's machines.
+pub(super) fn provider_panel(rows: Vec<Div>, empty: &'static str) -> Div {
+    let empty = rows.is_empty().then(|| empty_note(empty));
+    surface().children(empty).children(rows)
 }
 
 type Pick = Box<dyn Fn(&mut Settings, &mut Context<Settings>)>;
@@ -466,10 +480,158 @@ impl Settings {
             .into_any_element()
     }
 
-    /// The Machines page: the table, then the picked machine's readings.
+    /// The Machines page: the table, Boat's group in it while pocketd makes Boat machines, then the picked machine's
+    /// readings.
     pub(super) fn machines_page(&mut self, cx: &mut Context<Self>) -> Div {
         let table = self.machines_table(cx).mt(px(16.));
-        div().flex().flex_col().line_height(relative(1.45)).child(table).children(self.monitor_view(cx).map(|m| m.mt(px(24.))))
+        div()
+            .flex()
+            .flex_col()
+            .line_height(relative(1.45))
+            .child(table)
+            .children(self.machine_policy_card(cx))
+            .children(self.monitor_view(cx).map(|m| m.mt(px(24.))))
+    }
+
+    fn machine_policy_card(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let selected = &self.monitor.watch.selected;
+        let machine = if selected == crate::handoff::THIS_MAC { "" } else { selected.as_str() };
+        let policy = self.side.machine_policies.get(machine)?;
+        let name = if machine.is_empty() { "This Mac" } else { self.side.hosts.rows.iter().find(|h| h.host.id == machine).map(|h| h.host.name.as_str())? };
+        let values = ["ask", "run", "nothing"];
+        let choice = values.iter().position(|v| *v == policy.agents_from_others).unwrap_or(0);
+        let hint = match policy.agents_from_others.as_str() {
+            "run" => "Agents start tasks here without asking.",
+            "nothing" => "Agents don't see this machine. You can still use it yourself.",
+            _ => "A card asks you each time, unless you said \"Always\" for that project.",
+        };
+        let current = policy.clone();
+        let agents = super::segmented_control(
+            "machine-policy-agents",
+            ["Ask me first", "Run tasks", "Nothing"].into_iter().map(SharedString::from).collect(),
+            choice,
+            move |_, i, cx| {
+                let mut policy = current.clone();
+                policy.agents_from_others = values[i].into();
+                cx.emit(SettingsEvent::Hosts(super::HostsAct::Policy(policy)));
+            },
+            cx,
+        );
+        let values = ["ask", "edits", "auto", "full"];
+        let choice = values.iter().position(|v| *v == policy.highest_access).unwrap_or(0);
+        let current = policy.clone();
+        let disabled = policy.agents_from_others == "nothing";
+        let access = super::segmented_control(
+            "machine-policy-access",
+            ["Ask", "Edits", "Auto", "Full"].into_iter().map(SharedString::from).collect(),
+            choice,
+            move |_, i, cx| {
+                if disabled {
+                    return;
+                }
+                let mut policy = current.clone();
+                policy.highest_access = values[i].into();
+                cx.emit(SettingsEvent::Hosts(super::HostsAct::Policy(policy)));
+            },
+            cx,
+        );
+        let tasks = self.side.machine_tasks.get(machine).cloned();
+        let limit = tasks.clone().map(|settings| {
+            let mut stepper = div().flex().items_center().gap(px(12.));
+            for (label, delta) in [("−", -1_i16), ("+", 1)] {
+                if delta == 1 {
+                    stepper = stepper.child(div().min_w(px(20.)).text_center().font_family(code_font()).child(settings.limit.to_string()));
+                }
+                let current = settings.clone();
+                let next = i16::from(settings.limit) + delta;
+                let enabled = (1..=32).contains(&next);
+                stepper = stepper.child(
+                    ui::button(if delta < 0 { "machine-tasks-less" } else { "machine-tasks-more" }, ui::Variant::Ghost, None, label)
+                        .aria_label(if delta < 0 { "Fewer agents at once" } else { "More agents at once" })
+                        .when(!enabled, |d| d.opacity(0.42))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            if enabled {
+                                let mut settings = current.clone();
+                                settings.limit = next as u8;
+                                cx.emit(SettingsEvent::Hosts(super::HostsAct::Tasks(settings)));
+                            }
+                        })),
+                );
+            }
+            super::row("Agents at once", Some("More than this wait in a queue."), stepper)
+        });
+        let bridge = tasks.filter(|_| !machine.is_empty()).map(|settings| {
+            let on = settings.through_mac;
+            let control = div()
+                .id("machine-tasks-through-mac")
+                .role(Role::Switch)
+                .aria_label(format!("Agents on {name} can use other machines"))
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .cursor_pointer()
+                .child(ui::toggle("machine-tasks-through-mac-toggle", on))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    let mut settings = settings.clone();
+                    settings.through_mac = !on;
+                    cx.emit(SettingsEvent::Hosts(super::HostsAct::Tasks(settings)));
+                }));
+            let mut card = div().rounded(px(PANEL_RADIUS)).bg(SURFACE).px(px(16.)).child(super::row(
+                format!("Agents on {name} can use other machines"),
+                Some(&format!("Through this Mac, while it's awake. {name} gets no key to it.")),
+                control,
+            ));
+            if let Some(links) = &self.side.host_links {
+                for host in self.side.hosts.rows.iter().filter(|h| h.host.id != machine) {
+                    let source = machine.to_string();
+                    let target = host.host.id.clone();
+                    let on = links.iter().any(|link| link.source_id == source && link.target_id == target && link.enabled);
+                    let label = format!("{name} can run tasks on {}", host.host.name);
+                    let control = div()
+                        .id(SharedString::from(format!("machine-link-{target}")))
+                        .role(Role::Switch)
+                        .aria_label(label.clone())
+                        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                        .cursor_pointer()
+                        .child(ui::toggle(SharedString::from(format!("machine-link-toggle-{target}")), on))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(SettingsEvent::Hosts(super::HostsAct::Link { source: source.clone(), target: target.clone(), enabled: !on }));
+                        }));
+                    card = card.child(super::row(label, Some("A direct link. Works while this Mac sleeps. Ends after 30 days unused."), control));
+                }
+            }
+            card
+        });
+        Some(
+            div()
+                .mt(px(24.))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(TEXT)
+                        .child(icon(if machine.is_empty() { "laptop" } else { "server" }, 16., TEXT_2))
+                        .child(name.to_string()),
+                )
+                .child(
+                    div()
+                        .rounded(px(PANEL_RADIUS))
+                        .bg(SURFACE)
+                        .px(px(16.))
+                        .child(super::row("Agents on other machines can", Some(hint), agents))
+                        .child(div().when(disabled, |d| d.opacity(0.42)).child(super::row(
+                            "Highest access for their tasks",
+                            Some("A task never gets more than this, or more than the agent that sent it."),
+                            access,
+                        )))
+                        .children(limit),
+                )
+                .children(bridge),
+        )
     }
 
     /// The sheet open over the page, `at` (top, left) in the window: adding a machine or changing how one is reached.
@@ -478,7 +640,8 @@ impl Settings {
         if let Some(edit) = hosts.edit.as_ref().filter(|e| e.host.is_some()) {
             return self.edit_sheet(edit, at, cx);
         }
-        hosts.form.as_ref().filter(|f| f.open).map(|form| self.add_sheet(form, at, cx))
+        let form = hosts.form.as_ref().filter(|f| f.open)?;
+        hosts.onboard.as_ref().and_then(|o| self.onboard_sheet(o, at, cx)).or_else(|| Some(self.add_sheet(form, at, cx)))
     }
 }
 
@@ -489,8 +652,9 @@ mod tests {
 
     #[test]
     fn the_count_names_what_is_ready_and_leaves_out_what_is_none() {
-        assert_eq!(Counts { ready: 4, connecting: 1, failed: 0 }.line(), "4 ready \u{b7} 1 connecting");
-        assert_eq!(Counts { ready: 1, connecting: 0, failed: 2 }.line(), "1 ready \u{b7} 2 can\u{2019}t connect");
+        assert_eq!(Counts { ready: 4, connecting: 1, ..Counts::default() }.line(), "4 ready \u{b7} 1 connecting");
+        assert_eq!(Counts { ready: 1, failed: 2, ..Counts::default() }.line(), "1 ready \u{b7} 2 can\u{2019}t connect");
+        assert_eq!(Counts { ready: 1, asleep: 1, failed: 1, ..Counts::default() }.line(), "1 ready \u{b7} 1 asleep \u{b7} 1 can\u{2019}t connect");
         assert_eq!(Counts::default().line(), "0 ready");
     }
 
@@ -502,11 +666,13 @@ mod tests {
             Some(Link::Connecting),
             Some(Link::Retrying(Failure::TimedOut)),
             Some(Link::Failed(Failure::Auth)),
+            Some(Link::Waking),
+            Some(Link::Asleep),
             None,
         ] {
             c.host(link.as_ref());
         }
-        assert_eq!(c, Counts { ready: 1, connecting: 2, failed: 1 });
+        assert_eq!(c, Counts { ready: 1, connecting: 3, failed: 1, asleep: 1 });
     }
 
     #[test]
@@ -516,7 +682,7 @@ mod tests {
         for reach in [Some(Reach::Connected { address: "10.0.0.1:4518".into() }), Some(Reach::Connecting), Some(Reach::Unreachable("x".into())), None] {
             c.machine(reach.as_ref());
         }
-        assert_eq!(c, Counts { ready: 1, connecting: 1, failed: 1 });
+        assert_eq!(c, Counts { ready: 1, connecting: 1, failed: 1, asleep: 0 });
     }
 
     #[test]
@@ -525,6 +691,8 @@ mod tests {
         assert_eq!(link_glyph(Some(&Link::Connecting)), Glyph::Working);
         assert_eq!(link_glyph(Some(&Link::Retrying(Failure::TimedOut))), Glyph::Needs);
         assert_eq!(link_glyph(Some(&Link::Failed(Failure::Auth))), Glyph::Failed);
+        assert_eq!(link_glyph(Some(&Link::Waking)), Glyph::Working);
+        assert_eq!(link_glyph(Some(&Link::Asleep)), Glyph::Idle);
     }
 
     #[test]

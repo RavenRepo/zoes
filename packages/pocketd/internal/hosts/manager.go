@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"pocketd/internal/boat"
 	"pocketd/internal/hostop"
 	"pocketd/internal/proto"
 	"pocketd/internal/terminal"
@@ -33,8 +34,11 @@ type Entry struct {
 }
 
 type Manager struct {
-	db    *sql.DB
-	paths Paths
+	DirectLinks func(string, proto.DirectLinkList)
+	TaskRequest func(context.Context, string, proto.TaskRequest)
+	TaskLinked  func(context.Context, string)
+	db          *sql.DB
+	paths       Paths
 	// env is what ssh runs with: the login shell's, so the user's agent, config and PATH apply.
 	env     func() []string
 	version string
@@ -42,6 +46,10 @@ type Manager struct {
 	name string
 	// Mirror, set before Start, keeps here the sessions this Mac starts on its hosts.
 	Mirror Mirror
+	// BotsWork, set before Start, hears that a host's sessions or their asks changed (BotWork).
+	BotsWork func()
+	// Boat, set before Start, is the Boat account's client, or nil while no key is saved.
+	Boat func() *boat.Client
 
 	mu sync.Mutex
 	// ctx is nil until Start, and no link runs before.
@@ -50,6 +58,10 @@ type Manager struct {
 	links    map[string]Link
 	sups     map[string]*supervisor
 	installs map[string]bool
+	// dist is where a dev build's pocketd archives are, as the desktop last said; installs pocketd starts by itself use it.
+	dist string
+	// creating holds Boat hosts whose create still waits to install, which then owns that install.
+	creating map[string]bool
 	// work is what runs ssh to each host: its installs and sign-ins, and its removal until the tunnel is down.
 	work    map[string]*work
 	changed chan struct{}
@@ -58,6 +70,12 @@ type Manager struct {
 	remotes   map[string]*remote
 	last      map[string]*remote
 	summaries map[string]proto.AgentSummary
+	refusals  map[string]*refusal
+	// awake is the Boat hosts asked to wake, until their sandbox runs.
+	awake    map[string]bool
+	boatPoll time.Duration
+	// logins is each host's vendor sign-in under way.
+	logins map[string]*login
 }
 
 func Open(db *sql.DB, paths Paths, env func() []string, version, name string) (*Manager, error) {
@@ -66,8 +84,8 @@ func Open(db *sql.DB, paths Paths, env func() []string, version, name string) (*
 		return nil, err
 	}
 	m := &Manager{db: db, paths: paths, env: env, version: version, name: name, hosts: saved,
-		links: map[string]Link{}, sups: map[string]*supervisor{}, installs: map[string]bool{}, work: map[string]*work{}, changed: make(chan struct{}),
-		remotes: map[string]*remote{}, last: map[string]*remote{}, summaries: map[string]proto.AgentSummary{}}
+		links: map[string]Link{}, sups: map[string]*supervisor{}, installs: map[string]bool{}, creating: map[string]bool{}, work: map[string]*work{}, changed: make(chan struct{}),
+		remotes: map[string]*remote{}, last: map[string]*remote{}, summaries: map[string]proto.AgentSummary{}, refusals: map[string]*refusal{}, awake: map[string]bool{}, boatPoll: 3 * time.Second, logins: map[string]*login{}}
 	for _, h := range saved {
 		m.links[h.ID] = Link{State: StateConnecting}
 	}
@@ -89,7 +107,7 @@ func (m *Manager) Start(ctx context.Context) {
 }
 
 // retryAfterWake retries every host waiting out a backoff when a tick comes in much later than it was due, as after the
-// machine slept: its network is back, but the links still wait. A failed host waits for the user, as a refused key does.
+// machine slept: its network is back, but the links still wait. A failed host waits for the user, or for RetryRefused.
 func (m *Manager) retryAfterWake(ctx context.Context, tick <-chan time.Time, every time.Duration) {
 	var last time.Time
 	for {
@@ -114,6 +132,69 @@ func (m *Manager) retryWaiting() {
 			s.retry()
 		}
 	}
+}
+
+// refusal is a host's run of refused keys since it was last online.
+type refusal struct {
+	at    time.Time
+	n     int
+	later *time.Timer
+}
+
+// wait is how long after the last refusal RetryRefused may try again. sshd's PerSourcePenalties adds 5s a refusal and
+// shuts this machine out past 15s; fail2ban's sshd jail bans after 5 failures in 10 minutes. 10s, then 4 times longer
+// each time up to 640s, keeps any 10 minutes to 4 refusals.
+func (r *refusal) wait() time.Duration { return 10 * time.Second << (2 * min(r.n-1, 3)) }
+
+// RetryRefused retries each host that refused the key, or once its wait is over: a key with a passphrase reaches
+// ssh-agent only after login, which can be long after pocketd first tried it.
+func (m *Manager) RetryRefused() { m.retryRefused(time.Now()) }
+
+func (m *Manager) retryRefused(now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, s := range m.sups {
+		r := m.refusals[id]
+		if r == nil || !refused(m.links[id]) {
+			continue
+		}
+		// Round(0) drops the monotonic reading, which stands still while the machine sleeps.
+		switch wait := r.wait() - now.Round(0).Sub(r.at.Round(0)); {
+		case wait <= 0:
+			r.retry(s, now)
+		case r.later == nil:
+			at := r.at
+			r.later = time.AfterFunc(wait, func() {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				r.later = nil
+				// A refusal since, or a retry, starts a new wait, which only a hello may retry.
+				if m.refusals[id] == r && m.sups[id] == s && r.at.Equal(at) && refused(m.links[id]) {
+					r.retry(s, time.Now())
+				}
+			})
+		}
+	}
+}
+
+// retry moves at to now, so a hello before the refusal comes back doesn't retry again at once.
+func (r *refusal) retry(s *supervisor, now time.Time) {
+	if r.later != nil {
+		r.later.Stop()
+		r.later = nil
+	}
+	r.at = now
+	s.retry()
+}
+
+func refused(l Link) bool { return l.State == StateFailed && l.Failure == FailAuth }
+
+// m.mu is held.
+func (m *Manager) forgetRefusals(id string) {
+	if r := m.refusals[id]; r != nil && r.later != nil {
+		r.later.Stop()
+	}
+	delete(m.refusals, id)
 }
 
 func (m *Manager) List() []Entry {
@@ -143,14 +224,7 @@ func (m *Manager) Changed() <-chan struct{} {
 func (m *Manager) Add(t Target, name string) (Entry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	taken := slices.Clone(m.hosts)
-	for id, w := range m.work {
-		if w.removed {
-			// Its files go once its work ends, and mustn't be another host's by then.
-			taken = append(taken, Host{ID: id})
-		}
-	}
-	h, err := Add(taken, t)
+	h, err := Add(m.taken(), t)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -191,6 +265,7 @@ func (m *Manager) Edit(id string, t Target) (Entry, error) {
 	m.hosts = list
 	// A Windows host's pairing belongs to the old machine.
 	os.Remove(m.paths.Token(id))
+	m.forgetRefusals(id)
 	// The supervisor reads the target on each connect, so a retry drops the old tunnel for one to t.
 	if s := m.sups[id]; s != nil {
 		s.retry()
@@ -206,7 +281,11 @@ func (m *Manager) Remove(id string, uninstall bool) error {
 	if !ok {
 		return ErrUnknown
 	}
-	if uninstall {
+	// The sandbox goes first: a host kept after a failed delete still says where the user's machine is.
+	if err := m.deleteSandbox(context.Background(), h); err != nil {
+		return err
+	}
+	if uninstall && h.Boat == "" {
 		if err := m.uninstall(context.Background(), h); err != nil {
 			return err
 		}
@@ -226,6 +305,8 @@ func (m *Manager) Remove(id string, uninstall bool) error {
 	m.hosts = list
 	delete(m.sups, id)
 	delete(m.links, id)
+	delete(m.awake, id)
+	m.forgetRefusals(id)
 	_, done := m.begin(id)
 	m.work[id].removed = true
 	m.work[id].cancel()
@@ -295,6 +376,9 @@ func (m *Manager) Install(id string, update bool, archiveDir string, on func(Pro
 	m.mu.Lock()
 	h, ok := m.hostLocked(id)
 	busy := m.installs[id]
+	if archiveDir != "" {
+		m.dist = archiveDir
+	}
 	var ctx context.Context
 	var done func()
 	if ok && !busy {
@@ -345,6 +429,22 @@ func (m *Manager) report(s *supervisor, l Link) {
 		return
 	}
 	m.follow(s.id, l)
+	switch {
+	case refused(l) && !refused(m.links[s.id]):
+		r := m.refusals[s.id]
+		if r == nil {
+			r = &refusal{}
+			m.refusals[s.id] = r
+		}
+		if r.later != nil {
+			r.later.Stop()
+			r.later = nil
+		}
+		r.at = time.Now()
+		r.n++
+	case l.State == StateOnline:
+		m.forgetRefusals(s.id)
+	}
 	if m.links[s.id] != l {
 		m.links[s.id] = l
 		m.notify()
@@ -372,6 +472,18 @@ func (m *Manager) setWindows(id string, windows bool) {
 func (m *Manager) notify() {
 	close(m.changed)
 	m.changed = make(chan struct{})
+}
+
+// taken is the ids a new host can't have. m.mu is held.
+func (m *Manager) taken() []Host {
+	taken := slices.Clone(m.hosts)
+	for id, w := range m.work {
+		if w.removed {
+			// Its files go once its work ends, and mustn't be another host's by then.
+			taken = append(taken, Host{ID: id})
+		}
+	}
+	return taken
 }
 
 func (m *Manager) entry(h Host) Entry { return Entry{h, m.paths.Socket(h.ID), m.links[h.ID]} }
@@ -417,12 +529,17 @@ func (m *Manager) sshArgs(h Host, extra []string, command string) []string {
 	return args(h, known, key, extra, command)
 }
 
+// sshWithin bounds run; uploading pocketd over a slow link takes minutes.
+var sshWithin = 10 * time.Minute
+
 // run is command's output on the host; an *SSHError only when ssh itself failed, which it says by exiting 255.
 func (m *Manager) run(ctx context.Context, h Host, command string, stdin []byte) (stdout, stderr []byte, code int, err error) {
-	code, stdout, stderr, err = hostop.Run(ctx, m.env(), "", append([]string{"ssh"}, m.sshArgs(h, nil, command)...), stdin, 0)
+	code, stdout, stderr, err = hostop.Run(ctx, m.env(), "", append([]string{"ssh"}, m.sshArgs(h, nil, command)...), stdin, sshWithin)
 	switch {
 	case err != nil:
 		err = fmt.Errorf("Couldn't run ssh: %w", err)
+	case code == -1 && ctx.Err() == nil:
+		err = fmt.Errorf("ssh didn't finish within %s", sshWithin)
 	case code == 255:
 		err = &SSHError{classify(string(stderr))}
 	}

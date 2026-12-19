@@ -1,4 +1,5 @@
-use super::logic::{Action, Col, Row, Slot, action_field, activity, change_reaches, col_note, column, stuck_head};
+use super::card::filer_mark;
+use super::logic::{Action, Col, Row, Slot, action_field, activity, change_reaches, col_note, column, empty_text, stuck_head};
 use super::parts::{agent_mark, col_heading, note_kind, project_mark};
 use super::{Board, BoardEvent};
 use crate::util::{ago, now_ms};
@@ -88,9 +89,9 @@ impl Board {
             }))
     }
 
-    fn ticket_row(&self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn ticket_row(&self, slot: Slot, cx: &mut Context<Self>) -> AnyElement {
         let Some(t) = self.shown_ticket(slot.col, slot.index) else { return div().into_any_element() };
-        if !self.has_extra(t, window) {
+        if !self.has_extra(t, cx) {
             return div().into_any_element();
         }
         let col = slot.col;
@@ -149,6 +150,7 @@ impl Board {
                     .filter(|_| props.id)
                     .map(|k| div().flex_none().min_w(px(52.)).font_family(MONO).text_size(px(11.5)).text_color(TEXT_3).child(k)),
             )
+            .children(self.extra(t).filer.as_ref().map(|f| filer_mark(f, TEXT_3).max_w(px(130.)).flex_none()))
             .child(self.ticket_status(t, slot, cx))
             .child(title)
             .children(note)
@@ -169,7 +171,7 @@ impl Board {
     pub(super) fn board_list(&mut self, cx: &mut Context<Self>) -> Div {
         let rows = list(
             self.rows_list.clone(),
-            cx.processor(|this, ix, window, cx| match this.rows.get(ix).copied() {
+            cx.processor(|this, ix, _, cx| match this.rows.get(ix).copied() {
                 Some(Row::Head(col)) => this.section_head(col, cx),
                 Some(Row::Group(i)) => div().w_full().child(this.group_header(i, true, cx)).into_any_element(),
                 Some(Row::Empty(col)) => div()
@@ -180,9 +182,9 @@ impl Board {
                     .border_color(HAIRLINE)
                     .text_size(px(12.))
                     .text_color(TEXT_3)
-                    .child(col.hint())
+                    .child(empty_text(col, &this.filters))
                     .into_any_element(),
-                Some(Row::Ticket(slot)) => this.ticket_row(slot, window, cx),
+                Some(Row::Ticket(slot)) => this.ticket_row(slot, cx),
                 None => div().into_any_element(),
             }),
         )

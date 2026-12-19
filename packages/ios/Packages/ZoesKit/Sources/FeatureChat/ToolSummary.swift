@@ -28,6 +28,8 @@ struct ToolSummary: Hashable, Sendable {
             return ToolSummary(icon: .search, verb: "Search", arg: toolLine(call).arg.string, outcome: ok ? .count(count(lines(output), "result")) : .none)
         case .fetch(let url):
             return ToolSummary(icon: .webFetch, verb: "Fetch", arg: url, outcome: .none)
+        case .page(let title, _, _):
+            return ToolSummary(icon: .webFetch, verb: "Show", arg: title, outcome: .none)
         case .shell:
             let (verb, arg) = toolLine(call)
             return ToolSummary(icon: .bash, verb: verb.isEmpty ? "Bash" : verb, arg: arg.string, outcome: .none)

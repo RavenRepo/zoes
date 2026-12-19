@@ -1,7 +1,6 @@
 //! SSH hosts: the ones this Mac's pocketd links, shown and served here, and the Settings form that adds one.
 
 use crate::desktop::Desktop;
-use crate::spaces::{Space, flash_key};
 use agents::hosts::{Entry, Failure, Link, Progress};
 use daemon::{Daemon, Endpoint};
 use futures::StreamExt;
@@ -14,9 +13,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use onboard::{OFFERED, Step};
+
 pub(crate) mod cloud;
+pub(crate) mod onboard;
 
 const STATUS_RETRY: Duration = Duration::from_secs(2);
+/// An agent's installer downloads it, so it gets longer than a command usually does.
+const AGENT_INSTALL_WITHIN: Duration = Duration::from_secs(600);
 
 /// Each host's link as last reported; a host is listed only while it's in Settings.
 #[derive(Default, Clone)]
@@ -89,6 +93,9 @@ pub(crate) fn on_status(info: &HostInfo, online: bool, opened_with: Option<&Opti
 pub(crate) struct Hosts {
     pub list: Vec<Host>,
     pub links: Links,
+    /// Each host's SOCKS port here, which its pages' `localhost` goes through.
+    pub previews: HashMap<String, u16>,
+    pub preview_keys: HashMap<String, [u8; 32]>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -110,6 +117,18 @@ impl Hosts {
     /// Takes one host added or changed.
     fn update(&mut self, entry: Entry) -> Option<Turn> {
         let host = Host::from(&entry);
+        if let Some(key) = entry.preview_key {
+            self.preview_keys.insert(entry.id.clone(), key);
+        } else {
+            self.preview_keys.remove(&entry.id);
+        }
+        let was = match entry.preview {
+            Some(port) => self.previews.insert(entry.id.clone(), port),
+            None => self.previews.remove(&entry.id),
+        };
+        if was != entry.preview {
+            web::set_reach(&entry.id, entry.preview);
+        }
         match self.list.iter_mut().find(|h| h.id == host.id) {
             Some(shown) => *shown = host,
             None => {
@@ -126,8 +145,19 @@ impl Hosts {
         }
     }
 
+    /// Without this machine's pocketd its SOCKS ports are gone, and another program may take them.
+    pub(crate) fn unreachable(&mut self) {
+        for (id, _) in self.previews.drain() {
+            web::set_reach(&id, None);
+        }
+    }
+
     fn forget(&mut self, id: &str) {
         self.list.retain(|h| h.id != id);
+        self.preview_keys.remove(id);
+        if self.previews.remove(id).is_some() {
+            web::set_reach(id, None);
+        }
         self.links.remove(id);
     }
 }
@@ -142,6 +172,8 @@ enum Asked {
     Uninstall(String),
     SignIn(String),
     Edit(String),
+    /// A Boat machine, which stays listed until pocketd has deleted its sandbox.
+    Delete(String),
 }
 
 #[derive(Debug, PartialEq)]
@@ -297,16 +329,19 @@ pub(crate) struct Fleet {
     pub notices: HashMap<String, String>,
     pub password: PasswordForm,
     pub edit: EditForm,
-    /// Hosts whose update can't run from here, as one whose pocketd the Anywhere app there owns.
+    /// Hosts whose update can't run from here, as one whose pocketd the Zoes app there owns.
     pub stuck: HashSet<String>,
     /// The host just added, lit on its row for `ADDED_FLASH`.
     pub added: Option<(String, Instant)>,
+    links: HeldLinks,
     pending: Pending,
     /// Host messages sent and not yet answered, by request id.
     asked: HashMap<String, Asked>,
     /// Each host's next `status` ask after one failed; a newer one replaces it, so one runs per host.
     status_retries: HashMap<String, Task<()>>,
     pub cloud: cloud::CloudHosts,
+    pub boat: crate::boat::Boat,
+    pub onboard: onboard::Onboard,
 }
 
 impl Fleet {
@@ -341,6 +376,8 @@ impl Fleet {
         }));
         let form = AddForm { open: false, address, port, user, password: add_password, key_file: None, error: None, suggestions: Vec::new() };
         let password = PasswordForm { host: None, input: password, error: None, signing_in: false, tries: Tries::default() };
+        let (boat, boat_subs) = crate::boat::Boat::new(window, cx);
+        subs.extend(boat_subs);
         let fleet = Self {
             hosts: Hosts::default(),
             sessions: HashMap::new(),
@@ -352,10 +389,13 @@ impl Fleet {
             edit: EditForm { host: None, address: edit_address, port: edit_port, user: edit_user, error: None },
             stuck: HashSet::new(),
             added: None,
+            links: HeldLinks::default(),
             pending: Pending::default(),
             asked: HashMap::new(),
             status_retries: HashMap::new(),
-            cloud: cloud::CloudHosts::default(),
+            cloud: cloud::CloudHosts::new(window.window_handle()),
+            boat,
+            onboard: onboard::Onboard::default(),
         };
         (fleet, subs)
     }
@@ -365,7 +405,7 @@ impl Fleet {
     fn install_progress(&mut self, id: &str, update: bool, progress: Progress) -> bool {
         let list = self.installs.entry(id.into()).or_insert_with(|| Checklist::new(update));
         let was_open = list.outcome.is_none();
-        list.apply(progress);
+        list.follow(update, progress);
         let installed = just_installed(was_open, list);
         if list.update && list.stuck {
             self.stuck.insert(id.into());
@@ -402,6 +442,9 @@ impl Fleet {
         }
         self.stuck.remove(id);
         self.pending.forget(id);
+        if self.onboard.host() == Some(id) {
+            self.onboard.reset();
+        }
     }
 }
 
@@ -410,6 +453,52 @@ fn retarget(hosts: &Hosts, plan: &mut cloud::Plan, entries: &[Entry]) -> Vec<Str
     let moved: Vec<String> = entries.iter().filter(|e| hosts.list.iter().any(|h| h.id == e.id && h.target != e.target)).map(|e| e.id.clone()).collect();
     moved.iter().for_each(|id| plan.forget_ssh(id));
     moved
+}
+
+fn install_output(code: i32, stdout: &[u8], stderr: &[u8]) -> Result<String, String> {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    match code {
+        0 => Ok(text(stdout)),
+        _ => Err(Some(text(stderr)).filter(|e| !e.is_empty()).unwrap_or_else(|| text(stdout))),
+    }
+}
+
+/// The host a `<scheme>://host/<id>` link names.
+pub(crate) fn host_link<'a>(url: &'a str, scheme: &str) -> Option<&'a str> {
+    let id = url.strip_prefix(scheme)?.strip_prefix("://host/")?.trim_end_matches('/');
+    (!id.is_empty() && !id.contains('/')).then_some(id)
+}
+
+/// How long a host link waits for a host pocketd didn't list.
+const LINK_HELD: Duration = Duration::from_secs(30);
+
+/// Host links whose host isn't listed yet.
+#[derive(Default)]
+struct HeldLinks {
+    waiting: Vec<(String, Instant)>,
+    /// Whether pocketd has sent its hosts yet; until it has, links wait however long it takes.
+    listed: bool,
+}
+
+impl HeldLinks {
+    fn hold(&mut self, id: &str, now: Instant) {
+        self.drop_old(now);
+        self.waiting.retain(|(held, _)| held != id);
+        self.waiting.push((id.into(), now));
+    }
+
+    /// Takes the links whose host is `listed` now. `full` says pocketd sent all its hosts, not one.
+    fn take(&mut self, listed: impl Fn(&str) -> bool, full: bool, now: Instant) -> Vec<String> {
+        self.drop_old(now);
+        self.listed |= full;
+        self.waiting.extract_if(.., |(id, _)| listed(id)).map(|(id, _)| id).collect()
+    }
+
+    fn drop_old(&mut self, now: Instant) {
+        if self.listed {
+            self.waiting.retain(|(_, at)| now.duration_since(*at) < LINK_HELD);
+        }
+    }
 }
 
 /// How long a host just added stays lit on its row.
@@ -429,23 +518,28 @@ impl Desktop {
                 if self.fleet.retarget(&entries) {
                     self.relink_cloud(cx);
                 }
-                self.fleet.hosts.replace(entries)
+                let turns = self.fleet.hosts.replace(entries);
+                self.open_held_links(true, window, cx);
+                turns
             }
             Event::HostUpdate { request, host } => {
                 let id = host.id.clone();
+                self.boat_created(&request, &id, window, cx);
                 if self.fleet.retarget(std::slice::from_ref(&host)) {
                     self.relink_cloud(cx);
                 }
                 let turns = self.fleet.hosts.update(host).into_iter().collect();
+                self.open_held_links(false, window, cx);
                 match self.fleet.asked.remove(&request) {
                     Some(Asked::Add { password }) => {
-                        self.close_add_host(window, cx);
-                        self.fleet.added = Some((id.clone(), Instant::now()));
-                        cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(ADDED_FLASH).await;
-                            this.update(cx, |_, cx| cx.notify()).ok();
-                        })
-                        .detach();
+                        // The sheet goes on to the install in place; one closed meanwhile leaves it to the host's row.
+                        if self.fleet.form.open {
+                            self.fleet.form.clear(window, cx);
+                            self.fleet.onboard.step = Step::Installing(id.clone());
+                        } else {
+                            self.fleet.onboard.reset();
+                        }
+                        self.flash_host(&id, cx);
                         // A password signs in first; until then ssh can't reach the host to install.
                         match password.is_empty() {
                             true => self.install_host(&id, false, cx),
@@ -458,9 +552,7 @@ impl Desktop {
                 turns
             }
             Event::HostProgress { host, update, progress } => {
-                if self.fleet.install_progress(&host, update, progress) {
-                    self.flash(flash_key(&Space::Host(host)), cx);
-                }
+                self.fleet.install_progress(&host, update, progress);
                 Vec::new()
             }
             Event::HostError { request, detail, message, .. } => {
@@ -468,16 +560,26 @@ impl Desktop {
                     Some(Asked::Add { .. }) => self.fleet.form.error = Some(message),
                     Some(Asked::Install(id)) => self.fleet.installs.get_mut(&id).into_iter().for_each(|l| l.fail(message.clone())),
                     Some(Asked::Uninstall(id)) => _ = self.fleet.notices.insert(id, message),
-                    Some(Asked::SignIn(id)) => self.signed_in(&id, Some((detail, message))),
+                    Some(Asked::SignIn(id)) => {
+                        self.signed_in(&id, Some((detail, message)));
+                        self.onboard_signed_in(&id, false, cx);
+                    }
                     Some(Asked::Edit(id)) if self.fleet.edit.host.as_ref() == Some(&id) => self.fleet.edit.error = Some(message),
+                    Some(Asked::Delete(id)) => {
+                        self.fleet.notices.remove(&id);
+                        self.fail(message, cx);
+                    }
                     Some(Asked::Edit(_)) | None => {}
                 }
                 Vec::new()
             }
             Event::HostDone(request) => {
                 match self.fleet.asked.remove(&request) {
-                    Some(Asked::Uninstall(id)) => self.leave_host(&id, Leave::Uninstalled, cx),
-                    Some(Asked::SignIn(id)) => self.signed_in(&id, None),
+                    Some(Asked::Uninstall(id) | Asked::Delete(id)) => self.leave_host(&id, Leave::Uninstalled, cx),
+                    Some(Asked::SignIn(id)) => {
+                        self.signed_in(&id, None);
+                        self.onboard_signed_in(&id, true, cx);
+                    }
                     _ => {}
                 }
                 Vec::new()
@@ -486,7 +588,10 @@ impl Desktop {
         };
         for turn in turns {
             match turn {
-                Turn::Online(id) => self.host_online(&id, window, cx),
+                Turn::Online(id) => {
+                    self.host_online(&id, window, cx);
+                    self.boat_online(&id, window, cx);
+                }
                 Turn::Offline(id) => {
                     hosts::remote::forget(&id);
                     self.forget_removals(Some(&id), cx);
@@ -553,11 +658,13 @@ impl Desktop {
                 hosts::remote::register(client);
                 d.git_refresh.cadence.wake();
                 d.host_finder.update(cx, |f, cx| f.host_back(&id, window, cx));
-                d.handoff_host_back(&id, cx);
                 d.clone_form.update(cx, |f, cx| f.fetch_home(window, cx));
                 let shared = hosts::remote::shared_dir(&info);
                 d.open_host_agents(&id, &endpoint, info.user_home, shared, window, cx);
                 d.check_accounts(Some(id.clone()), true, cx);
+                if matches!(&d.fleet.onboard.step, Step::Agents(host) if *host == id) {
+                    d.outbox.host_providers_fresh(&id);
+                }
                 if !d.daemon.has(&id) {
                     d.open_host_session(id, endpoint, window, cx);
                 }
@@ -589,6 +696,37 @@ impl Desktop {
         self.open_add_host(Some(hint), window, cx);
     }
 
+    /// Opens Settings › Machines on host `id`, lit as just added, as a `zoes://host/<id>` link asks.
+    /// An id not listed yet waits in `HeldLinks`, as the link can come before pocketd's word of the host it just added.
+    pub(crate) fn open_host(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.fleet.hosts.list.iter().any(|h| h.id == id) {
+            self.fleet.links.hold(id, Instant::now());
+            return;
+        }
+        self.show_hosts(window, cx);
+        self.settings.update(cx, |s, cx| {
+            s.monitor.watch.select(id);
+            cx.notify();
+        });
+        self.flash_host(id, cx);
+    }
+
+    fn open_held_links(&mut self, full: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let hosts = &self.fleet.hosts.list;
+        for id in self.fleet.links.take(|id| hosts.iter().any(|h| h.id == id), full, Instant::now()) {
+            self.open_host(&id, window, cx);
+        }
+    }
+
+    fn flash_host(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.fleet.added = Some((id.into(), Instant::now()));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ADDED_FLASH).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
     pub(crate) fn show_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(&crate::actions::OpenSettings, window, cx);
         self.show_section(crate::settings::Section::Hosts, cx);
@@ -613,6 +751,11 @@ impl Desktop {
         !self.agents.caps.is_empty() && !self.agents.hosts_offered()
     }
 
+    /// Its pocketd answers, which says nothing of its files: those need `hosts::remote::connected`, never there for a Cloud machine.
+    pub(crate) fn reachable(&self, key: &str) -> bool {
+        hosts::split(key).0.is_none_or(|h| self.fleet.hosts.links.online(h) || self.fleet.cloud.plan.connected(h))
+    }
+
     /// The host's name as the user sees it: the one they renamed it to, else the one it was added with.
     pub(crate) fn host_name(&self, id: &str) -> String {
         self.store.sidebar.space_names.get(id).cloned().unwrap_or_else(|| self.added_name(id))
@@ -620,12 +763,20 @@ impl Desktop {
 
     /// The name pocketd lists the host under, which failure messages name as the one to `ssh`.
     pub(crate) fn added_name(&self, id: &str) -> String {
-        self.fleet.hosts.list.iter().find(|h| h.id == id).map_or_else(|| id.to_string(), |h| h.name.clone())
+        self.fleet
+            .hosts
+            .list
+            .iter()
+            .find(|h| h.id == id)
+            .map(|h| h.name.clone())
+            .or_else(|| self.fleet.cloud.plan.direct(id).map(|(m, _)| m.name.clone()))
+            .unwrap_or_else(|| id.to_string())
     }
 
     /// Opens the add form, its address filled with `hint` when an agent named the host.
     pub(crate) fn open_add_host(&mut self, hint: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_edit_host(cx);
+        self.fleet.onboard.reset();
         self.fleet.form.open = true;
         self.fleet.form.address.update(cx, |f, cx| {
             if let Some(hint) = hint {
@@ -647,8 +798,24 @@ impl Desktop {
 
     pub(crate) fn close_add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.fleet.form.open = false;
+        self.fleet.onboard.reset();
         self.fleet.form.clear(window, cx);
         cx.notify();
+    }
+
+    /// What closes the Add a machine sheet, as Esc, its ✕ and its scrim do: an agent's sign-in goes back to the list instead.
+    pub(crate) fn dismiss_add_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.onboard_signing_in() {
+            Some((host, provider)) => self.cancel_sign_in(&Some(host), provider, cx),
+            None => self.close_add_host(window, cx),
+        }
+    }
+
+    pub(crate) fn onboard_signing_in(&self) -> Option<(String, &'static str)> {
+        let Step::Agents(host) = &self.fleet.onboard.step else { return None };
+        let on = Some(host.clone());
+        let provider = OFFERED.into_iter().find(|p| self.accounts.signins.iter().any(|s| s.on(&on, p)))?;
+        Some((host.clone(), provider))
     }
 
     pub(crate) fn pick_key_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -735,6 +902,13 @@ impl Desktop {
 
     pub(crate) fn retry_host(&mut self, id: &str) {
         self.outbox.local.host_retry(id);
+    }
+
+    /// Asks pocketd to delete Boat machine `id`; its row and projects go once it has.
+    pub(crate) fn delete_boat_host(&mut self, id: &str) {
+        let request = self.outbox.local.host_remove(id, false);
+        self.fleet.asked.insert(request, Asked::Delete(id.into()));
+        self.fleet.notices.insert(id.into(), "Deleting\u{2026}".into());
     }
 
     pub(crate) fn remove_host(&mut self, id: &str, uninstall: bool, cx: &mut Context<Self>) {
@@ -825,6 +999,86 @@ impl Desktop {
         }
     }
 
+    /// A password sign-in on the host the sheet adds is over: the install it waited on starts, or the sheet gives way to the row's own message.
+    fn onboard_signed_in(&mut self, id: &str, signed: bool, cx: &mut Context<Self>) {
+        if !self.fleet.onboard.installing(id) || self.fleet.installs.contains_key(id) {
+            return;
+        }
+        if signed {
+            self.install_host(id, false, cx);
+        } else {
+            self.fleet.form.open = false;
+            self.fleet.onboard.reset();
+        }
+    }
+
+    pub(crate) fn onboard_continue(&mut self, cx: &mut Context<Self>) {
+        if let Some(host) = self.fleet.onboard.continue_to_agents() {
+            self.read_host_agents(&host, cx);
+        }
+        cx.notify();
+    }
+
+    /// Asks the host's pocketd which agents it finds, and reads its accounts; its channel may not be open yet, which `host_online` makes up for.
+    pub(crate) fn read_host_agents(&mut self, host: &str, cx: &mut Context<Self>) {
+        self.outbox.host_providers_fresh(host);
+        self.check_accounts(Some(host.into()), false, cx);
+    }
+
+    pub(crate) fn install_agent_on_host(&mut self, provider: &'static str, cx: &mut Context<Self>) {
+        let Some(host) = self.fleet.onboard.host().map(str::to_string) else { return };
+        let Some((command, attempt)) = self.fleet.onboard.start_install(provider) else { return };
+        let client = hosts::remote::connected(&host);
+        let ran_on = host.clone();
+        let ran = cx.background_executor().spawn(async move {
+            let client = client.ok_or_else(|| format!("{ran_on} isn\u{2019}t connected"))?;
+            let home = client.home().unwrap_or_default();
+            let argv = ["/bin/bash", "-o", "pipefail", "-c", command];
+            client
+                .exec_env(&home, &argv, &[], None, AGENT_INSTALL_WITHIN)
+                .map_err(|e| e.to_string())
+                .and_then(|out| install_output(out.code, &out.stdout, &out.stderr))
+        });
+        cx.spawn(async move |this, cx| {
+            let ran = ran.await;
+            _ = this.update(cx, |d, cx| {
+                if d.fleet.onboard.host() == Some(host.as_str()) && d.fleet.onboard.install_ran(provider, &attempt, ran) {
+                    d.read_host_agents(&host, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_agent_install(&mut self, provider: &'static str, cx: &mut Context<Self>) {
+        self.fleet.onboard.cancel_install(provider);
+        cx.notify();
+    }
+
+    pub(crate) fn onboard_sign_in(&mut self, provider: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.fleet.onboard.host().map(str::to_string) else { return };
+        let key = onboard::sign_in_key(Some(host.clone()), provider, self.accounts.list(&Some(host)));
+        self.sign_in_account(key, window, cx);
+    }
+
+    pub(crate) fn host_agents_found(&mut self, host: &str) {
+        if self.fleet.onboard.host() == Some(host) {
+            let agents = &self.agents;
+            self.fleet.onboard.found(|id| agents.host_has(host, id));
+        }
+    }
+
+    pub(crate) fn onboard_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.fleet.onboard.host().map(str::to_string) else { return };
+        self.close_add_host(window, cx);
+        self.settings.update(cx, |s, cx| {
+            s.monitor.watch.select(&host);
+            cx.notify();
+        });
+    }
+
     fn forget_host(&mut self, id: &str, cx: &mut Context<Self>) {
         self.fleet.remove(id);
         self.fleet.cloud.plan.forget_ssh(id);
@@ -845,8 +1099,8 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{
-        ADDED_FLASH, Failure, Hosts, Leave, Link, Links, Pending, Removing, Status, Tries, Turn, just_installed, lit_added, needs_update, on_status, removal,
-        sign_in_error,
+        ADDED_FLASH, Failure, HeldLinks, Hosts, LINK_HELD, Leave, Link, Links, Pending, Removing, Status, Tries, Turn, host_link, just_installed, lit_added,
+        needs_update, on_status, removal, sign_in_error,
     };
     use agents::hosts::{Entry, Target};
     use hosts::remote::HostInfo;
@@ -861,8 +1115,49 @@ mod tests {
         assert_eq!(lit_added(None, at), None);
     }
 
+    #[test]
+    fn a_host_link_waits_for_its_host_to_be_listed_but_not_for_long() {
+        let t0 = Instant::now();
+        let mut links = HeldLinks::default();
+        links.hold("h1", t0);
+        links.hold("h1", t0);
+        assert!(links.take(|id| id == "h2", true, t0).is_empty());
+        assert_eq!(links.take(|id| id == "h1", true, t0), ["h1"], "a link asked twice opens once");
+        links.hold("h1", t0);
+        assert!(links.take(|_| true, true, t0 + LINK_HELD).is_empty());
+    }
+
+    #[test]
+    fn a_host_link_waits_for_the_first_list_however_long_it_takes() {
+        let t0 = Instant::now();
+        let mut links = HeldLinks::default();
+        links.hold("h1", t0);
+        assert!(links.take(|id| id == "h2", false, t0 + LINK_HELD).is_empty(), "one host's update isn't the list");
+        assert_eq!(links.take(|id| id == "h1", true, t0 + LINK_HELD * 2), ["h1"]);
+    }
+
+    #[test]
+    fn a_host_link_names_the_host_under_its_own_scheme_only() {
+        assert_eq!(host_link("zoes://host/h1", "zoes"), Some("h1"));
+        assert_eq!(host_link("zoes://host/h1/", "zoes"), Some("h1"));
+        assert_eq!(host_link("zoes-dev://host/h1", "zoes"), None);
+        assert_eq!(host_link("zoes://host/", "zoes"), None);
+        assert_eq!(host_link("zoes://host/h1/x", "zoes"), None);
+        assert_eq!(host_link("zoes://project/h1", "zoes"), None);
+    }
+
     fn entry(id: &str, link: Link) -> Entry {
-        Entry { id: id.into(), name: id.into(), target: Target::alias(id), windows: false, socket: format!("/h/{id}.sock"), link }
+        Entry {
+            id: id.into(),
+            name: id.into(),
+            target: Target::alias(id),
+            windows: false,
+            boat: None,
+            socket: format!("/h/{id}.sock"),
+            link,
+            preview: None,
+            preview_key: None,
+        }
     }
 
     fn online() -> Link {
@@ -882,6 +1177,21 @@ mod tests {
         assert!(!just_installed(true, &list(true, &[agents::hosts::Progress::Done])), "an update");
         assert!(!just_installed(true, &list(false, &[agents::hosts::Progress::Running])), "pocketd already ran");
         assert!(!just_installed(true, &list(false, &[agents::hosts::Progress::Error("no sshd".into())])));
+    }
+
+    #[test]
+    fn a_hosts_preview_port_is_kept_only_while_pocketd_reports_it() {
+        let mut hosts = Hosts::default();
+        hosts.update(Entry { preview: Some(41234), ..entry("devbox", online()) });
+        assert_eq!(hosts.previews.get("devbox"), Some(&41234));
+        hosts.update(entry("devbox", Link::Retrying(Failure::NotRunning)));
+        assert_eq!(hosts.previews.get("devbox"), None);
+        hosts.update(Entry { preview: Some(41235), ..entry("devbox", online()) });
+        hosts.unreachable();
+        assert!(hosts.previews.is_empty());
+        hosts.update(Entry { preview: Some(41235), ..entry("devbox", online()) });
+        hosts.replace(Vec::new());
+        assert!(hosts.previews.is_empty());
     }
 
     #[test]

@@ -34,18 +34,33 @@ const HEAD_HEIGHT: f32 = 36.;
 #[derive(Clone)]
 pub(crate) enum ActivityEvent {
     Changed,
+    /// A row was drawn before `Desktop` gathered its extras.
+    WantsExtras,
     OpenMenu(Menu),
     CloseMenus,
     Preview(String),
     Open(String),
-    Reply { id: String, text: String },
-    Answer { request: String, decision: Decision },
-    AnswerQuestion { request: String, question: String, label: String },
+    Reply {
+        id: String,
+        text: String,
+    },
+    Answer {
+        request: String,
+        decision: Decision,
+    },
+    AnswerQuestion {
+        request: String,
+        question: String,
+        label: String,
+    },
     Retry(String),
     Seen(String),
     SeenAll(Vec<String>),
     CreatePr(String),
-    OpenPr { id: String, url: String },
+    OpenPr {
+        id: String,
+        url: String,
+    },
 }
 
 pub struct Activity {
@@ -252,6 +267,7 @@ impl Desktop {
                 self.close_menus(cx);
                 self.activity.update(cx, |a, cx| a.show(*menu, cx));
             }
+            ActivityEvent::WantsExtras => cx.notify(),
             ActivityEvent::CloseMenus => {
                 self.close_menus(cx);
                 cx.notify();
@@ -308,7 +324,7 @@ impl Desktop {
         cx.notify();
     }
 
-    fn answer_question(&mut self, request: &str, question: &str, label: &str, cx: &mut Context<Self>) {
+    pub(crate) fn answer_question(&mut self, request: &str, question: &str, label: &str, cx: &mut Context<Self>) {
         if self.agents.pending.iter().any(|p| p.request_id == request) {
             self.outbox.answer(request, &[(question.to_string(), label.to_string())].into());
         }
@@ -370,7 +386,7 @@ impl Desktop {
                 let extra = Extra {
                     mark: self.project_mark(&item.project, ui::mark_letter(&item.project_name)),
                     pr: tree.map(|pr| PrTag { glyph: pr_glyph(pr), word: pr_word(pr), number: pr.number }),
-                    diff: repo.map(|r| r.totals()),
+                    diff: repo.map(|r| r.totals),
                     ask: ask.flatten(),
                     retry: item.failed() && self.activity_last_prompt(&item.id).is_some(),
                 };

@@ -1,187 +1,193 @@
 use super::{ChatBoxEvent, ComposerState};
 use crate::composer::Menu;
 use crate::desktop::Desktop;
-use crate::spaces::Space;
-use crate::spaces::header::tile;
+use crate::modals::new_session::machine::Machine;
 use agents::Summary;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use theme::*;
 
-const WIDTH: f32 = 288.;
-
 pub(crate) struct HostChip {
     agent: String,
-    here: String,
-    mode: &'static str,
-    status: Option<ui::Notice>,
-    hosts: Vec<Dest>,
-}
-
-struct Dest {
-    id: String,
+    current: String,
+    machine: Machine,
+    machines: Vec<(Machine, bool)>,
+    working: bool,
     name: String,
-    address: String,
-    glyph: &'static str,
-    colour: Option<u32>,
 }
 
 #[derive(Clone)]
 pub(crate) enum Move {
     To(String),
-    Show,
+    ToBoat(String),
+    Start(String, bool),
     AddHost,
 }
 
-fn mode(tree: Option<&git::Worktree>) -> &'static str {
-    if tree.is_some_and(|t| !t.main) { "Worktree" } else { "Local" }
-}
-
 impl Desktop {
-    pub(super) fn chat_host_chip(&self, agent: &Summary, cx: &App) -> Option<HostChip> {
-        if !self.can_hand_off() {
-            return None;
-        }
-        let source = crate::handoff::machine_of(&agent.cwd).0;
-        let hosts = self
-            .destinations(source)
+    pub(super) fn chat_host_chip(&self, agent: &Summary, _cx: &App) -> Option<HostChip> {
+        let host = hosts::split(&agent.cwd).0;
+        let current = crate::handoff::machine_of(&agent.cwd).0.to_string();
+        let destinations = self.destinations(&current);
+        let can_move = self.can_hand_off() && self.fleet.cloud.plan.direct(&current).is_none();
+        let project = self.project_of(&agent.cwd, &self.store.projects).map(String::as_str);
+        let machines = self
+            .composer_machines(project)
             .into_iter()
-            .map(|id| {
-                let space = Space::on(crate::handoff::host_of(&id));
-                Dest {
-                    name: self.machine_label(&id),
-                    address: self.fleet.hosts.list.iter().find(|h| h.id == id).map(|h| h.address()).unwrap_or_default(),
-                    glyph: self.space_glyph(&space),
-                    colour: self.space_colour(&space),
-                    id,
+            .map(|mut m| {
+                if m.id.is_empty() {
+                    m.id = crate::handoff::THIS_MAC.into();
                 }
+                m.enabled = can_move && destinations.contains(&m.id) && m.reach == project::start::Reach::Online;
+                let boat = self.is_boat(&m.id);
+                (m, boat)
             })
             .collect();
         Some(HostChip {
             agent: agent.id.clone(),
-            here: self.machine_label(source),
-            mode: mode(self.worktree_of(&agent.cwd)),
-            status: self.handoff_notice(&agent.id, cx),
-            hosts,
+            current,
+            machine: self.composer_machine(host, project),
+            machines,
+            working: agent.status == "working" || agent.status == "needsYou",
+            name: self.agent_name(&agent.provider),
         })
     }
 
     pub(super) fn on_move(&mut self, agent: &str, m: &Move, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.agents.get(agent).map(|a| crate::handoff::machine_of(&a.cwd).0).unwrap_or_default();
         match m {
-            Move::To(host) => self.open_handoff(agent, Some(host.clone()), window, cx),
-            Move::Show => self.open_handoff(agent, None, window, cx),
+            Move::Start(host, true) => self.open_handoff(agent, Some(host.clone()), window, cx),
+            Move::Start(host, false) => self.begin_move(agent, host, false, None, cx),
+            Move::To(host) if host != current => self.open_handoff(agent, Some(host.clone()), window, cx),
+            Move::ToBoat(host) if host != current => self.move_to_boat(agent, host, window, cx),
             Move::AddHost => self.show_hosts(window, cx),
+            _ => {}
         }
     }
 }
 
 impl ComposerState {
+    pub(super) fn offline_machine(&self, host: &str, n: &crate::machine_notice::Note, cx: &mut Context<Self>) -> Div {
+        let actions = n.actions.iter().enumerate().map(|(i, action)| {
+            let (host, action) = (host.to_string(), *action);
+            ui::button(("chat-reconnect", i), if i == 0 && n.actions.len() > 1 { ui::Variant::Ghost } else { ui::Variant::Secondary }, None, action.label())
+                .h(px(26.))
+                .text_size(px(12.5))
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ChatBoxEvent::Machine { host: host.clone(), action })))
+        });
+        div()
+            .mt(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .text_size(px(13.))
+            .text_color(TEXT_2)
+            .child(if n.connecting { spinner("chat-connecting", 13., TEXT_3).into_any_element() } else { icon("server", 15., TEXT_3).into_any_element() })
+            .child(div().flex_1().child(crate::machine_notice::line(n.text.clone(), n.failed)))
+            .children(actions)
+            .when(n.connecting, |d| d.child("Connecting…"))
+    }
+
     pub(super) fn host_chip(&self, chip: &HostChip, cx: &mut Context<Self>) -> Div {
-        let open = self.draft.menu == Some(Menu::Host);
-        let (lead, label, ink) = match &chip.status {
-            Some(n) => {
-                (icon(n.icon.unwrap_or("server"), 13., if n.warn { WAITING } else { TEXT_3 }), n.text.clone(), if n.warn { WAITING_TEXT } else { TEXT_2 })
-            }
-            None => (icon("laptop", 13., TEXT_3), chip.here.clone().into(), TEXT_2),
-        };
+        let open = self.menu_open(&chip.agent, Menu::Host);
+        let m = &chip.machine;
+        let id = chip.agent.clone();
         let trigger = ui::popover_trigger(
-            div()
-                .id("chat-host")
-                .h(px(22.))
-                .px(px(6.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .hover(|d| d.bg(FILL_2))
-                .when(open, |d| d.bg(FILL_2))
-                .child(lead)
-                .child(div().max_w(px(220.)).truncate().text_color(ink).child(label)),
+            ui::menu_chip("chat-host", open).pr(px(10.)).when(!open, |d| d.bg(transparent_black())).child(m.lead(14.)).child(m.name.clone()),
             open,
-            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                this.take_input(&id, window, cx);
                 this.draft.toggle(Menu::Host);
                 cx.notify();
             }),
         );
         let menu = open.then(|| self.host_menu(chip, cx));
-        div().relative().flex_none().ml(px(-6.)).child(trigger).children(menu)
+        div().relative().flex_none().child(trigger).children(menu)
     }
 
     fn host_menu(&self, chip: &HostChip, cx: &mut Context<Self>) -> Div {
-        let act = |row: Stateful<Div>, to: Move, cx: &mut Context<Self>| {
-            let agent = chip.agent.clone();
-            row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.close_menu(cx);
-                cx.emit(ChatBoxEvent::Move { agent: agent.clone(), to: to.clone() });
-            }))
-        };
-        let head = div()
-            .px(px(10.))
-            .pt(px(6.))
-            .pb(px(7.))
+        if let Some(target) = self.move_target.as_ref().and_then(|id| chip.machines.iter().find(|(m, _)| &m.id == id).map(|(m, _)| m)) {
+            let mut rows = vec![
+                ui::menu_label(&format!("Move to {}", target.name)).into_any_element(),
+                div()
+                    .px(px(10.))
+                    .py(px(7.))
+                    .text_size(px(13.))
+                    .text_color(TEXT_2)
+                    .child(format!("{} is still working.", chip.name.trim_end_matches(" Code")))
+                    .into_any_element(),
+            ];
+            for (i, (label, glyph, now)) in [("Stop it and move now ⏎", "bolt", true), ("Move when it finishes", "clock", false)].into_iter().enumerate() {
+                let agent = chip.agent.clone();
+                let machine = target.id.clone();
+                rows.push(
+                    ui::menu_row(("move-choice", i), glyph, label, None)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.close_menu(cx);
+                            cx.emit(ChatBoxEvent::Move { agent: agent.clone(), to: Move::Start(machine.clone(), now) });
+                        }))
+                        .into_any_element(),
+                );
+            }
+            rows.push(ui::menu_divider().into_any_element());
+            rows.push(
+                ui::menu_row("move-other", "arrow-left", "Other machines", None)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.move_target = None;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+            return self.move_popover(rows, cx);
+        }
+        let mut rows = vec![ui::menu_label("Move to").into_any_element()];
+        for (i, (m, boat)) in chip.machines.iter().enumerate() {
+            let current = m.id == chip.current;
+            let row = if m.enabled {
+                let working = chip.working;
+                let machine = m.id.clone();
+                let agent = chip.agent.clone();
+                let to = if *boat { Move::ToBoat(m.id.clone()) } else { Move::To(m.id.clone()) };
+                ui::menu_pick(("chat-machine", i), m.lead(14.), &m.name, current).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if working {
+                        this.move_target = Some(machine.clone());
+                        cx.notify();
+                    } else {
+                        this.close_menu(cx);
+                        cx.emit(ChatBoxEvent::Move { agent: agent.clone(), to: to.clone() });
+                    }
+                }))
+            } else {
+                ui::menu_pick_inert(("chat-machine", i), m.lead(14.), &m.name, current)
+                    .when(!current || m.reach != project::start::Reach::Online, |d| d.opacity(0.42))
+            };
+            rows.push(row.into_any_element());
+        }
+        rows.push(ui::menu_divider().into_any_element());
+        let agent = chip.agent.clone();
+        rows.push(
+            ui::menu_row("chat-host-add", "plus", "Add a machine…", None)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.close_menu(cx);
+                    cx.emit(ChatBoxEvent::Move { agent: agent.clone(), to: Move::AddHost });
+                }))
+                .into_any_element(),
+        );
+        self.move_popover(rows, cx)
+    }
+
+    fn move_popover(&self, rows: Vec<AnyElement>, cx: &mut Context<Self>) -> Div {
+        let pop = ui::pop(div().id("chat-host-menu"))
+            .w(px(290.))
+            .text_color(TEXT)
+            .p(px(5.))
             .flex()
             .flex_col()
-            .child(div().text_size(px(13.5)).text_color(TEXT).child(chip.here.clone()))
-            .child(div().text_size(px(12.)).text_color(TEXT_3).child(chip.mode));
-        let mut rows: Vec<AnyElement> = vec![head.into_any_element(), ui::menu_divider().into_any_element()];
-        if chip.status.is_some() {
-            rows.push(act(ui::menu_row("chat-host-show", "server", crate::handoff::menu_label(true), None), Move::Show, cx).into_any_element());
-        } else {
-            if !chip.hosts.is_empty() {
-                rows.push(ui::menu_label("Move to").into_any_element());
-            }
-            for h in &chip.hosts {
-                let row = div()
-                    .id(SharedString::from(format!("chat-host-to-{}", h.id)))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(FILL_2))
-                    .child(tile(h.glyph, h.colour, 26.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().truncate().text_size(px(13.5)).text_color(TEXT).child(h.name.clone()))
-                            .child(div().truncate().text_size(px(12.)).text_color(TEXT_3).child(h.address.clone())),
-                    );
-                rows.push(act(row, Move::To(h.id.clone()), cx).into_any_element());
-            }
-            if !chip.hosts.is_empty() {
-                rows.push(ui::menu_divider().into_any_element());
-            }
-            rows.push(act(ui::menu_row("chat-host-add", "plus", "Add a host…", None), Move::AddHost, cx).into_any_element());
-        }
-        let pop = ui::pop(div().id("chat-host-menu")).w(px(WIDTH)).p(px(6.)).flex().flex_col().occlude().children(rows).on_mouse_down_out(cx.listener(
-            |this, _: &MouseDownEvent, _, cx| {
-                this.close_menu(cx);
-            },
-        ));
+            .occlude()
+            .children(rows)
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| this.close_menu(cx)));
         div().absolute().top(px(-6.)).left_0().child(
             deferred(anchored().anchor(Anchor::BottomLeft).snap_to_window_with_margin(px(8.)).child(ui::menu_in("chat-host-menu-in", pop))).with_priority(1),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::mode;
-
-    fn tree(main: bool) -> git::Worktree {
-        git::Worktree { path: "/code/app".into(), branch: "main".into(), main, made: false, created: None }
-    }
-
-    #[test]
-    fn a_session_in_a_worktree_of_its_own_reads_worktree_and_one_in_the_projects_checkout_reads_local() {
-        assert_eq!(mode(Some(&tree(false))), "Worktree");
-        assert_eq!(mode(Some(&tree(true))), "Local");
-        assert_eq!(mode(None), "Local", "a folder no tracked tree holds");
     }
 }

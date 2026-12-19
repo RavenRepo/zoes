@@ -374,13 +374,16 @@ func stepsOf(msgs []map[string]any) string {
 func TestANewWorktreeNeedsAFreeNameInAKnownProject(t *testing.T) {
 	var b bench
 	_, _, p := local(t, aPhone, withWorkspace(t, &b))
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\necho 'no pull requests found' >&2\nexit 1\n"), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	helloWith(p, proto.CapWorkspace)
 	p.recv()
 	for raw, code := range map[string]string{
 		`{"type":"worktree.create","id":"x","requestId":"r1","project":` + q(b.project) + `,"name":"main"}`:     "worktree_exists",
 		`{"type":"worktree.create","id":"x","requestId":"r2","project":` + q(b.project) + `,"name":"no good"}`:  "invalid_name",
 		`{"type":"worktree.create","id":"x","requestId":"r3","project":"/elsewhere","name":"calm-otter"}`:       "unknown_project",
-		`{"type":"worktree.create","id":"x","requestId":"r4","project":` + q(b.project) + `,"name":"","pr":12}`: "",
+		`{"type":"worktree.create","id":"x","requestId":"r4","project":` + q(b.project) + `,"name":"","pr":12}`: "spawn_failed",
 	} {
 		p.send(raw)
 		m, _ := p.untilType("error")
@@ -462,7 +465,7 @@ func TestAFolderProjectAboveARepoProjectDoesNotTakeItsWorktrees(t *testing.T) {
 	}
 }
 
-func TestDeletingAWorktreeTakesTheOnesAnywhereMadeForItsSessionsSubagents(t *testing.T) {
+func TestDeletingAWorktreeTakesTheOnesZoesMadeForItsSessionsSubagents(t *testing.T) {
 	var b bench
 	tree := func(name string) string { return filepath.Join(b.root, "pocket", name) }
 	var childTerm string
@@ -516,7 +519,7 @@ func TestDeletingAWorktreeTakesTheOnesAnywhereMadeForItsSessionsSubagents(t *tes
 		t.Fatal("the child's terminal is still open")
 	}
 	if _, err := os.Stat(tree("unmade")); err != nil {
-		t.Fatalf("a worktree Anywhere didn't make went: %v", err)
+		t.Fatalf("a worktree Zoes didn't make went: %v", err)
 	}
 }
 

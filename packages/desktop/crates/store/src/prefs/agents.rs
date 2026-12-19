@@ -86,6 +86,8 @@ pub struct Agents {
     pub tabs_open_agent: bool,
     /// "Add to chat" presses Return after the quote.
     pub send_now: bool,
+    /// The chat composer offers the message pocketd guesses the user would send next.
+    pub suggest_next: bool,
     /// One of `CHAT_TO`.
     pub chat_to: String,
     /// A tab closes when its agent exits, instead of returning to the shell.
@@ -110,6 +112,7 @@ impl Default for Agents {
             new_worktree: false,
             tabs_open_agent: false,
             send_now: false,
+            suggest_next: true,
             chat_to: "focused".into(),
             close_on_exit: false,
             start_as_chat: true,
@@ -289,7 +292,10 @@ mod tests {
     #[test]
     fn every_agent_is_on_until_turned_off_and_the_last_one_installed_cannot_be() {
         let mut a = Agents::default();
-        assert_eq!(a.enabled(), ["claude", "codex", "cursor", "grok", "opencode", "pi", "omp", "fx", "hermes", "antigravity"]);
+        assert_eq!(
+            a.enabled(),
+            ["claude", "codex", "cursor", "grok", "opencode", "pi", "omp", "fx", "hermes", "antigravity", "copilot", "kimi", "cline", "vibe"]
+        );
         let live = pocketd(&[("claude", true), ("codex", false), ("pi", true), ("hermes", true)]);
         for p in LaunchPick::PROVIDERS {
             a.disable(p, &live);
@@ -513,7 +519,22 @@ mod tests {
         });
         assert_eq!(
             chats,
-            [(false, false), (false, false), (true, true), (true, true), (true, true), (true, true), (true, true), (true, true), (true, true), (true, true)]
+            [
+                (false, false),
+                (false, false),
+                (true, true),
+                (true, true),
+                (true, true),
+                (true, true),
+                (true, true),
+                (true, true),
+                (true, true),
+                (true, true),
+                (true, true),
+                (true, true),
+                (true, true),
+                (true, true),
+            ]
         );
         let mut tui = json!({"provider": "hermes", "chat": false});
         a.launch(&mut tui, &agents::Agents::default(), &[]);

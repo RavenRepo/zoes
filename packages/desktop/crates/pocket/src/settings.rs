@@ -2,6 +2,7 @@ pub(crate) mod accounts;
 mod agents;
 mod appearance;
 mod automations;
+mod boat;
 mod browser;
 pub(crate) mod catalog;
 mod cloud;
@@ -9,6 +10,7 @@ mod cloud_machines;
 mod deferred;
 mod diff;
 pub(crate) mod dropdown;
+mod experiments;
 pub(crate) mod fields;
 mod files;
 mod general;
@@ -17,7 +19,7 @@ mod host;
 mod keybindings;
 pub(crate) mod machines;
 pub(crate) mod models;
-mod monitor;
+pub(crate) mod monitor;
 mod nav;
 mod notifications;
 mod phone;
@@ -65,6 +67,7 @@ pub enum Section {
     Notifications,
     Keyboard,
     Privacy,
+    Experiments,
     Agents,
     Accounts,
     Automations,
@@ -83,12 +86,13 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 18] = [
+    pub const ALL: [Section; 19] = [
         Section::General,
         Section::Appearance,
         Section::Notifications,
         Section::Keyboard,
         Section::Privacy,
+        Section::Experiments,
         Section::Agents,
         Section::Accounts,
         Section::Automations,
@@ -111,6 +115,7 @@ impl Section {
             Section::Notifications => "Notifications & Sounds",
             Section::Keyboard => "Keyboard",
             Section::Privacy => "Privacy",
+            Section::Experiments => "Experiments",
             Section::Agents => "Agents",
             Section::Accounts => "Accounts",
             Section::Automations => "Automations",
@@ -136,6 +141,7 @@ impl Section {
             Section::Notifications => "notifications",
             Section::Keyboard => "keyboard",
             Section::Privacy => "privacy",
+            Section::Experiments => "experiments",
             Section::Agents => "agents",
             Section::Accounts => "accounts",
             Section::Automations => "automations",
@@ -155,7 +161,7 @@ impl Section {
 
     fn group(self) -> &'static str {
         match self {
-            Section::General | Section::Appearance | Section::Notifications | Section::Keyboard | Section::Privacy => "App",
+            Section::General | Section::Appearance | Section::Notifications | Section::Keyboard | Section::Privacy | Section::Experiments => "App",
             Section::Agents | Section::Accounts | Section::Automations | Section::Provider(_) => "Agents",
             Section::Cloud | Section::Hosts | Section::Phone => "Machines",
             Section::Projects | Section::Terminal | Section::Files | Section::Browser | Section::Sidebar => "Projects",
@@ -169,6 +175,7 @@ impl Section {
             Section::Appearance => "Theme, color and type for the app. The terminal has its own font and colors.",
             Section::Notifications => "How agents reach you, by urgency: Needs you, Failed, Done.",
             Section::Keyboard => "Every shortcut, grouped by what it does. Click one to change it.",
+            Section::Experiments => "Try new features on this computer before they’re available by default.",
             Section::Privacy => {
                 "Crash reports and usage statistics. Both are off unless you turn them on, and Zoes never sends what you type, your code, or anything from your terminals."
             }
@@ -196,6 +203,7 @@ impl Section {
             Section::Notifications => "bell",
             Section::Keyboard => "keyboard",
             Section::Privacy => "shield-keyhole",
+            Section::Experiments => "flask",
             Section::Agents | Section::Provider(_) => "bot",
             Section::Accounts => "shield",
             Section::Automations => "clock",
@@ -219,6 +227,7 @@ impl Section {
             Section::Notifications => notifications::ROWS,
             Section::Keyboard => keybindings::ROWS,
             Section::Privacy => privacy::ROWS,
+            Section::Experiments => experiments::ROWS,
             Section::Agents => agents::ROWS,
             Section::Accounts => accounts::ROWS,
             Section::Automations => automations::ROWS,
@@ -331,6 +340,9 @@ pub(crate) enum SettingsEvent {
 }
 
 pub(crate) enum HostsAct {
+    Link { source: String, target: String, enabled: bool },
+    Tasks(::agents::machine_policy::Tasks),
+    Policy(::agents::machine_policy::Policy),
     Open(crate::spaces::Space),
     Install { id: String, update: bool },
     Retry(String),
@@ -342,10 +354,19 @@ pub(crate) enum HostsAct {
     PickKeyFile,
     CloseAdd,
     Add,
+    Continue,
+    InstallAgent(&'static str),
+    CancelAgentInstall(&'static str),
+    SignInAgent(&'static str),
+    Done,
     DismissInstall(String),
     OpenEdit(String),
     CloseEdit,
     SaveEdit,
+    Wake(String),
+    Sleep(String),
+    OpenBoat,
+    BoatDisconnect,
 }
 
 pub(crate) enum AccountsAct {
@@ -407,7 +428,6 @@ pub struct Settings {
     /// When Start service was clicked.
     pub(crate) starting: Option<std::time::Instant>,
     pub(crate) glass: Entity<SliderState>,
-    pub(crate) background_dim: Entity<SliderState>,
     pub(crate) store: Arc<Store>,
     pub(crate) live: Arc<::agents::Agents>,
     pub(crate) side: Side,
@@ -466,8 +486,6 @@ impl Settings {
         subs.extend(launch_subs);
         let (glass, glass_sub) = appearance::glass_slider(store, window, cx);
         subs.push(glass_sub);
-        let (background_dim, background_dim_sub) = appearance::background_dim_slider(store, window, cx);
-        subs.push(background_dim_sub);
         let (every, every_sub) = automations::every_field(store, window, cx);
         subs.push(every_sub);
         appearance::load_fonts(cx);
@@ -502,7 +520,6 @@ impl Settings {
             agents_view: Default::default(),
             starting: None,
             glass,
-            background_dim,
             store: Arc::new(store.settings_view()),
             live: Arc::default(),
             side: Side::default(),
@@ -594,8 +611,6 @@ impl Settings {
         self.launch.sync(store, window, cx);
         let glass = store.appearance.glass() as f32;
         self.glass.update(cx, |s, cx| s.set_value(glass, window, cx));
-        let background_dim = store.appearance.background_dim() as f32;
-        self.background_dim.update(cx, |s, cx| s.set_value(background_dim, window, cx));
         let port = host::port_field(store.phone.port);
         if self.host.port.read(cx).value() != port {
             self.host.port.update(cx, |f, cx| f.set_value(port, window, cx));
@@ -779,7 +794,7 @@ thread_local! {
     static DECOR: std::cell::RefCell<Option<Decor>> = const { std::cell::RefCell::new(None) };
 }
 
-fn row(title: impl IntoElement, hint: Option<&str>, control: impl IntoElement) -> Div {
+pub(crate) fn row(title: impl IntoElement, hint: Option<&str>, control: impl IntoElement) -> Div {
     let decor = DECOR.with_borrow_mut(Option::take).unwrap_or_default();
     let hint = decor.hint.or_else(|| hint.map(|h| h.to_string().into_any_element()));
     let control = if decor.off {
@@ -836,7 +851,7 @@ fn ring_around<E: InteractiveElement + Styled>(e: E, radius: f32) -> E {
 }
 
 /// The title of a row that belongs to the one above it.
-fn sub_title(label: &'static str) -> Div {
+pub(crate) fn sub_title(label: &'static str) -> Div {
     div().flex().items_center().gap(px(10.)).child(div().w(px(16.)).flex().child(icon("corner-down-right", 14., TEXT_4))).child(label)
 }
 
@@ -866,20 +881,20 @@ fn hero(section: Section, subtitle: SharedString) -> Div {
 }
 
 /// A line of small print under a card.
-fn footnote(text: impl Into<SharedString>) -> Div {
+pub(crate) fn footnote(text: impl Into<SharedString>) -> Div {
     div().mt(px(-12.)).ml(px(2.)).text_size(px(12.)).line_height(px(17.)).text_color(TEXT_3).child(text.into())
 }
 
-fn group(title: &str, rows: Vec<Div>) -> Div {
+pub(crate) fn group(title: &str, rows: Vec<Div>) -> Div {
     titled(title, card(rows))
 }
 
-fn titled(title: &str, body: Div) -> Div {
+pub(crate) fn titled(title: &str, body: Div) -> Div {
     titled_with(title, None, body)
 }
 
 /// `titled`, with `aside` at the title's right end.
-fn titled_with(title: &str, aside: Option<Div>, body: Div) -> Div {
+pub(crate) fn titled_with(title: &str, aside: Option<Div>, body: Div) -> Div {
     div()
         .flex()
         .flex_col()
@@ -899,12 +914,15 @@ fn titled_with(title: &str, aside: Option<Div>, body: Div) -> Div {
         .child(body)
 }
 
-fn card(rows: Vec<Div>) -> Div {
+/// GPUI clips overflow to a rectangle, so a row with a hover fill in a card's corner rounds that corner itself.
+const CARD_RADIUS: f32 = 12.;
+
+pub(crate) fn card(rows: Vec<Div>) -> Div {
     let rows = rows.into_iter().enumerate().map(|(i, r)| r.when(i > 0, |r| r.border_t(px(0.5)).border_color(SEPARATOR)));
     div()
         .flex()
         .flex_col()
-        .rounded(px(12.))
+        .rounded(px(CARD_RADIUS))
         .bg(SURFACE)
         .shadow(vec![ui::ring(SEPARATOR, 0.5), ui::shadow(rgba(0x00000009), 1., 2.)])
         .overflow_hidden()
@@ -912,7 +930,7 @@ fn card(rows: Vec<Div>) -> Div {
 }
 
 /// A button; it takes focus, and Space or Enter presses it.
-fn action(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+pub(crate) fn action(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
     let button = div()
         .id(id)
         .h(px(26.))
@@ -1426,15 +1444,14 @@ impl Settings {
                 .child(head)
                 .children(actions)
                 .children(advanced);
-            bar.h_auto().px_0().pt(px(20.)).pb(px(12.)).justify_center().child(content)
+            bar.h_auto().px_0().pt(px(20.)).pb(px(12.)).justify_center().relative().child(content).children(crate::desktop::caption::corner())
         } else {
-            bar.px(px(22.)).gap(px(12.)).child(head).children(actions).children(advanced)
+            crate::desktop::chrome::with_caption(bar.px(px(22.)).gap(px(12.)).child(head).children(actions).children(advanced))
         };
         let hero = (!searching && has_hero(section)).then(|| hero(section, self.subtitle(section).unwrap_or_default()));
         let column = div().flex().flex_col().children(hero).child(column.w_full());
         let column = column.w_full().max_w(px(width)).px(px(32.)).pt(px(if wide { 0. } else { 22. })).pb(px(96.)).flex().flex_col().gap(px(22.));
         ui::page(div())
-            .when(self.side.washed, |d| d.rounded(px(crate::spaces::wash::CARD_RADIUS)))
             .relative()
             .flex_1()
             .min_w_0()
@@ -1570,6 +1587,7 @@ impl Desktop {
 
     pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.screen = self.settings.read(cx).back_to();
+        self.leave_unoffered_bots();
         cx.notify();
     }
 
@@ -1583,7 +1601,7 @@ impl Desktop {
             Layer::Sheet => {
                 if !self.settings.update(cx, |s, cx| s.cancel_sign_in(cx)) {
                     if self.fleet.form.open {
-                        self.close_add_host(window, cx);
+                        self.dismiss_add_sheet(window, cx);
                     } else {
                         self.close_edit_host(cx);
                     }
@@ -1688,7 +1706,10 @@ impl Desktop {
             self.close_edit_host(cx);
         }
         match act {
-            HostsAct::Open(space) => self.switch_space(space.clone(), window, cx),
+            HostsAct::Link { source, target, enabled } => self.outbox.local.host_link(source, target, *enabled),
+            HostsAct::Tasks(settings) => self.outbox.local.machine_tasks(settings),
+            HostsAct::Policy(policy) => self.outbox.local.machine_policy(policy),
+            HostsAct::Open(space) => self.show_machine(space.clone(), cx),
             HostsAct::Install { id, update } => self.install_host(id, *update, cx),
             HostsAct::Retry(id) => self.retry_host(id),
             HostsAct::OpenPassword(id) => self.open_password(id.clone(), window, cx),
@@ -1700,8 +1721,13 @@ impl Desktop {
                 cx.notify();
             }
             HostsAct::PickKeyFile => self.pick_key_file(window, cx),
-            HostsAct::CloseAdd => self.close_add_host(window, cx),
+            HostsAct::CloseAdd => self.dismiss_add_sheet(window, cx),
             HostsAct::Add => self.add_host(cx),
+            HostsAct::Continue => self.onboard_continue(cx),
+            HostsAct::InstallAgent(provider) => self.install_agent_on_host(provider, cx),
+            HostsAct::CancelAgentInstall(provider) => self.cancel_agent_install(provider, cx),
+            HostsAct::SignInAgent(provider) => self.onboard_sign_in(provider, window, cx),
+            HostsAct::Done => self.onboard_done(window, cx),
             HostsAct::DismissInstall(id) => {
                 self.fleet.installs.remove(id);
                 cx.notify();
@@ -1709,6 +1735,10 @@ impl Desktop {
             HostsAct::OpenEdit(id) => self.open_edit_host(id, window, cx),
             HostsAct::CloseEdit => self.close_edit_host(cx),
             HostsAct::SaveEdit => self.save_edit_host(window, cx),
+            HostsAct::Wake(id) => self.wake_host(id),
+            HostsAct::Sleep(id) => self.sleep_host(id),
+            HostsAct::OpenBoat => self.open_boat(None, window, cx),
+            HostsAct::BoatDisconnect => self.boat_disconnect(cx),
         }
     }
 
@@ -1784,14 +1814,14 @@ mod tests {
 
     #[test]
     fn sections_follow_the_spec_order() {
-        assert_eq!(Section::ALL.map(Section::label)[..6], ["General", "Appearance", "Notifications & Sounds", "Keyboard", "Privacy", "Agents"]);
-        assert_eq!(Section::ALL.len(), 18);
+        assert_eq!(Section::ALL.map(Section::label)[..7], ["General", "Appearance", "Notifications & Sounds", "Keyboard", "Privacy", "Experiments", "Agents"]);
+        assert_eq!(Section::ALL.len(), 19);
     }
 
     #[test]
     fn the_nav_groups_sections_by_what_they_set() {
         let groups: Vec<_> = nav_groups().into_iter().map(|(g, s)| (g, s.len())).collect();
-        assert_eq!(groups, [("App", 5), ("Agents", 3), ("Machines", 3), ("Projects", 5), ("Git", 2)]);
+        assert_eq!(groups, [("App", 6), ("Agents", 3), ("Machines", 3), ("Projects", 5), ("Git", 2)]);
         let workspace = nav_groups().into_iter().find(|(g, _)| *g == "Projects").map(|(_, s)| s.into_iter().map(Section::label).collect::<Vec<_>>());
         assert_eq!(workspace.unwrap(), ["Projects", "Terminal", "Files & Editor", "Browser", "Sidebar & Inbox"]);
     }

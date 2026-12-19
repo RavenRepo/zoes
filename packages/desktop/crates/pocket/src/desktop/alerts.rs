@@ -1,5 +1,6 @@
+use crate::bots::origin::{alert_title, origin, quiet_done};
 use crate::desktop::Desktop;
-use crate::desktop::chrome::Screen;
+use crate::desktop::chrome::{Confirm, Overlay, Screen};
 use crate::desktop::dock::Badge;
 use crate::renames::Feed;
 use crate::status::{self, Alert, Status};
@@ -79,16 +80,17 @@ impl Alerts {
     /// Shown ones stay until the user clears them or the agent's next one replaces them, as in Superset.
     pub fn sync(&mut self, agents: &Agents, place: impl Fn(&Summary) -> String, wanted: impl Fn(Status) -> bool, on_screen: bool) -> Vec<Notice> {
         let ask = |id: &str| agents.pending.iter().find(|p| p.agent_id == id).map(|p| p.request_id.clone());
+        let quiet = quiet_done(agents);
         let now: HashMap<String, Alert> =
-            agents.list.iter().filter_map(|a| Some((a.id.clone(), Alert { status: status::alert_status(a)?, ask: ask(&a.id) }))).collect();
+            agents.list.iter().filter_map(|a| Some((a.id.clone(), Alert { status: status::alert_status(a, &quiet)?, ask: ask(&a.id) }))).collect();
         let viewing = if on_screen { &[] } else { self.viewing.as_deref().unwrap_or_default() };
         let show = status::alerts(&self.statuses, &now, viewing);
         let mut notices = Vec::new();
         let fresh: Vec<String> = show.into_iter().filter(|id| now[id].ask.is_none() || self.asks.get(id) != now[id].ask.as_ref()).collect();
         for id in fresh.into_iter().filter(|id| wanted(now[id].status)) {
             let Some(a) = agents.get(&id) else { continue };
-            let title = who(a);
             let Alert { status, ask } = now[&id].clone();
+            let title = alert_title(&origin(a, agents), status, who(a));
             match &ask {
                 Some(q) => self.asks.insert(id.clone(), q.clone()),
                 None => self.asks.remove(&id),
@@ -105,8 +107,15 @@ impl Alerts {
     }
 
     /// Views the live agents in `panes`; returns them when that changed what is viewed.
-    pub fn view(&mut self, panes: &[String], agents: &[Summary]) -> Option<Vec<String>> {
-        let ids = status::view_set(panes, agents);
+    pub fn view(&mut self, panes: &[String], agents: &[Summary], child: Option<&str>) -> Option<Vec<String>> {
+        let mut ids = status::view_set(panes, agents);
+        // Chat-only workers can share an empty terminal id. Select just the open one.
+        if let Some(child) = child.filter(|id| !id.is_empty() && agents.iter().any(|a| a.id == *id))
+            && !ids.iter().any(|id| id == child)
+        {
+            ids.push(child.to_owned());
+            ids.sort();
+        }
         if self.viewing.as_ref() == Some(&ids) {
             return None;
         }
@@ -139,9 +148,25 @@ impl Desktop {
     /// An agent event from this Mac's pocketd, or from `host`'s already tagged; a host's hello says nothing of this Mac's pocketd.
     pub(crate) fn on_agents_from(&mut self, host: Option<&str>, ev: Event, window: &mut Window, cx: &mut Context<Self>) {
         let ev = match ev {
+            #[cfg(any(feature = "cef", target_os = "windows", target_os = "macos"))]
+            Event::Browser(req) if host.is_none() => return self.browser_request(req, window, cx),
+            Event::Browser(_) => return,
+            Event::Setup(setup) => return self.on_project_setup(setup, window, cx),
             Event::Registry(list) => return self.on_registry(host, list, cx),
             Event::WorktreeInspected { request, reply } => return self.on_inspected(request, reply, window, cx),
             Event::WorktreeDeleted { request, reply } => return self.on_deleted(request, reply, cx),
+            Event::PortStopped { request, stopped } => return self.on_port_stopped(request, stopped, cx),
+            Event::Down => {
+                if host.is_none() {
+                    self.fleet.hosts.unreachable();
+                    #[cfg(any(feature = "cef", target_os = "windows", target_os = "macos"))]
+                    {
+                        self.disconnect_browser(cx);
+                        self.clear_private(cx);
+                    }
+                }
+                return;
+            }
             ev => ev,
         };
         let Some(ev) = self.on_agent_reply(ev, window, cx) else { return };
@@ -151,10 +176,13 @@ impl Desktop {
             self.fail(message, cx);
         }
         let connected = matches!(ev, Event::Connected { .. });
-        let paged = if let Event::Page { agent, .. } = &ev { Some(agent.clone()) } else { None };
+        let bots_came = host.is_none() && matches!(ev, Event::BotList(_) | Event::GroupList(_));
+        let bot_page = if let (Event::BotTimeline { bot, .. }, None) = (&ev, host) { Some(bot.clone()) } else { None };
         let automations = matches!(ev, Event::Automations { .. });
         let board = matches!(ev, Event::Board { .. });
         let locals = matches!(ev, Event::Locals(_));
+        let projects = matches!(ev, Event::Projects(_));
+        let tasks = host.is_none() && (connected || matches!(ev, Event::BotTasks(_)));
         if let Event::Asked(ask) = &ev {
             self.board_needs_toast(ask, cx);
         }
@@ -165,13 +193,20 @@ impl Desktop {
                 self.relaunch_if_replaced(cx);
                 cx.spawn(async |this, cx| {
                     cx.background_executor().timer(link::STALE_AFTER).await;
-                    this.update(cx, |_, cx| cx.notify())
+                    // The page is drawn by `Terminals`, which gpui-fast reuses unless it is notified itself.
+                    this.update(cx, |d, cx| {
+                        d.terminals.update(cx, |_, cx| cx.notify());
+                        cx.notify()
+                    })
                 })
                 .detach();
             }
             cx.notify();
             self.pair.update(cx, |p, _| p.lost());
             self.outbox.local.providers();
+        }
+        if connected {
+            self.chat_reconnected(cx);
         }
         if let (Event::Connected { .. }, Some(ids)) = (&ev, &self.alerts.viewing) {
             self.outbox.view(ids);
@@ -181,6 +216,7 @@ impl Desktop {
             exited_terminal(&self.agents.list, &ev).filter(|t| self.store.agents.close_on_exit && !self.capturing && !self.terminals.read(cx).killed(t));
         let listed = matches!(ev, Event::Agents(_) | Event::Agent(_)).then(|| self.agents.list.clone());
         let providers = host.is_none() && matches!(ev, Event::Providers { .. });
+        let host_providers = host.filter(|_| matches!(ev, Event::Providers { .. }));
         let named = Feed::of(&ev).map(|feed| (feed, feed.read(&self.agents)));
         let delegating = match &ev {
             Event::Delegations { agent, .. } | Event::Delegated { agent, .. } => Some(agent.clone()),
@@ -189,20 +225,52 @@ impl Desktop {
         if connected {
             self.renames.connected(host);
             self.delegated_reconnected(host);
+            if host.is_none() {
+                self.bots_reconnected();
+            }
             self.forget_removals(host, cx);
         }
         self.agents.apply_from(host, ev);
+        #[cfg(any(feature = "cef", target_os = "windows", target_os = "macos"))]
+        if host.is_none() {
+            self.rest_browsers();
+        }
+        #[cfg(any(feature = "cef", target_os = "windows", target_os = "macos"))]
+        if host.is_none() && listed.is_some() {
+            self.release_closed_browsers(cx);
+            self.prune_private(cx);
+        }
+        if tasks {
+            self.tasks_changed(cx);
+        }
+        if bots_came {
+            self.on_bot_list(window, cx);
+        } else if host.is_some() && listed.is_some() {
+            // A host listing a bot's home chat gives it a terminal to focus.
+            self.settle_shown_bot(window, cx);
+        }
+        if let Some(bot) = bot_page {
+            self.on_bot_page(&bot);
+        }
+        self.sync_moves(window, cx);
+        if let Some(host) = host_providers {
+            self.host_agents_found(host);
+        }
+        // The hello's caps say whether pocketd makes Boat machines, so this waits for them.
+        if connected && host.is_none() {
+            self.boat_status();
+        }
         if let (Some(before), Some(project)) = (&listed, &self.project)
             && turn_changed(before, &self.agents.list, |cwd| self.project_of(cwd, &self.projects(cx)) == Some(project))
         {
             self.git_refresh.cadence.wake();
         }
         self.chat_entries_steered(cx);
-        if let Some(agent) = paged {
-            self.handoff_paged(&agent, window, cx);
-        }
         if connected {
             self.registry_connected(host);
+        }
+        if let Some(host) = host.filter(|_| projects) {
+            self.projects_listed(host, cx);
         }
         if providers || (host.is_none() && listed.is_some()) {
             self.sync_agent_cli(providers, cx);
@@ -229,6 +297,7 @@ impl Desktop {
         self.hand_off_creates(cx);
         self.focus_arrived_chat(window, cx);
         self.refresh_chats(cx);
+        self.chat_guess(cx);
         if let Some(term) = exited.filter(|t| self.workspaces.read(cx).values().any(|w| w.holds_term(t))) {
             self.close_pane(&term, cx);
         }
@@ -257,7 +326,7 @@ impl Desktop {
         self.activity_changed(cx);
         self.sync_alerts(cx);
         if !self.capturing {
-            self.alerts.badge.show(&self.agents.list, self.store.notifications.badge);
+            self.alerts.badge.show(&self.agents.list, self.store.notifications.badge, &quiet_done(&self.agents));
             self.chime(connected, cx);
         }
         cx.notify();
@@ -266,12 +335,26 @@ impl Desktop {
     /// Handles an event that answers one request or feeds one feature and changes nothing else; gives back the rest.
     fn on_agent_reply(&mut self, ev: Event, window: &mut Window, cx: &mut Context<Self>) -> Option<Event> {
         match ev {
+            ev @ (Event::BotFile { .. } | Event::BotError(_)) if self.soul_owns(&ev, cx) => self.on_soul_reply(ev, window, cx),
+            ev @ (Event::BotFile { .. } | Event::BotError(_)) if self.settings_sheet_owns(&ev, cx) => self.on_settings_sheet_reply(ev, window, cx),
             ev @ (Event::PairCode { .. } | Event::Paired(_) | Event::PairFailed(_)) => self.on_pair(ev, cx),
             Event::Cloud(reply) => self.on_cloud(reply, cx),
+            Event::Boat(reply) => self.on_boat(reply, window, cx),
             ev @ (Event::Hosts(_) | Event::HostUpdate { .. } | Event::HostProgress { .. } | Event::HostError { .. } | Event::HostDone(_)) => {
                 self.on_hosts(ev, window, cx)
             }
             ev @ (Event::Creating { .. } | Event::Progress { .. } | Event::Created { .. } | Event::CreateFailed { .. }) => self.on_launch(ev, window, cx),
+            Event::BotDone(request) => self.on_bot_reply(&request, None, window, cx),
+            Event::BotsStopped { turns, workers, queued, .. } => self.tell(crate::bots::stopped(turns, workers, queued), cx),
+            Event::BotProof(p) => self.bot_proof_came(p, cx),
+            Event::BotLibrary(p) => self.library_page_came(&p, cx),
+            Event::BotNotice { text, .. } if self.agents.bots_v2_offered() => self.tell(text, cx),
+            Event::BotAttachment { bot, file_id, name, data } => self.on_bot_attachment(&bot, &file_id, name, data, cx),
+            Event::BotError(e) if self.agents.tasks.refused(&e) => cx.notify(),
+            Event::BotError(e) => {
+                let request = e.request.clone();
+                self.on_bot_reply(&request, Some(&e), window, cx);
+            }
             Event::BoardPrepared { request, result } => self.board_prepared(&request, result, window, cx),
             Event::BoardComments { ticket, comments, events } => self.receive_board_comments(&ticket, comments, events, cx),
             Event::BoardCommentFile { name, data } => self.save_board_comment_file(name, data, cx),
@@ -284,11 +367,14 @@ impl Desktop {
             | Event::AutomationError(message)
             | Event::BoardError(message)
             | Event::RegistryFailed(message)
-            | Event::TeamError(message) => {
+            | Event::MoveFailed(message) => {
                 self.fail(message, cx);
                 cx.notify();
             }
+            Event::ContextPreview { request, preview } => self.context_prepared(&request, preview, window, cx),
             Event::PromptFailed { agent, request, reason } => {
+                self.feedback_reply(&request, Some(&reason), window, cx);
+                self.settle_context(&agent, &request, Some(&reason), window, cx);
                 // A chat not yet opened has no send to fail.
                 if let Some(v) = self.chats.views.get(&agent) {
                     v.update(cx, |v, _| v.send_failed(&request, &reason));
@@ -296,6 +382,10 @@ impl Desktop {
                 cx.notify();
             }
             Event::PromptState { agent, request, state } => {
+                if state == agents::PromptState::Taken {
+                    self.feedback_reply(&request, None, window, cx);
+                    self.settle_context(&agent, &request, None, window, cx);
+                }
                 if let Some(v) = self.chats.views.get(&agent) {
                     v.update(cx, |v, _| v.prompt_state(&request, state));
                 }
@@ -311,6 +401,7 @@ impl Desktop {
             Event::QueueFailed { agent, reason, text } => {
                 // Only pocketd's list says what the queue holds now.
                 self.outbox.queue_list(&agent);
+                self.agents.queues.refused(&agent);
                 if let Some(text) = text {
                     self.chat_add_text(&agent, &text, window, cx);
                 }
@@ -342,11 +433,48 @@ impl Desktop {
                 cx.notify();
             }
             Event::Btw { request, answer } => self.chat_btw_answered(&request, answer, cx),
+            Event::RewindPreview { agent, preview } => match preview {
+                Ok(preview) => {
+                    let seq = preview.item_seq;
+                    let resend = self.resend_for(&agent, seq).is_some();
+                    if resend && !crate::chat::resend::asks_first(&preview) {
+                        self.rewind(&agent, seq, false);
+                    } else if resend {
+                        self.arrive(Confirm::Rewind { agent, seq, preview: Some(preview), resend }, cx);
+                    } else {
+                        self.confirm.update(cx, |c, _| c.previewed(&agent, preview));
+                    }
+                }
+                Err(message) => {
+                    self.chat_resend_dropped(&agent, window, cx);
+                    if matches!(self.confirm.read(cx).kind(), Some(Confirm::Rewind { agent: a, .. }) if *a == agent) {
+                        self.close_overlay(window, cx);
+                    }
+                    self.fail(message, cx);
+                }
+            },
+            Event::Rewound { agent, rewound } => {
+                match &rewound {
+                    Ok(r) => {
+                        if !self.chat_resend(&agent, cx) {
+                            self.chat_take_back(&agent, &r.prompt, window, cx);
+                        }
+                    }
+                    Err(message) => {
+                        self.chat_resend_dropped(&agent, window, cx);
+                        self.fail(message.clone(), cx);
+                    }
+                }
+                cx.notify();
+                return Some(Event::Rewound { agent, rewound });
+            }
+            Event::Suggestion { request, text } => self.chat_guessed(&request, text, cx),
             Event::RemoteControl { agent, url } => self.chat_remote_controlled(agent, url, cx),
             Event::NamingFailed(_) => {
                 self.fail("Couldn't name the session from its prompt", cx);
                 cx.notify();
             }
+            Event::SimOpened(url) => self.sim_opened(url, window, cx),
             Event::RetitleFailed(reason) => {
                 self.fail(format!("Couldn't regenerate the title: {reason}"), cx);
                 cx.notify();
@@ -388,7 +516,7 @@ impl Desktop {
         if let Some(ask) = self.alerts.answerable(agent, &self.agents.pending) {
             self.outbox.resolve(ask, decision);
         }
-        cx.dismiss_system_notification(agent);
+        cx.dismiss_system_notification(agent).detach();
     }
 
     /// The agent's pending permission a card can answer: a question needs its dialog, and observing answers nothing.
@@ -406,6 +534,11 @@ impl Desktop {
 
     /// The terminals on screen: those of the tabs the drawn panes show.
     fn visible_panes(&mut self, cx: &mut App) -> Vec<String> {
+        // A bot's home chat is on screen as a Sessions pane is, so it asks for its history and timeline too.
+        if self.screen == Screen::Bots {
+            let shown = self.shown_bot().map(|bot| bot.terminal_id).filter(|t| !t.is_empty());
+            return shown.map(|t| vec![self.delegated_term(&t)]).unwrap_or_default();
+        }
         let Some(tree) = self.place(cx).filter(|_| self.screen == Screen::Sessions) else { return Vec::new() };
         let shown: Vec<String> =
             self.workspace(&tree, cx, |w| w.shown().into_iter().filter_map(|(_, t)| if let Tab::Term(id) = t { Some(id.clone()) } else { None }).collect());
@@ -413,8 +546,28 @@ impl Desktop {
     }
 
     pub(crate) fn sync_view(&mut self, window: &Window, cx: &mut App) {
-        let panes = if window.is_window_active() || self.capturing { self.visible_panes(cx) } else { Vec::new() };
-        if let Some(ids) = self.alerts.view(&panes, &self.agents.list) {
+        let active = window.is_window_active() || self.capturing;
+        let mut panes = if active { self.visible_panes(cx) } else { Vec::new() };
+        let mut worker = None;
+        if active && self.screen == Screen::Bots && self.bot_screens.tab == crate::bots::tab::Tab::Chat {
+            use crate::bot_chat::threads::View;
+            match self.bot_screens.threads.view {
+                View::Thread { beside, .. } => {
+                    worker = self.selected_thread().map(|d| d.child_id.clone());
+                    if worker.is_some() && (!beside || window.viewport_size().width.as_f32() < 1000.) {
+                        panes.clear()
+                    }
+                }
+                View::Home => {
+                    if let Some(Overlay::WorkerLog(task)) = &self.overlay
+                        && let Some(home) = self.shown_bot().and_then(|b| self.live_chat(&b))
+                    {
+                        worker = self.agents.delegations.of(&home).iter().find(|d| &d.task_id == task).map(|d| d.child_id.clone());
+                    }
+                }
+            }
+        }
+        if let Some(ids) = self.alerts.view(&panes, &self.agents.list, worker.as_deref()) {
             self.outbox.view(&ids);
             self.outbox.timelines(&ids);
             self.delegated_ask(ids);
@@ -534,11 +687,21 @@ mod tests {
     }
 
     #[test]
+    fn viewing_one_chat_only_thread_leaves_the_others_unseen() {
+        let mut alerts = Alerts::new();
+        let mut agents = [agent("a", "working"), agent("b", "working")];
+        for a in &mut agents {
+            a.terminal_id.clear()
+        }
+        assert_eq!(alerts.view(&[], &agents, Some("b")), Some(vec!["b".into()]));
+    }
+
+    #[test]
     fn viewing_an_agents_pane_marks_it_seen_instead_of_notifying() {
         let mut alerts = Alerts::new();
         sync(&mut alerts, &[agent("a", "working")], false);
         let list = [agent("a", "done")];
-        let viewed = alerts.view(&["t-a".into()], &list);
+        let viewed = alerts.view(&["t-a".into()], &list, None);
         let show = sync(&mut alerts, &list, false);
         assert_eq!((viewed, show), (Some(vec!["a".to_string()]), vec![]));
     }
@@ -547,7 +710,7 @@ mod tests {
     fn with_on_screen_alerts_on_a_session_in_view_notifies_too() {
         let mut alerts = Alerts::new();
         let list = [agent("a", "working")];
-        alerts.view(&["t-a".into()], &list);
+        alerts.view(&["t-a".into()], &list, None);
         alerts.sync(&Agents { list: list.to_vec(), ..Default::default() }, |a| format!("app · {}", a.id), |_| true, true);
         let show = alerts.sync(&Agents { list: vec![agent("a", "done")], ..Default::default() }, |a| format!("app · {}", a.id), |_| true, true);
         assert_eq!(show, vec![notice("a", "Done", None)]);
@@ -564,9 +727,9 @@ mod tests {
     #[test]
     fn an_agent_notifies_once_its_pane_leaves_the_view() {
         let mut alerts = Alerts::new();
-        alerts.view(&["t-a".into()], &[agent("a", "working")]);
+        alerts.view(&["t-a".into()], &[agent("a", "working")], None);
         sync(&mut alerts, &[agent("a", "working")], false);
-        let viewed = alerts.view(&[], &[agent("a", "working")]);
+        let viewed = alerts.view(&[], &[agent("a", "working")], None);
         let show = sync(&mut alerts, &[agent("a", "done")], false);
         assert_eq!((viewed, show), (Some(vec![]), vec![notice("a", "Done", None)]));
     }
@@ -575,8 +738,8 @@ mod tests {
     fn an_unchanged_view_is_not_reported_again() {
         let mut alerts = Alerts::new();
         let panes = ["t-a".to_string(), "t-gone".into()];
-        let first = alerts.view(&panes, &[agent("a", "working")]);
-        let again = alerts.view(&panes, &[agent("a", "done")]);
+        let first = alerts.view(&panes, &[agent("a", "working")], None);
+        let again = alerts.view(&panes, &[agent("a", "done")], None);
         assert_eq!((first, again), (Some(vec!["a".to_string()]), None));
     }
 

@@ -5,7 +5,7 @@ use gpui_kit::*;
 use std::time::Duration;
 use theme::*;
 
-const SIZE: f32 = 34.;
+pub(super) const SIZE: f32 = 34.;
 
 pub(super) fn stop_square(color: impl Into<Hsla>) -> Div {
     div().size(px(10.)).rounded(px(2.5)).bg(color.into())
@@ -25,15 +25,25 @@ fn button(id: ElementId, tip: &'static str) -> Stateful<Div> {
         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
 }
 
+pub(super) fn transferring(id: ElementId, reduce_motion: bool) -> Stateful<Div> {
+    let b = button(id, super::context::TRANSFERRING).bg(TEXT);
+    if reduce_motion { b.child(icon("spinner", 18., ON_TEXT)) } else { b.child(spinner("handoff-send", 18., ON_TEXT)) }
+}
+
 /// The box's Send / Steer / Queue / Stop: a working agent's empty box stops it, typing into it steers, and queues once it's stopping. `blocked` when the agent can't take it now.
 pub(crate) fn send_button(id: ElementId, action: Action, empty: bool, blocked: bool) -> Stateful<Div> {
     let b = match action {
         Action::Stop => {
-            let ring = icon("send-ring", SIZE, ON_TEXT).absolute().top_0().left_0().with_animation(
-                "send-ring",
-                Animation::new(Duration::from_secs(1)).repeat_synced().with_max_fps(30.),
-                |s, t| s.with_transformation(Transformation::rotate(percentage(t))),
-            );
+            let ring = ui::own_view("send-ring", || {
+                icon("send-ring", SIZE, ON_TEXT)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .with_animation("send-ring", Animation::new(Duration::from_secs(1)).repeat_synced().with_max_fps(30.), |s, t| {
+                        s.with_transformation(Transformation::rotate(percentage(t)))
+                    })
+                    .into_any_element()
+            });
             button(id, "Stop · esc").relative().bg(TEXT).child(ring).child(stop_square(ON_TEXT))
         }
         Action::Stopping => button(id, "Stopping…").bg(TEXT).child(stop_square(ON_TEXT)),

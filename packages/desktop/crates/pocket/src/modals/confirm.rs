@@ -64,6 +64,11 @@ impl ConfirmText {
         Self { title: format!("Delete {name}?"), action: "Delete", facts, dirty, lost, danger: true }
     }
 
+    fn forget(name: &str, terminals: usize) -> Self {
+        let facts = closes(terminals).into_iter().chain(["Zoes can't reach its files, so they stay on that machine".to_string()]).collect();
+        Self { title: format!("Delete {name}?"), action: "Delete", facts, dirty: 0, lost: 0, danger: true }
+    }
+
     fn teardown_failed(tree: &str) -> Self {
         let facts = vec!["Its teardown script failed".into(), "Deleting anyway skips it".into()];
         Self { title: format!("Couldn't tear down {}", basename(tree)), action: "Delete anyway", facts, dirty: 0, lost: 0, danger: true }
@@ -127,6 +132,14 @@ impl ConfirmText {
         Self::unsaved("Restart", unsaved)
     }
 
+    /// On Windows the setup restarts pocketd, which can't hand its terminals on as it does elsewhere.
+    #[cfg(not(target_os = "macos"))]
+    fn restart_to_update(unsaved: usize) -> Self {
+        let closes = cfg!(windows).then(|| format!("pocketd restarts, so terminals on this {} close", channel::this_machine!(bare)));
+        let edits = (unsaved > 0).then(|| if unsaved == 1 { "1 file has unsaved edits".to_string() } else { format!("{unsaved} files have unsaved edits") });
+        Self { title: "Restart to update?".into(), action: "Restart", facts: closes.into_iter().chain(edits).collect(), dirty: 0, lost: 0, danger: true }
+    }
+
     fn unsaved(action: &'static str, unsaved: usize) -> Self {
         let files = if unsaved == 1 { "1 file has".to_string() } else { format!("{unsaved} files have") };
         Self { title: format!("{action} without saving?"), action, facts: vec![format!("{files} unsaved edits")], dirty: 0, lost: 0, danger: true }
@@ -151,22 +164,22 @@ impl ConfirmText {
         Self { title: format!("Delete {name}?"), action: "Delete", facts: vec!["Its run history goes too".into()], dirty: 0, lost: 0, danger: true }
     }
 
-    fn delete_team(place: &str) -> Self {
+    fn revoke_device(name: &str) -> Self {
         Self {
-            title: format!("Delete the {place} team?"),
-            action: "Delete",
-            facts: vec!["Its notes are moved to the Trash".into(), "Its sessions stay in the sidebar".into()],
+            title: format!("Unpair {name}?"),
+            action: "Unpair",
+            facts: vec!["It disconnects now and has to pair again".into()],
             dirty: 0,
             lost: 0,
             danger: true,
         }
     }
 
-    fn revoke_device(name: &str) -> Self {
+    fn delete_boat_host(name: &str) -> Self {
         Self {
-            title: format!("Unpair {name}?"),
-            action: "Unpair",
-            facts: vec!["It disconnects now and has to pair again".into()],
+            title: format!("Delete {name}?"),
+            action: "Delete",
+            facts: vec!["Deletes the Boat machine and everything on it".into(), "Its projects leave the list".into()],
             dirty: 0,
             lost: 0,
             danger: true,
@@ -194,7 +207,7 @@ impl ConfirmText {
 
     fn switch_agent(to: &str, from: &str) -> Self {
         let facts = vec![
-            "A chat can't switch to another provider partway through".into(),
+            "In-place handoff is unavailable for this session. Managed chats need an updated Zoes service on their machine".into(),
             format!("Start a fresh {to} chat, or fork this conversation into one"),
             format!("This {from} chat stays open"),
         ];
@@ -228,9 +241,9 @@ fn enter_confirms(key: &Keystroke, confirm: &Confirm) -> bool {
             Confirm::DeleteWorktree { .. }
                 | Confirm::DeleteLocal(_)
                 | Confirm::DeleteScratch { .. }
+                | Confirm::Forget { .. }
                 | Confirm::DeleteAutomation(_)
                 | Confirm::DeleteTicket(_)
-                | Confirm::DeleteTeam(_)
         )
 }
 
@@ -274,6 +287,16 @@ impl ConfirmSheet {
     fn arrive(&mut self, confirm: Confirm) {
         self.ask(confirm);
         self.arrived = true;
+    }
+
+    /// Fills in the open rewind sheet of `agent` with what going back with files does.
+    pub(crate) fn previewed(&mut self, agent: &str, preview: agents::checkpoints::Preview) {
+        if let Some(Confirm::Rewind { agent: a, seq, preview: shown, .. }) = &mut self.confirm
+            && a == agent
+            && *seq == preview.item_seq
+        {
+            *shown = Some(preview);
+        }
     }
 
     pub(crate) fn kind(&self) -> Option<&Confirm> {
@@ -334,6 +357,30 @@ impl ConfirmSheet {
                 let again = cancel("Sign in again").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.alternate(cx)));
                 let ok = ui::button("confirm-go", Variant::Primary, None, "OK").h(px(30.)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.accept(cx)));
                 ui::ruled_dialog(Some(tile), concat!(channel::this_machine!(), " was signed out of Zoes Cloud"), [text(body)], [again, ok])
+            }
+            Some(Confirm::Rewind { preview, resend, .. }) => {
+                let lead = if *resend {
+                    "The chat goes back to before this message and sends your edit in its place."
+                } else {
+                    "The chat goes back to before this message, which comes back to the composer to edit and send again."
+                };
+                let summary = preview.as_ref().map_or_else(|| vec!["Checking the files this chat changed…".into()], |p| p.summary());
+                let body = std::iter::once(text(lead.into())).chain(summary.into_iter().map(text));
+                let cancel = cancel("Cancel").on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ConfirmEvent::Cancelled)));
+                let (chat, files) = match preview {
+                    Some(p) if !p.files => (ui::button("confirm-rewind-chat", Variant::Primary, None, "Rewind chat"), None),
+                    _ => {
+                        let chat = ui::button("confirm-rewind-chat", Variant::Secondary, None, "Rewind chat");
+                        let files = ui::button("confirm-go", Variant::Primary, None, "Rewind chat and files").h(px(30.));
+                        let files = match preview {
+                            Some(_) => files.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.accept(cx))),
+                            None => files.opacity(0.4),
+                        };
+                        (chat, Some(files))
+                    }
+                };
+                let chat = chat.h(px(30.)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.alternate(cx)));
+                ui::ruled_dialog(None, "Edit from here?", body, std::iter::once(cancel).chain([chat]).chain(files))
             }
             Some(Confirm::UpdateHost { name, windows, .. }) => {
                 let closes = windows.then(|| {
@@ -462,7 +509,7 @@ impl Render for ConfirmSheet {
         let fresh = matches!(self.confirm, Some(Confirm::SwitchAgent { .. })).then(|| second("confirm-start-fresh", Variant::Secondary, "Start fresh"));
         let cancel =
             ui::button("confirm-cancel", Variant::Secondary, None, "Cancel").on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ConfirmEvent::Cancelled)));
-        if worktree || matches!(self.confirm, Some(Confirm::DeleteTeam(_))) {
+        if worktree {
             return ui::dialog(&text.title, body, [cancel, action]);
         }
         ui::alert(&text.title, body, std::iter::once(action).chain(dont_save).chain(fresh).chain([cancel]))
@@ -517,6 +564,10 @@ impl Desktop {
             Confirm::DeleteScratch { path, dirty, lost } => {
                 ConfirmText::delete_scratch(&self.place_name(path), path, *dirty, *lost, self.tree_terminals(path, cx).len())
             }
+            Confirm::Forget { key, .. } => {
+                let terminals = if self.reachable(key) { self.tree_terminals(key, cx).len() } else { 0 };
+                ConfirmText::forget(&self.place_name(key), terminals)
+            }
             Confirm::TeardownFailed { failed, .. } => ConfirmText::teardown_failed(failed),
             Confirm::Discard(paths) => ConfirmText::discard(paths, self.repo(cx).map_or(&[], |r| r.files.as_slice())),
             Confirm::CloseSession(id) => {
@@ -529,16 +580,22 @@ impl Desktop {
             Confirm::CloseFile(path) => ConfirmText::close_file(path),
             Confirm::Quit(n) => ConfirmText::quit(*n),
             Confirm::Relaunch(n) => ConfirmText::relaunch(*n),
+            #[cfg(not(target_os = "macos"))]
+            Confirm::RestartToUpdate(n) => ConfirmText::restart_to_update(*n),
             Confirm::OpenExternal(url) => ConfirmText::open_external(url),
             Confirm::DeleteAutomation(id) => {
                 ConfirmText::delete_automation(self.agents.automations.items.iter().find(|a| &a.id == id).map_or("this automation", |a| a.name.as_str()))
             }
             Confirm::DeleteTicket(id) => ConfirmText::delete_ticket(&self.delete_ticket_title(id)),
-            Confirm::DeleteTeam(id) => ConfirmText::delete_team(&self.team_place(id, cx)),
             Confirm::RevokeDevice { name, .. } => ConfirmText::revoke_device(name),
-            Confirm::DeleteCloudAccount(_) | Confirm::CloudSignedOut { .. } | Confirm::RemoveHost { .. } | Confirm::UpdateHost { .. } => {
+            Confirm::DeleteCloudAccount(_)
+            | Confirm::CloudSignedOut { .. }
+            | Confirm::RemoveHost { .. }
+            | Confirm::UpdateHost { .. }
+            | Confirm::Rewind { .. } => {
                 return Some(Sheet::Own);
             }
+            Confirm::DeleteBoatHost { name, .. } => ConfirmText::delete_boat_host(name),
             Confirm::RemoveAccount { key, name } => ConfirmText::remove_account(name, theme::provider_name(&key.provider), &self.machine_name(&key.host)),
             Confirm::SignOutAccount { key, name } => ConfirmText::sign_out_account(name, theme::provider_name(&key.provider), &self.machine_name(&key.host)),
             Confirm::SwitchAgent { agent, provider, .. } => {
@@ -563,7 +620,11 @@ impl Desktop {
         match ev {
             ConfirmEvent::Confirmed(confirm) => self.confirmed(confirm.clone(), window, cx),
             ConfirmEvent::Alternate(confirm) => self.confirmed_otherwise(confirm.clone(), window, cx),
-            ConfirmEvent::Cancelled => {}
+            ConfirmEvent::Cancelled => {
+                if let Some(Confirm::Rewind { agent, .. }) = self.confirm.read(cx).kind().cloned() {
+                    self.chat_resend_dropped(&agent, window, cx);
+                }
+            }
         }
         self.close_overlay(window, cx);
     }
@@ -575,6 +636,9 @@ impl Desktop {
                 self.close_doc(&Doc::File(path), cx);
             }
             Confirm::SwitchAgent { agent, provider, model } => _ = self.open_switched_chat(&agent, &provider, &model, false, cx),
+            Confirm::Rewind { agent, seq, .. } => {
+                self.rewind(&agent, seq, false);
+            }
             Confirm::CloudSignedOut { .. } => {
                 self.settings.update(cx, |s, _| s.show(crate::settings::Section::Cloud));
                 if self.screen != Screen::Settings {
@@ -592,6 +656,7 @@ impl Desktop {
             Confirm::DeleteWorktree { removal, .. } => self.delete_worktree(removal, cx),
             Confirm::DeleteLocal(id) => self.delete_local(&id, cx),
             Confirm::DeleteScratch { path, .. } => self.delete_scratch(&path, cx),
+            Confirm::Forget { project, key } => self.forget_place(project, &key, cx),
             Confirm::TeardownFailed { removal, .. } => self.delete_worktree(Removal { teardown: false, ..removal }, cx),
             Confirm::Discard(paths) => self.discard(paths, cx),
             Confirm::SwitchAgent { agent, provider, model } => _ = self.open_switched_chat(&agent, &provider, &model, true, cx),
@@ -605,18 +670,24 @@ impl Desktop {
             Confirm::CloseFile(path) => self.save_file(path, true, cx),
             Confirm::Quit(_) => cx.quit(),
             Confirm::Relaunch(_) => cx.restart(),
+            #[cfg(not(target_os = "macos"))]
+            Confirm::RestartToUpdate(_) => self.install_update(cx),
             Confirm::OpenExternal(url) => cx.open_url(&url),
             Confirm::DeleteAutomation(id) => self.delete_automation(&id, cx),
             Confirm::DeleteTicket(id) => self.delete_ticket(&id),
-            Confirm::DeleteTeam(id) => self.outbox.local.team_delete(&id),
             Confirm::ResetSection(section) => self.reset_section(section, window, cx),
             Confirm::RevokeDevice { id, .. } => self.revoke_device(id, cx),
             Confirm::DeleteCloudAccount(_) => self.cloud_ask(agents::cloud::Verb::DeleteAccount, cx),
             Confirm::CloudSignedOut { .. } => {}
             Confirm::RemoveHost { id, uninstall, .. } => self.remove_host(&id, uninstall, cx),
+            Confirm::DeleteBoatHost { id, .. } => self.delete_boat_host(&id),
             Confirm::UpdateHost { id, .. } => self.install_host(&id, true, cx),
             Confirm::RemoveAccount { key, .. } => self.account_op(key.host.clone(), key.op("accounts.remove"), cx),
             Confirm::SignOutAccount { key, .. } => self.account_op(key.host.clone(), key.op("accounts.signout"), cx),
+            Confirm::Rewind { agent, seq, preview: Some(_), .. } => {
+                self.rewind(&agent, seq, true);
+            }
+            Confirm::Rewind { .. } => {}
         }
     }
 }
@@ -631,13 +702,22 @@ mod tests {
         ConfirmText { title: title.into(), action, facts: facts.iter().map(|f| f.to_string()).collect(), dirty, lost: 0, danger: true }
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn restarting_to_update_names_unsaved_edits_and_on_windows_the_terminals_that_close() {
+        let closes: &[&str] = if cfg!(windows) { &["pocketd restarts, so terminals on this PC close"] } else { &[] };
+        assert_eq!(ConfirmText::restart_to_update(0), text("Restart to update?", "Restart", closes, 0));
+        let both: Vec<&str> = closes.iter().copied().chain(["2 files have unsaved edits"]).collect();
+        assert_eq!(ConfirmText::restart_to_update(2), text("Restart to update?", "Restart", &both, 0));
+    }
+
     #[test]
     fn enter_takes_only_a_delete_the_user_just_asked_for() {
         let enter = Keystroke::parse("enter").unwrap();
         let delete = Confirm::DeleteLocal("l".into());
         assert!(enter_confirms(&enter, &delete));
         assert!(enter_confirms(&enter, &Confirm::DeleteAutomation("a".into())));
-        assert!(enter_confirms(&enter, &Confirm::DeleteTeam("team-a".into())));
+        assert!(enter_confirms(&enter, &Confirm::Forget { project: "//devbox/p".into(), key: "//devbox/w".into() }));
         assert!(!enter_confirms(&Keystroke::parse("cmd-enter").unwrap(), &delete));
         assert!(!enter_confirms(&Keystroke::parse("space").unwrap(), &delete));
         let removal = Removal { project: "/p".into(), tree: "/t".into(), branch: None, delete_branch: false, teardown: true };
@@ -665,6 +745,13 @@ mod tests {
         assert_eq!(ConfirmText::delete_scratch("calm-river", &path, 2, 0, 0), text("Delete calm-river?", "Delete", &[folder], 2));
         assert_eq!(ConfirmText::delete_scratch("calm-river", &path, 0, 0, 1), text("Delete calm-river?", "Delete", &["Closes 1 terminal", folder], 0));
         assert_eq!(ConfirmText::delete_scratch("calm-river", &path, 0, 3, 0).warning().as_deref(), Some("3 commits on no other branch will be lost."));
+    }
+
+    #[test]
+    fn deleting_on_a_machine_out_of_reach_says_the_files_stay_there() {
+        let stay = "Zoes can't reach its files, so they stay on that machine";
+        assert_eq!(ConfirmText::forget("calm-river", 0), text("Delete calm-river?", "Delete", &[stay], 0));
+        assert_eq!(ConfirmText::forget("calm-river", 1), text("Delete calm-river?", "Delete", &["Closes 1 terminal", stay], 0));
     }
 
     #[test]

@@ -1,7 +1,9 @@
 use super::composer::{RADIUS, block_shade, code_shade};
+use super::files::Files;
+use super::images::{self, Opener};
 use super::mention::{hidden, paint_icons, tint};
 use super::selectable::selectable;
-use crate::add_to_chat::{Body, split_quotes};
+use crate::add_to_chat::{Body, Part, parts};
 use crate::composer::element_card::element_card;
 use crate::composer::elements::heading_parts;
 use crate::composer::file_card::{file_card, sent_image};
@@ -18,20 +20,18 @@ use theme::*;
 
 const COLLAPSED_LINES: usize = 5;
 const LINE_HEIGHT: f32 = 22.;
-const TEXT_SIZE: f32 = 14.5;
+pub(super) const TEXT_SIZE: f32 = 14.5;
 /// A bubble's widest, of the reading width.
-const WIDTH: f32 = 0.78;
+pub(super) const WIDTH: f32 = 0.78;
 /// A sent image's box; the image keeps its shape inside it.
 const IMAGE_MAX_W: f32 = 320.;
 
 /// A mention's `@` and the gap after it, which its icon covers; two narrow spaces, as one leaves the icon touching the name.
 const SLOT: &str = "@\u{202F}\u{202F}";
 const ICON: f32 = 15.;
-/// A skill's `/` and the room for its icon, and the room after its name, inside the pill the composer showed it as;
-/// figure spaces, since narrow ones render almost zero-wide.
-const PILL_HEAD: &str = "/\u{2007}\u{2007}";
-const PILL_TAIL: &str = "\u{202F}\u{202F}";
-const PILL_ICON: f32 = 11.;
+/// A skill's `/` and the room for its book, as the composer showed it; a figure space, since narrow ones render almost zero-wide.
+const PILL_HEAD: &str = "/\u{2007}";
+const PILL_ICON: f32 = 13.;
 
 /// What a bubble shows of a prompt.
 #[derive(Default)]
@@ -73,8 +73,7 @@ fn shown(text: &str) -> Shown {
             // Non-breaking hyphens keep a pill on one line, as the composer's is.
             out.text.push_str(&text[m.start + 1..m.end].replace('-', "\u{2011}"));
             out.highlights.push((start..start + PILL_HEAD.len(), hidden()));
-            out.highlights.push((start + PILL_HEAD.len()..out.text.len(), tint(COMMAND)));
-            out.text.push_str(PILL_TAIL);
+            out.highlights.push((start + PILL_HEAD.len()..out.text.len(), HighlightStyle { font_weight: Some(FontWeight::MEDIUM), ..tint(COMMAND) }));
             out.pills.push(start..out.text.len());
         }
         moved.push((m.clone(), start..out.text.len()));
@@ -145,9 +144,20 @@ pub(super) fn styled(id: &str, text: &str, found: &[(Range<usize>, Hsla)]) -> Di
     div().relative().child(shown).child(marks)
 }
 
-/// The text a prompt's bubble shows, which the find bar searches.
+/// The text a prompt's bubble shows, which the find bar searches: each run of words between its quotes, as shown.
 pub(super) fn shown_text(prompt: &str) -> String {
-    shown(split_attachments(typed(prompt)).text).text
+    word_runs(prompt).iter().map(|w| shown(w).text).collect::<Vec<_>>().join(RUN_GAP)
+}
+
+const RUN_GAP: &str = "\n\n";
+
+fn word_runs(prompt: &str) -> Vec<&str> {
+    parts(split_attachments(prompt).text).into_iter().filter_map(|p| if let Part::Words(w) = p { Some(w) } else { None }).collect()
+}
+
+/// The finds inside the run at `run`, `len` long, measured from the run's start.
+fn finds_in(found: &[(Range<usize>, Hsla)], run: usize, len: usize) -> Vec<(Range<usize>, Hsla)> {
+    found.iter().filter(|(r, _)| r.start < run + len && r.end > run).map(|(r, c)| (r.start.max(run) - run..r.end.min(run + len) - run, *c)).collect()
 }
 
 /// Where the pill from `start` to `end` goes, unless it wraps. Compares the two `y`s, as `(y + line) - y` can round past `line`
@@ -156,29 +166,31 @@ fn pill_bounds(start: Point<Pixels>, end: Point<Pixels>, line: Pixels) -> Option
     (start.y == end.y).then(|| Bounds::new(start, size(end.x - start.x, line)))
 }
 
-/// A skill's pill over `span`, sized as the composer's 20px pill on its 22px line.
+/// A skill's book at the start of `span`, over the room its `/` leaves, in the command's ink as the composer shows it.
 fn paint_pill(span: Bounds<Pixels>, line: Pixels, window: &mut Window, cx: &mut App) {
-    let ink = Hsla::from(COMMAND);
-    let height = line * (20. / 22.);
-    let pill = Bounds::new(point(span.left(), span.center().y - height / 2.), size(span.size.width, height));
-    window.paint_quad(quad(pill, height * 0.3, ink.opacity(0.1), px(1.), ink.opacity(0.2), BorderStyle::Solid));
     let side = px(PILL_ICON) * (line / px(LINE_HEIGHT));
-    let glyph = Bounds::new(point(pill.left() + side * 0.55, pill.center().y - side / 2.), size(side, side));
-    window.paint_svg(glyph, "icons/package.svg".into(), None, TransformationMatrix::unit(), ink, cx).ok();
+    let glyph = Bounds::new(point(span.left(), span.center().y - side / 2.), size(side, side));
+    window.paint_svg(glyph, "icons/book.svg".into(), None, TransformationMatrix::unit(), Hsla::from(COMMAND), cx).ok();
 }
 
 /// The lines `text` wraps to in a bubble at most `width * 0.78` wide.
 pub(super) fn lines(text: &str, width: f32, window: &Window) -> usize {
-    wrapped_lines(typed(text), TEXT_SIZE, width * WIDTH - 32., window)
+    let width = width * WIDTH - 32.;
+    let parts = parts(split_attachments(text).text);
+    let rows: usize = parts
+        .iter()
+        .map(|p| match p {
+            Part::Words(w) => text_lines(&shown(w).text, TEXT_SIZE, width, window),
+            Part::Quote(q) => super::quote_card::rows(q, width, window),
+        })
+        .sum();
+    let half_line_gaps = parts.len().saturating_sub(1).div_ceil(2);
+    rows + half_line_gaps
 }
 
 /// The lines a prompt's `text` wraps to at `size` px in `width` px, as a bubble shows it.
 pub(super) fn wrapped_lines(text: &str, size: f32, width: f32, window: &Window) -> usize {
     text_lines(&shown(split_attachments(text).text).text, size, width, window)
-}
-
-fn typed(prompt: &str) -> &str {
-    split_quotes(prompt).1
 }
 
 /// The lines plain `text` wraps to at `size` px in `width` px.
@@ -216,7 +228,13 @@ pub(super) struct Fold {
 }
 
 /// Under a prompt: copy it, and when it was sent.
-pub(super) fn actions(id: &str, copied: bool, copy: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, at: Option<i64>) -> Div {
+pub(super) fn actions(
+    id: &str,
+    copied: bool,
+    copy: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    edit: Option<Stateful<Div>>,
+    at: Option<i64>,
+) -> Div {
     div()
         .flex()
         .items_center()
@@ -224,6 +242,7 @@ pub(super) fn actions(id: &str, copied: bool, copy: impl Fn(&ClickEvent, &mut Wi
         .pr(px(4.))
         .text_color(TEXT_4)
         .child(super::meta::action(format!("copy-{id}"), if copied { "check" } else { "copy" }, 28., 15., "Copy message", copy))
+        .children(edit)
         .children(at.map(|at| div().pl(px(6.)).text_size(px(12.)).child(super::meta::format_timestamp(at, &chrono::Local))))
 }
 
@@ -267,13 +286,15 @@ pub(super) fn send_now(id: &str, tip: &'static str) -> Stateful<Div> {
         .child("Send now")
 }
 
-/// Where a sent image shows from: its own path, or once that fails to load, this Mac's copy of it in `here`. Picked
-/// before drawing, as a fallback drawn inside the failed image would sit in its fixed-height box.
-fn image_source(path: &str, here: &Path, window: &mut Window, cx: &mut App) -> PathBuf {
-    let own = PathBuf::from(path);
-    match window.use_asset::<ImgResourceLoader>(&Resource::from(own.clone()), cx) {
-        Some(Err(_)) => here.join(own.file_name().unwrap_or_default()),
-        _ => own,
+/// The key a sent image shows from: its own path, else this Mac's copy of it in `here`; one sent to a host tries the copy
+/// first, which is missing when another device sent it. Picked before drawing, as a fallback drawn inside the failed
+/// image would sit in its fixed-height box.
+fn image_key(path: &str, files: &Files, here: &Path, window: &mut Window, cx: &mut App) -> String {
+    let copy = here.join(Path::new(path).file_name().unwrap_or_default()).to_string_lossy().into_owned();
+    let (first, other) = if files.local() { (files.key(path), copy) } else { (copy, files.key(path)) };
+    match window.use_asset::<ImgResourceLoader>(&Resource::from(PathBuf::from(&first)), cx) {
+        Some(Err(_)) => other,
+        _ => first,
     }
 }
 
@@ -295,26 +316,39 @@ pub(super) fn bubble(
     open_quote: impl Fn(&str, &mut Window, &mut App) + 'static,
     quote_colours: Vec<Option<super::markdown::Styles>>,
     found: Vec<(Range<usize>, Hsla)>,
+    pictures: &Opener,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let (quotes, rest) = split_quotes(&prompt);
+    let Sent { text, files, images, elements } = split_attachments(&prompt);
+    let parts = parts(text);
     let open_quote = std::rc::Rc::new(open_quote);
     let mut colours = quote_colours.into_iter();
-    let quotes: Vec<_> = quotes
+    let (mut run, mut nth) = (0, 0);
+    let content: Vec<AnyElement> = parts
         .iter()
         .enumerate()
-        .map(|(i, quote)| {
-            let at = match &quote.body {
-                Body::Code { lines, .. } | Body::Diff { lines, .. } => format!("{}:{}", quote.path, lines.0),
-                Body::Prose { .. } | Body::Chat { .. } => quote.path.clone(),
-            };
-            let open_quote = open_quote.clone();
-            super::quote_card::quote_card(id, i, quote, width, colours.next().flatten(), move |_, window, cx| open_quote(&at, window, cx))
+        .map(|(i, part)| match part {
+            Part::Words(w) => {
+                let len = shown(w).text.len();
+                let finds = finds_in(&found, run, len);
+                run += len + RUN_GAP.len();
+                styled(&format!("{id}-{i}"), w, &finds).into_any_element()
+            }
+            Part::Quote(quote) => {
+                let at = match &quote.body {
+                    Body::Code { lines, .. } | Body::Diff { lines, .. } => format!("{}:{}", quote.path, lines.0),
+                    Body::Prose { .. } | Body::Chat { .. } => quote.path.clone(),
+                };
+                let open_quote = open_quote.clone();
+                nth += 1;
+                super::quote_card::quote_bar(id, nth - 1, quote, colours.next().flatten(), move |_, window, cx| open_quote(&at, window, cx)).into_any_element()
+            }
         })
         .collect();
-    let Sent { text, files, images, elements } = split_attachments(rest);
-    let text = text.to_string();
+    let content = div().flex().flex_col().gap(px(LINE_HEIGHT / 2.)).children(content);
+    let shown: Vec<String> = images.iter().map(|path| image_key(path, &pictures.files, here, window, cx)).collect();
+    let (group, opens) = (SharedString::from(format!("{id}-images")), images::pictures(&shown));
     let attached = (!images.is_empty() || !files.is_empty() || !elements.is_empty()).then(|| {
         let fit = IMAGE_MAX_W.min(width * WIDTH - 2.);
         let card = |(i, path): (usize, &str)| file_card(SharedString::from(format!("{id}-file-{i}")), Path::new(path));
@@ -329,7 +363,7 @@ pub(super) fn bubble(
             .justify_end()
             .items_end()
             .gap(px(8.))
-            .children(images.into_iter().map(|path| sent_image(image_source(path, here, window, cx), fit)))
+            .children(shown.iter().enumerate().map(|(i, key)| pictures.wrap(&group, &opens, i, sent_image(pictures.files.source(key), fit)).flex_none()))
             .children(files.into_iter().enumerate().map(card))
             .children(elements.into_iter().enumerate().map(element))
     });
@@ -342,18 +376,18 @@ pub(super) fn bubble(
         let (from, to) = if expanded { (clipped, full) } else { (full, clipped) };
         div()
             .overflow_hidden()
-            .child(styled(id, &text, &found))
+            .child(content)
             .with_animation(SharedString::from(format!("{id}-{expanded}")), grow(delta), move |d, t| d.h(px(from + (to - from) * t)))
             .into_any_element()
     } else if collapsed {
         div()
             .flex()
             .flex_col()
-            .child(div().h(px(LINE_HEIGHT * COLLAPSED_LINES as f32)).overflow_hidden().child(styled(id, &text, &found)))
+            .child(div().h(px(LINE_HEIGHT * COLLAPSED_LINES as f32)).overflow_hidden().child(content))
             .child(div().h(px(LINE_HEIGHT)).child("..."))
             .into_any_element()
     } else {
-        div().whitespace_normal().child(styled(id, &text, &found)).into_any_element()
+        div().whitespace_normal().child(content).into_any_element()
     };
     let expander = toggle.map(|(_, on_click)| {
         div().mt(px(8.)).flex().items_start().child(
@@ -400,7 +434,7 @@ pub(super) fn bubble(
         bubble.into_any_element()
     };
     let attached = attached.map(|files| {
-        if lit && text.is_empty() {
+        if lit && parts.is_empty() {
             let fade = Animation::new(super::transcript::FLASH).with_easing(ease_in_out);
             files
                 .p(px(4.))
@@ -413,21 +447,12 @@ pub(super) fn bubble(
             files.into_any_element()
         }
     });
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_end()
-        .gap(px(super::quote_card::GAP))
-        .when(pending, |d| d.opacity(0.65))
-        .children(quotes)
-        .children(attached)
-        .when(!text.is_empty(), |d| d.child(bubble))
+    div().w_full().flex().flex_col().items_end().gap(px(6.)).when(pending, |d| d.opacity(0.65)).children(attached).when(!parts.is_empty(), |d| d.child(bubble))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{needs_collapse, pill_bounds, shown, shown_text, tween};
+    use super::{finds_in, needs_collapse, pill_bounds, shown, shown_text, tween};
     use gpui_kit::{point, px};
     use std::time::Duration;
 
@@ -474,11 +499,11 @@ mod tests {
     fn a_bubble_shows_each_skill_as_a_pill_and_keeps_what_follows_in_place() {
         let s = shown("/a @x.rs /b **bold** [l](https://u.dev) `code`");
         let pills: Vec<&str> = s.pills.iter().map(|r| &s.text[r.clone()]).collect();
-        assert_eq!(pills, ["/\u{2007}\u{2007}a\u{202F}\u{202F}", "/\u{2007}\u{2007}b\u{202F}\u{202F}"]);
+        assert_eq!(pills, ["/\u{2007}a", "/\u{2007}b"]);
         let links: Vec<&str> = s.links.iter().map(|(r, _)| &s.text[r.clone()]).collect();
         assert_eq!(links, ["l"]);
-        let bold: Vec<&str> = s.highlights.iter().filter(|(_, h)| h.font_weight.is_some()).map(|(r, _)| &s.text[r.clone()]).collect();
-        assert_eq!(bold, ["bold"]);
+        let weighted: Vec<&str> = s.highlights.iter().filter(|(_, h)| h.font_weight.is_some()).map(|(r, _)| &s.text[r.clone()]).collect();
+        assert_eq!(weighted, ["a", "b", "bold"], "a skill's name reads medium, as the composer shows it");
         let code: Vec<&str> = s.code.iter().map(|(r, _)| &s.text[r.clone()]).collect();
         assert_eq!(code, ["`code`"]);
     }
@@ -494,6 +519,16 @@ mod tests {
     fn find_reads_a_quoted_prompt_as_its_bubble_shows_it_without_the_quotes() {
         let quote = crate::add_to_chat::Quote::code("src/a.rs", "let a = 1;\n", 0..10).unwrap();
         assert_eq!(shown_text(&quote.prompt("why?")), "why?");
+        assert_eq!(shown_text(&format!("look /a\n\n{}\n\nwhy?", quote.payload())), "look /\u{2007}a\n\nwhy?");
+    }
+
+    #[test]
+    fn a_find_lands_in_the_run_of_words_it_was_found_in() {
+        let red = gpui_kit::Hsla::default();
+        let found = [(1..3, red), (6..9, red)];
+        assert_eq!(finds_in(&found, 0, 4), [(1..3, red)]);
+        assert_eq!(finds_in(&found, 6, 5), [(0..3, red)]);
+        assert_eq!(finds_in(&found, 2, 5), [(0..1, red), (4..5, red)]);
     }
 
     #[test]

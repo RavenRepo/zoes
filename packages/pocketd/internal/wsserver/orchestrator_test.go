@@ -59,7 +59,9 @@ func withEngine(t *testing.T) func(*Server) {
 			return orch.Session{ID: sum.ID, Agent: sum.Provider, Access: sum.Access, Status: sum.Status, Terminal: sum.TerminalID, CreatedAt: sum.CreatedAt}, true
 		}
 		s.Broker.OnAsk = func(req proto.PermissionRequest) { e.AskOpened(req.AgentID, req.RequestID, "permission", nil) }
-		s.Broker.OnClose = func(req proto.PermissionRequest) { e.AskClosed(req.AgentID, req.RequestID) }
+		s.Broker.OnClose = func(req proto.PermissionRequest, answer string, choices map[string]string) {
+			e.AskClosed(req.AgentID, req.RequestID, answer, choices)
+		}
 		t.Cleanup(func() {
 			e.Close()
 			store.Close()
@@ -202,11 +204,7 @@ func TestAgentSendNowHasTheAgentSendWhatItHoldsOrSaysItCant(t *testing.T) {
 		d := &nowDriver{}
 		reg.Add("a2", "/w", "claude", d)
 		p.send(`{"type":"agent.send_now","id":"n","agentId":"a2"}`)
-		m := p.recv()
-		for m["type"] == "agent.update" {
-			m = p.recv()
-		}
-		if m["type"] != "ack" || m["id"] != "n" {
+		if m := p.reply("n"); m["type"] != "ack" {
 			t.Fatalf("%v", m)
 		}
 		if d.sends != 1 {
@@ -214,7 +212,7 @@ func TestAgentSendNowHasTheAgentSendWhatItHoldsOrSaysItCant(t *testing.T) {
 		}
 		ranAsCommand(t, s, orch.EffSendNow)
 		p.send(`{"type":"agent.send_now","id":"x","agentId":"a1"}`)
-		if m := p.recv(); m["message"] != "This agent takes a message only after its current step" || m["id"] != "x" {
+		if m := p.reply("x"); m["type"] != "error" || m["message"] != "This agent takes a message only after its current step" {
 			t.Fatalf("%v", m)
 		}
 	})

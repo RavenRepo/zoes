@@ -22,6 +22,7 @@ enum RowContent: Hashable, Sendable {
     case tasks([Todo])
     case text(TextContent)
     case question(String)
+    case page(PageContent)
     case compacted(auto: Bool)
     case end(EndContent)
     case live(LiveContent)
@@ -29,10 +30,24 @@ enum RowContent: Hashable, Sendable {
     case pending(PendingContent)
 }
 
+/// A page `html_render` showed: its document when the agent passed one, else the file it names.
+struct PageContent: Hashable, Sendable {
+    var id: String
+    var title: String
+    var html: String
+    var path: String
+    /// The last write or edit of `path`, so the page reads its file again after one.
+    var revision = ""
+    /// Whether the page runs in the row; a file the agent wrote runs only once opened.
+    var inline = true
+}
+
 struct PromptContent: Hashable, Sendable {
     var text: String
     var images: [String]
     var at: Int
+    /// The item seq Edit from here takes the chat back to before; none when it isn't offered.
+    var edit: Int?
 }
 
 struct PhaseContent: Hashable, Sendable {
@@ -79,6 +94,8 @@ struct Footer: Hashable, Sendable {
     var answer: String
     /// The turn whose prompt a retry sends again.
     var retry: Int?
+    /// What the turn changed in the work tree, once its end is captured.
+    var changed: TurnChange?
     var stats: String
 }
 
@@ -123,10 +140,16 @@ struct RowBuilder {
     let canSendNow: Bool
     let now: Int
     let liveTail: Int?
+    /// The chat's turns, for Edit from here and what each turn changed.
+    let checkpoints: Checkpoints
+    /// A prompt may offer Edit from here.
+    let rewinds: Bool
+    /// The chat's folder, which relative paths in it are under.
+    let tree: String?
 
     init(
         session: Session, provider: String, model: String?, ask: Bool?, stopping: Bool, reveals: [String: Reveal] = [:],
-        settled: String? = nil, canSendNow: Bool, now: Int
+        settled: String? = nil, canSendNow: Bool, now: Int, checkpoints: Checkpoints = Checkpoints(), rewinds: Bool = false, tree: String? = nil
     ) {
         self.session = session
         self.provider = provider
@@ -137,6 +160,9 @@ struct RowBuilder {
         self.settled = settled
         self.canSendNow = canSendNow
         self.now = now
+        self.checkpoints = checkpoints
+        self.rewinds = rewinds
+        self.tree = tree
         liveTail = session.liveTail
     }
 
@@ -162,12 +188,17 @@ struct RowBuilder {
         return RowItem(id: id, gap: topGap(prev, row), content: content(row, id))
     }
 
+    /// The last write or edit of the file `path` names, by its place in the chat's folder.
+    private func revision(of path: String) -> String? {
+        lastWrite(to: path, in: t, assets: true) { p in tree.flatMap { FileText.linked(p, from: "", tree: $0) } ?? p }
+    }
+
     func content(_ row: Row, _ id: String) -> RowContent {
         switch row {
         case .prompt(let turn):
             guard let m = t.turns[turn].prompt else { return .hidden }
             let (text, images) = splitImages(m.text)
-            return .prompt(PromptContent(text: text, images: images, at: m.at))
+            return .prompt(PromptContent(text: text, images: images, at: m.at, edit: rewinds ? checkpoints.editable(m.id) : nil))
         case .fold(let turn):
             let reply = folded(t, turn)
             return .fold(label: settledLabel(who, took(t, reply)), open: foldOpen(turn), settled: settled == id)
@@ -193,6 +224,15 @@ struct RowBuilder {
         case .question(let turn, let block):
             guard let call = t.turns[turn].blocks[block].call else { return .hidden }
             return .question(questionValue(call))
+        case .page(let turn, let block):
+            guard let call = t.turns[turn].blocks[block].call else { return .hidden }
+            switch call.kind {
+            case .page(let title, let html, let path):
+                return .page(PageContent(id: call.id, title: title, html: html, path: path, revision: html.isEmpty ? revision(of: path) ?? call.id : ""))
+            // An HTML file the agent wrote reads from its file, under its name.
+            case .write(let path, _): return .page(PageContent(id: call.id, title: FileText.baseName(path), html: "", path: path, revision: revision(of: path) ?? call.id, inline: false))
+            default: return .hidden
+            }
         case .compacted(let turn, let block):
             guard case .compacted(_, let auto) = t.turns[turn].blocks[block] else { return .hidden }
             return .compacted(auto: auto)
@@ -267,7 +307,9 @@ struct RowBuilder {
             let ms = took(t, reply)
             var stats = [TimeText.elapsed(seconds: ms / 1000)]
             if let at = first.prompt?.at ?? first.blocks.lazy.compactMap(blockAt).first { stats.append(TimeText.clock(ms: at + ms)) }
-            return .done(Footer(answer: answer(t, reply), retry: first.prompt != nil ? reply.lowerBound : nil, stats: stats.joined(separator: " · ")))
+            return .done(Footer(
+                answer: answer(t, reply), retry: first.prompt != nil ? reply.lowerBound : nil, changed: first.prompt.flatMap { checkpoints.changed($0.id) },
+                stats: stats.joined(separator: " · ")))
         }
     }
 }

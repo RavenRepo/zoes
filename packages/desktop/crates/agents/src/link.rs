@@ -1,5 +1,5 @@
-use crate::caps::{CAPS, CLOUD_CAP, DELIVERY_CAP};
-use crate::event::{Frame, automation_event, board_event, delegation_event, host_event, launch_event, names_event, registry_event, team_event};
+use crate::caps::{BOAT_CAP, CAPS, CLOUD_CAP, DELIVERY_CAP, PORTS_CAP};
+use crate::event::{Frame, automation_event, board_event, delegation_event, host_event, launch_event, names_event, registry_event};
 use crate::ids::PAIR;
 use crate::linklog::LinkLog;
 use crate::resend::{Resend, is_prompt};
@@ -54,7 +54,7 @@ pub fn connect_with(sock: &Path, token: Option<String>, peer: Peer, log: Option<
     let (tx, rx) = unbounded();
     let (out, queue) = channel();
     let sock = sock.to_path_buf();
-    let hello = hello(token.as_deref(), peer);
+    let hello = serving_hello(token.as_deref(), peer);
     std::thread::spawn(move || {
         let name = sock.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let mut carry = Carry::new(name, log);
@@ -70,10 +70,29 @@ pub fn connect_with(sock: &Path, token: Option<String>, peer: Peer, log: Option<
     (Outbox(out), rx)
 }
 
+// Only the long-lived reader below dispatches browser requests. One-shot
+// lookups use hello directly and must never become a browser route.
+fn serving_hello(token: Option<&str>, peer: Peer) -> Value {
+    let mut message = hello(token, peer);
+    if peer == Peer::ThisMac
+        && cfg!(any(feature = "browser", target_os = "windows", target_os = "macos"))
+        && let Some(caps) = message["caps"].as_array_mut()
+    {
+        caps.push(json!("browser.v1"));
+    }
+    message
+}
+
 pub(crate) fn hello(token: Option<&str>, peer: Peer) -> Value {
     let mut caps = CAPS.to_vec();
     if peer != Peer::Host {
         caps.push(CLOUD_CAP);
+    }
+    if peer == Peer::ThisMac {
+        caps.push(BOAT_CAP);
+    }
+    if peer == Peer::Cloud {
+        caps.push(crate::workspace::TERMINAL_CAP);
     }
     let mut hello = json!({"type": "hello", "id": "h", "clientId": "desktop", "protocolVersion": 3, "caps": caps});
     if let Some(token) = token {
@@ -125,10 +144,12 @@ impl Carry {
     }
 
     pub(crate) fn dropped(&mut self, tx: &UnboundedSender<Event>) {
+        let mut events = Vec::new();
         if std::mem::take(&mut self.up) {
             self.note("link down");
+            events.push(Event::Down);
         }
-        let mut events = self.resend.lost(Instant::now());
+        events.extend(self.resend.lost(Instant::now()));
         events.extend(self.requests.refuse_all(UNSENT));
         let _ = self.report(tx, events);
     }
@@ -227,6 +248,14 @@ pub(crate) fn serve<S: Socket>(
         };
         let Ok(mut f) = serde_json::from_str::<Frame>(&raw) else { continue };
         match f.kind.as_str() {
+            "browser.request" => {
+                if hello["caps"].as_array().is_some_and(|caps| caps.iter().any(|v| v == "browser.v1"))
+                    && let Ok(request) = serde_json::from_str(&raw)
+                {
+                    carry.report(tx, vec![Event::Browser(request)])?;
+                }
+                continue;
+            }
             "agent.timeline" => {
                 if let Some(ev) = carry.timelines.reply(&mut f) {
                     carry.report(tx, vec![ev])?;
@@ -247,13 +276,20 @@ pub(crate) fn serve<S: Socket>(
             .or_else(|| names_event(&f))
             .or_else(|| automation_event(&f))
             .or_else(|| board_event(&f))
-            .or_else(|| team_event(&f))
+            .or_else(|| crate::bots::decode(&f.kind, &raw))
             .or_else(|| registry_event(&f, &raw))
+            .or_else(|| crate::workspace::decode(&f.kind, &raw))
             .or_else(|| crate::worktrees::decode(&f.kind, &raw))
+            .or_else(|| crate::ports::decode(&f.kind, &raw))
+            .or_else(|| crate::sim::decode(&f.kind, &raw))
+            .or_else(|| crate::setup::decode(&f.kind, &raw))
+            .or_else(|| crate::boat::decode(&f.kind, &raw))
+            .or_else(|| crate::agent_login::decode(&f.kind, &raw))
             .or_else(|| hosts::decode(&f.kind, &raw))
             .or_else(|| cloud::decode(&f.kind, &raw))
             .or_else(|| delegation_event(&f.kind, &raw))
             .or_else(|| queue::decode(&f.kind, &raw).map(|(agent, entries)| Event::Queue { agent, entries }))
+            .or_else(|| crate::checkpoints::decode(&f.kind, &raw))
         {
             carry.report(tx, vec![ev])?;
             continue;
@@ -263,7 +299,11 @@ pub(crate) fn serve<S: Socket>(
             "hello.ok" => {
                 let host = host_event(&f);
                 let receipts = f.caps.iter().any(|cap| cap == DELIVERY_CAP);
+                let ports = f.caps.iter().any(|cap| cap == PORTS_CAP);
                 tx.unbounded_send(Event::Connected { scopes: f.scopes, caps: f.caps, version: f.version }).ok()?;
+                if ports {
+                    ws.send(Message::text(crate::ports::list_request().to_string())).ok()?;
+                }
                 let (again, events) = carry.resend.linked(receipts, Instant::now());
                 for m in &again {
                     ws.send(Message::text(m.to_string())).ok()?;
@@ -318,7 +358,17 @@ impl Requests {
     fn sent(&mut self, m: &Value) {
         if matches!(
             m["type"].as_str(),
-            Some("agent.interrupt" | "queue.edit" | "queue.cancel" | "queue.reorder" | "queue.send_now" | "board.comment" | "board.comment.file")
+            Some(
+                "agent.interrupt"
+                    | "queue.edit"
+                    | "queue.cancel"
+                    | "queue.reorder"
+                    | "queue.send_now"
+                    | "board.comment"
+                    | "board.comment.file"
+                    | "project.setup"
+                    | "project.unbundle"
+            )
         ) || prepares_ticket(m)
         {
             self.0.push_back(m.clone());
@@ -326,10 +376,17 @@ impl Requests {
     }
 
     fn answer(&mut self, f: &Frame) -> Option<Event> {
+        if matches!(f.kind.as_str(), "project.setup.done" | "project.setup.failed" | "project.setup.cancelled") {
+            self.0.retain(|m| m["requestId"] != f.request_id.as_str());
+            return None;
+        }
         if !matches!(f.kind.as_str(), "ack" | "error") {
             return None;
         }
         let i = self.0.iter().position(|m| m["id"] == f.id.as_str())?;
+        if f.kind == "ack" && matches!(self.0[i]["type"].as_str(), Some("project.setup" | "project.unbundle")) {
+            return None;
+        }
         let m = self.0.remove(i)?;
         if f.kind == "error" { refused(&m, &f.message) } else { None }
     }
@@ -351,12 +408,15 @@ pub(super) fn refused(m: &Value, reason: &str) -> Option<Event> {
         "agent.prompt" if m["queue"] == true => queue_failed(Some(field("text"))),
         "queue.edit" => queue_failed(Some(field("text"))),
         "queue.cancel" | "queue.reorder" | "queue.send_now" => queue_failed(None),
-        "agent.prompt" => Some(Event::PromptFailed { agent: field("agentId"), request: field("id"), reason: reason.into() }),
+        "agent.prompt" | "agent.handoff" => Some(Event::PromptFailed { agent: field("agentId"), request: field("id"), reason: reason.into() }),
         "agent.interrupt" => Some(Event::InterruptFailed { agent: field("agentId"), reason: reason.into() }),
         "agent.remote_control" => Some(Event::RemoteControl { agent: field("agentId"), url: Err(reason.into()) }),
         "board.save" if prepares_ticket(m) => Some(Event::BoardPrepared { request: field("id"), result: Err(reason.into()) }),
         "board.comment" => Some(Event::BoardMutation { request: field("id"), result: Err(reason.into()) }),
         "board.comment.file" => Some(Event::BoardError(reason.into())),
+        "project.setup" | "project.unbundle" => {
+            Some(Event::Setup(crate::setup::Setup::Failed { request: field("requestId"), step: None, kind: crate::setup::Kind::Other, reason: reason.into() }))
+        }
         _ => None,
     }
 }
@@ -378,6 +438,40 @@ mod tests {
     type Ws = tungstenite::WebSocket<UnixStream>;
 
     #[test]
+    fn an_acknowledged_setup_reports_failure_when_its_connection_drops() {
+        for bundle in [None, Some("/tmp/history.bundle")] {
+            let (server, sock) = pocketd(if bundle.is_some() { "acked-unbundle" } else { "acked-setup" });
+            let (out, events) = connect(&sock);
+            let (sent, received) = channel();
+            std::thread::spawn(move || {
+                for setup in futures::executor::block_on_stream(events)
+                    .filter_map(|event| match event {
+                        Event::Setup(setup) => Some(setup),
+                        _ => None,
+                    })
+                    .take(2)
+                {
+                    if sent.send(setup).is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut ws = accept(&server);
+            welcome(&mut ws, false);
+            out.project_setup("setup-1", "https://github.com/me/app.git", "~/code/app", "main", bundle, None);
+            assert_eq!(read(&mut ws)["id"], "setup-1");
+            ws.send(Message::text(json!({"type": "ack", "id": "setup-1"}).to_string())).unwrap();
+            ws.send(Message::text(json!({"type": "project.setup.progress", "requestId": "setup-1", "step": "clone", "state": "now"}).to_string())).unwrap();
+            assert!(matches!(received.recv_timeout(Duration::from_secs(5)).unwrap(), crate::setup::Setup::Step { .. }));
+            drop(ws);
+            assert!(
+                matches!(received.recv_timeout(Duration::from_secs(5)).unwrap(), crate::setup::Setup::Failed { request, reason, .. } if request == "setup-1" && reason == UNSENT)
+            );
+            std::fs::remove_file(&sock).unwrap();
+        }
+    }
+
+    #[test]
     fn a_dropped_board_prepare_is_reported_without_resending_the_create() {
         let prepare = json!({"type": "board.save", "id": "board-prepare-1", "ticket": {"title": "Review"}});
         let mut requests = Requests::default();
@@ -385,6 +479,29 @@ mod tests {
         let dropped = requests.refuse_all(UNSENT);
         assert!(matches!(&dropped[..], [Event::BoardPrepared { request, result: Err(_) }] if request == "board-prepare-1"));
         assert!(requests.refuse_all(UNSENT).is_empty());
+    }
+
+    #[test]
+    fn a_dropped_project_setup_fails_once_instead_of_staying_on_its_spinner() {
+        for kind in ["project.setup", "project.unbundle"] {
+            let mut requests = Requests::default();
+            requests.sent(&json!({"type": kind, "requestId": "setup-1"}));
+            let dropped = requests.refuse_all(UNSENT);
+            assert!(matches!(&dropped[..], [Event::Setup(crate::setup::Setup::Failed { request, reason, .. })] if request == "setup-1" && reason == UNSENT));
+            assert!(requests.refuse_all(UNSENT).is_empty());
+        }
+    }
+
+    #[test]
+    fn setup_progress_stays_tracked_but_a_terminal_reply_ends_the_request() {
+        for kind in ["project.setup.done", "project.setup.failed", "project.setup.cancelled"] {
+            let mut requests = Requests::default();
+            requests.sent(&json!({"type": "project.setup", "requestId": "setup-1"}));
+            requests.answer(&Frame { kind: "project.setup.progress".into(), request_id: "setup-1".into(), ..Default::default() });
+            assert_eq!(requests.0.len(), 1);
+            requests.answer(&Frame { kind: kind.into(), request_id: "setup-1".into(), ..Default::default() });
+            assert!(requests.refuse_all(UNSENT).is_empty());
+        }
     }
 
     fn sock_path(name: &str) -> PathBuf {
@@ -438,6 +555,28 @@ mod tests {
     }
 
     #[test]
+    fn browser_requests_are_local_and_require_an_in_app_browser() {
+        let mut local = CAPS.to_vec();
+        local.extend(["cloud.v1", "boat.v1"]);
+        if cfg!(any(feature = "browser", target_os = "windows", target_os = "macos")) {
+            local.push("browser.v1");
+        }
+        assert_eq!(serving_hello(None, Peer::ThisMac)["caps"], json!(local));
+        assert!(!hello(None, Peer::ThisMac)["caps"].as_array().unwrap().iter().any(|c| c == "browser.v1"));
+        for peer in [Peer::Host, Peer::Cloud] {
+            assert!(!serving_hello(None, peer)["caps"].as_array().unwrap().iter().any(|c| c == "browser.v1"));
+        }
+    }
+
+    #[test]
+    fn only_this_macs_pocketd_is_asked_for_the_boat_account() {
+        let speaks = |peer| hello(None, peer)["caps"].as_array().unwrap().iter().any(|c| c == BOAT_CAP);
+        assert!(speaks(Peer::ThisMac));
+        assert!(!speaks(Peer::Host));
+        assert!(!speaks(Peer::Cloud));
+    }
+
+    #[test]
     fn a_pocketd_that_never_answers_the_handshake_is_given_up_on() {
         let (_server, sock) = pocketd("silent");
         let (tx, _events) = unbounded();
@@ -455,10 +594,8 @@ mod tests {
         let (out, _events) = connect(&sock);
         let mut ws = accept(&server);
 
-        assert_eq!(
-            read(&mut ws),
-            json!({"type": "hello", "id": "h", "clientId": "desktop", "protocolVersion": 3, "caps": ["pair.v1", "scopes.v1", "summary.v2", "host.v1", "open.v1", "names.v1", "retitle.v1", "automations.v1", "board.v1", "board-run.v1", "board-comments.v1", "board-comment-files.v1", "board-comment-files.v2", "board-pick.v1", "board-labels.v1", "locals.v1", "fork.v1", "accounts.v1", "subagents.v1", "settings.v1", "commands.v1", "access.v1", "skills.v1", "orchestrator.v1", "hosts.v1", "registry.v2", "workspace.v1", "worktrees.v1", "delivery.v1", "bots.v1", "remote-control-state.v1", "cloud.v1"]})
-        );
+        let caps = &serving_hello(None, Peer::ThisMac)["caps"];
+        assert_eq!(read(&mut ws), json!({"type": "hello", "id": "h", "clientId": "desktop", "protocolVersion": 3, "caps": caps}));
         out.view(&["a1".into()]);
         assert_eq!(read(&mut ws), json!({"type": "agent.view", "id": "view", "agentIds": ["a1"]}));
         out.seen(&["a1".into()]);

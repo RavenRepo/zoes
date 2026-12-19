@@ -2,19 +2,33 @@
 #[macro_use]
 mod golden;
 
+pub mod agent_login;
 pub mod automations;
+pub mod boat;
+pub mod bots;
+pub mod browser;
 pub mod catalogs;
+pub mod chat_handoff;
+pub mod checkpoints;
 pub mod cloud;
+pub mod credential;
 pub mod delegations;
 pub mod direct;
+pub mod goals;
+pub mod host_links;
 pub mod hosts;
 pub mod locals;
+pub mod machine_policy;
+pub mod moves;
+pub mod ports;
 pub mod providers;
 pub mod queue;
 pub mod registry;
-pub mod teams;
+pub mod setup;
+mod sim;
 pub mod tickets;
 pub mod updates;
+pub mod workspace;
 pub mod worktrees;
 
 mod ask;
@@ -30,10 +44,10 @@ mod resend;
 mod summary;
 mod timelines;
 
-pub use ask::{Choice, Permission, Question};
+pub use ask::{Choice, Permission, PermissionOption, Question};
 pub use event::{Event, Host, OUTDATED, coalesce};
 pub use ids::request_id;
-pub use items::{Call, Detail, DiffLine, FileDiff, Item};
+pub use items::{Call, DeliveredPr, Detail, DiffLine, FileDiff, Item, ItemFile, ItemVia, ReplyTo, Stopped};
 pub use link::{Peer, connect, connect_with};
 pub use linklog::LinkLog;
 pub use offered::{Command, McpAction, McpServer, McpStatus};
@@ -43,8 +57,8 @@ pub use summary::{Bot, Goal, GoalStatus, ListedModel, ModelSetting, Recap, Summa
 
 use automations::Automations;
 use caps::{
-    ACCESS_CAP, AUTOMATIONS_CAP, BOARD_CAP, BOTS_CAP, CLOUD_CAP, FORK_CAP, HOSTS_CAP, LOCALS_CAP, NAMES_CAP, OPEN_CAP, ORCHESTRATOR_CAP, PAIR_CAP,
-    REGISTRY_CAP, REMOTE_CONTROL_STATE_CAP, RETITLE_CAP, SETTINGS_CAP, WORKTREES_CAP,
+    ACCESS_CAP, AUTOMATIONS_CAP, BOARD_CAP, BOAT_CAP, BOTS_V2_CAP, CLOUD_CAP, FORK_CAP, HOSTS_CAP, LOCALS_CAP, NAMES_CAP, OPEN_CAP, ORCHESTRATOR_CAP, PAIR_CAP,
+    REGISTRY_CAP, REMOTE_CONTROL_STATE_CAP, RETITLE_CAP, SETTINGS_CAP, SIM_CAP, SUGGEST_CAP, WORKTREES_CAP,
 };
 use delegations::Delegations;
 #[cfg(test)]
@@ -59,8 +73,15 @@ use tickets::Board;
 
 #[derive(Default)]
 pub struct Agents {
+    pub host_links: Option<Vec<host_links::Link>>,
+    pub moves: HashMap<String, moves::Move>,
+    pub machine_tasks: HashMap<String, machine_policy::Tasks>,
+    pub machine_policies: HashMap<String, machine_policy::Policy>,
     pub list: Vec<Summary>,
     pub timelines: HashMap<String, Vec<Item>>,
+    /// Two observations with the same token have identical items before the last.
+    /// Each view keeps its own token, so skipped revisions are safe.
+    pub timeline_prefixes: HashMap<String, Arc<()>>,
     /// The agents whose newest page came: a timeline held with no page behind it holds only what streamed in.
     pub loaded: HashSet<String>,
     /// Bumped each time an agent's timeline takes items, so views refold only when it moved.
@@ -71,7 +92,12 @@ pub struct Agents {
     pub scopes: Vec<String>,
     /// What each provider takes, from `agent.providers`.
     pub providers: Vec<ProviderInfo>,
+    /// What each host's pocketd says of its agents, by the host's id, read while the Add a machine sheet lists them.
+    pub host_providers: HashMap<String, Vec<ProviderInfo>>,
     pub caps: Vec<String>,
+    pub setup_hosts: HashSet<String>,
+    /// Each pocketd's caps, by host id, this Mac's under "".
+    pub machine_caps: HashMap<String, Vec<String>>,
     /// Worktree display names by path, from `worktree.names`.
     pub names: HashMap<String, String>,
     /// The Locals the user added, in the order they were made, from each pocketd's `local.list`; a host's carry its tagged ids.
@@ -82,10 +108,20 @@ pub struct Agents {
     pub version: String,
     pub automations: Arc<Automations>,
     pub board: Arc<Board>,
-    /// This Mac's Software house teams, from its pocketd's `team.list`.
-    pub teams: Arc<Vec<teams::Team>>,
+    pub bots_enabled: bool,
+    /// This Mac's generic bots, groups, drafts and templates, from its pocketd's bots.v2 lists.
+    pub bots: Arc<bots::Roster>,
     pub delegations: Delegations,
+    /// The Task Inbox of the bots on this Mac's pocketd, as far as it was read.
+    pub tasks: bots::tasks::Tasks,
     pub queues: Queues,
+    /// Each chat's turns, from its pocketd's `checkpoint.list` and `checkpoint.update`.
+    pub checkpoints: checkpoints::Checkpoints,
+    /// Chats asked to go back to before the prompt at this item seq: the reset the rewind brings cuts their items there
+    /// rather than dropping them all, so the transcript doesn't blank and refill.
+    pub rewinding: HashMap<String, i64>,
+    /// The pocketds that keep checkpoints and rewind their chats: this Mac's as "", a host's by its id.
+    pub rewinders: HashSet<String>,
     /// The pocketds that hold sessions' queues: this Mac's as "", a host's by its id.
     pub holders: HashSet<String>,
     /// The pocketds that publish Remote Control state, keyed like `holders`.
@@ -94,13 +130,30 @@ pub struct Agents {
     pub registries: HashMap<String, bool>,
     /// Whether each pocketd that said hello, keyed as `registries`, deletes its worktrees for this client.
     pub deletes: HashMap<String, bool>,
+    /// Whether each pocketd that said hello, keyed as `registries`, guesses a session's next message.
+    pub suggests: HashMap<String, bool>,
     /// The worktrees each project lists on the sidebar, by the project's key, from its pocketd's `project.list`.
     pub projects: HashMap<String, Vec<worktrees::Tree>>,
+    /// What listens under each pocketd's terminals, this Mac's as "" and a host's by its id, from its `ports.list`.
+    pub ports: HashMap<String, Vec<ports::Port>>,
+    /// Stand-ins for the home chats on hosts that can't be reached or haven't listed them, so they still open and
+    /// take prompts. Kept out of `list`: they are no sessions.
+    pub away_homes: Vec<Summary>,
 }
 
 impl Agents {
+    /// Whether the pocketd on `machine` ("" for this Mac) answers `cap`.
+    pub fn machine_can(&self, machine: &str, cap: &str) -> bool {
+        self.machine_caps.get(machine).is_some_and(|caps| caps.iter().any(|c| c == cap))
+    }
+
     pub fn get(&self, id: &str) -> Option<&Summary> {
-        self.list.iter().find(|a| a.id == id)
+        self.away_homes.iter().chain(&self.list).find(|a| a.id == id)
+    }
+
+    /// Whether `id` is a bot's home chat standing in for one its host doesn't show now.
+    pub fn away(&self, id: &str) -> bool {
+        self.away_homes.iter().any(|a| a.id == id)
     }
 
     pub fn revision(&self, id: &str) -> u64 {
@@ -108,7 +161,7 @@ impl Agents {
     }
 
     pub fn in_terminal(&self, terminal: &str) -> Option<&Summary> {
-        self.list.iter().find(|a| a.terminal_id == terminal)
+        self.away_homes.iter().chain(&self.list).find(|a| a.terminal_id == terminal)
     }
 
     /// The sessions `roots` delegated to, and theirs in turn, all the way down; forks are the user's own and stay out.
@@ -131,6 +184,11 @@ impl Agents {
         self.providers.iter().find(|p| p.id == id).unwrap_or_else(|| providers::builtin_info(id))
     }
 
+    /// Whether host `id`'s pocketd finds agent `provider`; none until the host has said.
+    pub fn host_has(&self, id: &str, provider: &str) -> Option<bool> {
+        self.host_providers.get(id).map(|list| list.iter().any(|p| p.id == provider && p.available))
+    }
+
     pub fn apply(&mut self, ev: Event) {
         self.apply_from(None, ev);
     }
@@ -140,6 +198,8 @@ impl Agents {
         self.apply_from(Some(source), Event::Agents(Vec::new()));
         self.apply_from(Some(source), Event::Connected { scopes: Vec::new(), caps: Vec::new(), version: String::new() });
         self.apply_from(Some(source), Event::Projects(Vec::new()));
+        self.host_providers.remove(source);
+        self.timeline_prefixes.retain(|id, _| id.split_once('/').map(|(h, _)| h) != Some(source));
         self.timelines.retain(|id, _| id.split_once('/').map(|(h, _)| h) != Some(source));
         self.loaded.retain(|id| id.split_once('/').map(|(h, _)| h) != Some(source));
         self.delegations.forget(source);
@@ -155,6 +215,12 @@ impl Agents {
         let my_name = |path: &str| host_of_path(path) == source;
         if let Event::Connected { caps, .. } = &ev {
             let host = source.unwrap_or_default();
+            self.machine_caps.insert(host.into(), caps.clone());
+            if caps.iter().any(|c| c == setup::SETUP_CAP) {
+                self.setup_hosts.insert(host.into());
+            } else {
+                self.setup_hosts.remove(host);
+            }
             if caps.iter().any(|c| c == REMOTE_CONTROL_STATE_CAP) {
                 self.remote_control_reporters.insert(host.into());
             } else {
@@ -162,7 +228,33 @@ impl Agents {
             }
         }
         let lineage = matches!(ev, Event::Agents(_) | Event::Agent(_) | Event::Delegations { .. } | Event::Delegated { .. });
+        let homes = matches!(ev, Event::Agents(_) | Event::Agent(_) | Event::BotList(_));
         match ev {
+            Event::Moves(moves) => {
+                if source.is_none() {
+                    self.moves = moves.into_iter().map(|m| (m.request_id.clone(), m)).collect();
+                }
+            }
+            Event::Moved(m) => {
+                if source.is_none() {
+                    self.moves.insert(m.request_id.clone(), m);
+                }
+            }
+            Event::HostLinks(links) => {
+                if source.is_none() {
+                    self.host_links = Some(links);
+                }
+            }
+            Event::MachineTasks(items) => {
+                if source.is_none() {
+                    self.machine_tasks.extend(items.into_iter().map(|p| (p.machine_id.clone(), p)));
+                }
+            }
+            Event::MachinePolicies(policies) => {
+                if source.is_none() {
+                    self.machine_policies = policies.into_iter().map(|p| (p.machine_id.clone(), p)).collect();
+                }
+            }
             Event::Agents(list) => {
                 list.iter().for_each(|a| self.drop_if_reset(a));
                 self.list.retain(|a| !mine(&a.id));
@@ -174,6 +266,7 @@ impl Agents {
                 self.holds_queues(source, &caps);
                 self.says_registry(source, &caps);
                 self.says_deletes(source, &caps);
+                self.says_suggest(source, &caps);
                 self.locals.retain(|l| !mine(&l.id));
                 self.says_locals(source, &caps);
             }
@@ -185,7 +278,21 @@ impl Agents {
                     None => self.list.push(*a),
                 }
             }
-            Event::Items(id, items) => self.upsert(id, items),
+            Event::Items(id, mut items) => {
+                // The link may coalesce several versions of the same draft.
+                // The final one wins, just as it does in upsert. Equal seq
+                // means the stable sort would leave the other items untouched.
+                if let Some(last) = self.timelines.get_mut(&id).and_then(|t| t.last_mut())
+                    && let Some(new) = items.last()
+                    && new.seq == last.seq
+                    && items.iter().all(|item| item.id == last.id)
+                {
+                    *last = items.pop().expect("nonempty batch");
+                    *self.revisions.entry(id).or_default() += 1;
+                } else {
+                    self.upsert(id, items);
+                }
+            }
             Event::Page { agent, items, max_seq } => {
                 // pocketd drops a link that fell behind, so what was held from before the page may have missed its updates.
                 let from = items.iter().map(|x| x.seq).min().unwrap_or(max_seq + 1);
@@ -202,20 +309,27 @@ impl Agents {
             }
             Event::Resolved(id) => self.pending.retain(|p| p.request_id != id),
             Event::Connected { scopes, caps, version } => {
+                self.host_links = None;
                 self.pending.retain(|p| !mine(&p.request_id));
                 self.host = None;
                 self.scopes = scopes;
                 self.holds_queues(source, &caps);
                 self.says_registry(source, &caps);
                 self.says_deletes(source, &caps);
+                self.says_suggest(source, &caps);
                 self.caps = caps;
                 self.version = version;
                 self.names.retain(|path, _| !my_name(path));
                 self.locals.retain(|l| !mine(&l.id));
+                self.ports.remove(source.unwrap_or_default());
+                self.tasks.reconnected();
             }
             Event::Host(h) => self.host = Some(h),
             Event::PairCode { .. } | Event::Paired(_) | Event::PairFailed(_) => {}
-            Event::Providers { providers } => self.providers = providers,
+            Event::Providers { providers } => match source {
+                None => self.providers = providers,
+                Some(host) => _ = self.host_providers.insert(host.into(), providers),
+            },
             Event::Creating { .. }
             | Event::Progress { .. }
             | Event::Created { .. }
@@ -231,7 +345,7 @@ impl Agents {
                 self.locals.retain(|l| !mine(&l.id));
                 self.locals.extend(locals);
             }
-            Event::Registry(_) | Event::RegistryFailed(_) | Event::WorktreeInspected { .. } | Event::WorktreeDeleted { .. } => {}
+            Event::Registry(_) | Event::RegistryFailed(_) | Event::MoveFailed(_) | Event::WorktreeInspected { .. } | Event::WorktreeDeleted { .. } => {}
             Event::Projects(projects) => {
                 self.projects.retain(|path, _| !my_name(path));
                 self.projects.extend(projects.into_iter().map(|p| (p.path, p.worktrees)));
@@ -242,34 +356,169 @@ impl Agents {
                 self.automations = Arc::new(snapshot);
             }
             Event::Board { tickets, limit, labels } => self.board = Arc::new(Board { tickets, limit, labels }),
-            Event::Teams(teams) if source.is_none() => self.teams = Arc::new(teams),
+            Event::BotList(list) if source.is_none() => {
+                let roster = Arc::make_mut(&mut self.bots);
+                roster.bots = list;
+                roster.listed = true;
+            }
+            Event::DraftList(list) if source.is_none() => Arc::make_mut(&mut self.bots).drafts = list,
+            Event::GroupList(list) if source.is_none() => Arc::make_mut(&mut self.bots).groups = list,
+            Event::BotSkills { bot, skills } if source.is_none() => _ = Arc::make_mut(&mut self.bots).skills.insert(bot, skills),
+            Event::BotMemory { bot, memory } if source.is_none() => _ = Arc::make_mut(&mut self.bots).memory.insert(bot, memory),
+            Event::BotActivity { bot, entries, suggestions } if source.is_none() => {
+                let bots = Arc::make_mut(&mut self.bots);
+                bots.suggestions.insert(bot.clone(), suggestions.into());
+                bots.activity.insert(bot, entries.into());
+            }
+            Event::BotFile { file, .. } if source.is_none() => {
+                _ = Arc::make_mut(&mut self.bots).files.insert((file.bot_id.clone(), file.path.clone()), file);
+            }
+            Event::BotTimeline { bot, chats, has_older } if source.is_none() => self.bot_page(bot, chats, has_older),
+            Event::BotMarks { bot, marks } if source.is_none() => _ = Arc::make_mut(&mut self.bots).marks.insert(bot, marks),
+            Event::BotTasks(reply) if source.is_none() => self.tasks.apply(reply),
             Event::Delegations { agent, items } => self.delegations.replace(&agent, items),
             Event::Delegated { agent, delegation } => self.delegations.update(&agent, delegation),
             Event::Queue { agent, entries } => self.queues.replace(&agent, entries),
+            Event::Ports(ports) => _ = self.ports.insert(source.unwrap_or_default().to_string(), ports),
+            Event::Checkpoints { agent, turns } => self.checkpoints.replace(&agent, turns),
+            Event::Checkpoint { agent, turn } => self.checkpoints.update(&agent, turn),
+            Event::Rewound { agent, rewound: Ok(r) } => {
+                self.checkpoints.cut(&agent, r.item_seq);
+                self.cut_items(&agent, r.item_seq);
+            }
+            Event::Rewound { agent, rewound: Err(_) } => _ = self.rewinding.remove(&agent),
+            Event::RewindPreview { .. } => {}
             Event::AutomationError(_)
             | Event::BoardError(_)
             | Event::BoardMutation { .. }
             | Event::BoardPrepared { .. }
             | Event::BoardComments { .. }
             | Event::BoardCommentFile { .. }
-            | Event::Teams(_)
-            | Event::TeamError(_)
+            | Event::BotList(_)
+            | Event::GroupList(_)
+            | Event::DraftList(_)
+            | Event::BotSkills { .. }
+            | Event::BotMemory { .. }
+            | Event::BotActivity { .. }
+            | Event::BotFile { .. }
+            | Event::BotTimeline { .. }
+            | Event::BotAttachment { .. }
+            | Event::BotMarks { .. }
+            | Event::BotProof(_)
+            | Event::BotLibrary(_)
+            | Event::BotNotice { .. }
+            | Event::BotTasks(_)
+            | Event::BotDone(_)
+            | Event::BotsStopped { .. }
+            | Event::BotError(_)
             | Event::PromptFailed { .. }
             | Event::PromptState { .. }
             | Event::InterruptFailed { .. }
             | Event::QueueFailed { .. }
             | Event::Commands { .. }
             | Event::Skills { .. }
+            | Event::ContextPreview { .. }
             | Event::Btw { .. }
+            | Event::Suggestion { .. }
             | Event::RemoteControl { .. }
             | Event::Mcp { .. }
-            | Event::McpActFailed { .. } => {}
+            | Event::McpActFailed { .. }
+            | Event::PortStopped { .. }
+            | Event::Browser(_)
+            | Event::SimOpened(_)
+            | Event::Setup(_) => {}
             Event::Hosts(_) | Event::HostUpdate { .. } | Event::HostProgress { .. } | Event::HostError { .. } | Event::HostDone(_) => {}
-            Event::Cloud(_) | Event::Reach(_) => {}
+            Event::Workspace(_) | Event::Cloud(_) | Event::Reach(_) | Event::Boat(_) | Event::AgentLogin(_) | Event::Down => {}
         }
         if lineage {
             self.adopt_children();
         }
+        if homes {
+            self.place_homes();
+        }
+    }
+
+    /// Gives each bot on a host the terminal of its home chat there, or of a stand-in for it.
+    fn place_homes(&mut self) {
+        let mut away = Vec::new();
+        let mut moved = Vec::new();
+        for (i, bot) in self.bots.bots.iter().enumerate().filter(|(_, b)| !b.host.is_empty()) {
+            let listed = self.list.iter().find(|a| a.id == bot.home_agent_id && !a.terminal_id.is_empty());
+            let terminal = match listed {
+                _ if bot.home_agent_id.is_empty() => String::new(),
+                Some(home) if bot.host_error.is_empty() => home.terminal_id.clone(),
+                _ => {
+                    let stand_in = Summary {
+                        status: "idle".into(),
+                        attached: true,
+                        chat_only: true,
+                        ..listed.cloned().unwrap_or_else(|| Summary {
+                            id: bot.home_agent_id.clone(),
+                            terminal_id: format!("{}/home-{}", bot.host, bot.id),
+                            title: bot.name.clone(),
+                            cwd: format!("//{}/", bot.host),
+                            provider: bot.harness().to_string(),
+                            ..Default::default()
+                        })
+                    };
+                    let terminal = stand_in.terminal_id.clone();
+                    away.push(stand_in);
+                    terminal
+                }
+            };
+            if terminal != bot.terminal_id {
+                moved.push((i, terminal));
+            }
+        }
+        self.away_homes = away;
+        if !moved.is_empty() {
+            let roster = Arc::make_mut(&mut self.bots);
+            for (i, terminal) in moved {
+                roster.bots[i].terminal_id = terminal;
+            }
+        }
+    }
+
+    /// Workers stay with the conversation across harness switches, up to the last explicit new chat.
+    pub fn bot_delegations(&self, bot: &str, live: &str) -> Vec<&[delegations::Delegation]> {
+        let mut groups = vec![self.delegations.of(live)];
+        if let Some(history) = self.bots.history.get(bot) {
+            let mut items = self.timelines.get(live).map_or(&[][..], Vec::as_slice);
+            for chat in history.chats.iter().rev() {
+                if !items.iter().any(Item::is_harness_switch) {
+                    break;
+                }
+                groups.push(self.delegations.of(&chat.agent_id));
+                items = &chat.items;
+            }
+            groups.reverse();
+        }
+        groups
+    }
+
+    /// A page of bot `bot`'s chat: what of its live home chat came joins that chat's timeline, the earlier chats its history.
+    fn bot_page(&mut self, bot: String, mut chats: Vec<bots::BotChat>, has_older: bool) {
+        let live = self.bots.bot(&bot).and_then(|b| self.in_terminal(&b.terminal_id).filter(|_| !b.terminal_id.is_empty())).map(|a| a.id.clone());
+        // This Mac mirrors a host's chats as the host wrote them, with that host's own child ids.
+        for chat in &mut chats {
+            if let Some((host, _)) = chat.agent_id.split_once('/') {
+                for child in chat.items.iter_mut().flat_map(|i| i.child_ids.iter_mut()).filter(|c| !c.contains('/')) {
+                    *child = format!("{host}/{child}");
+                }
+            }
+        }
+        if let Some(live) = live
+            && let Some(at) = chats.iter().position(|c| c.agent_id == live)
+        {
+            let mut items = chats.remove(at).items;
+            // The mirror can trail what the host itself sent.
+            if live.contains('/') {
+                let held: HashSet<&str> = self.timelines.get(&live).into_iter().flatten().map(|i| i.id.as_str()).collect();
+                items.retain(|i| !held.contains(i.id.as_str()));
+            }
+            self.upsert(live, items);
+        }
+        Arc::make_mut(&mut self.bots).history.entry(bot).or_default().prepend(chats, has_older);
     }
 
     /// A host launches a delegated session with no lineage, so only the delegation, by the child's tagged id, says whose child it is.
@@ -284,6 +533,7 @@ impl Agents {
 
     fn upsert(&mut self, id: String, items: Vec<Item>) {
         *self.revisions.entry(id.clone()).or_default() += 1;
+        self.timeline_prefixes.insert(id.clone(), Arc::new(()));
         let t = self.timelines.entry(id).or_default();
         let mut order = Vec::new();
         let mut fresh: HashMap<String, Item> = HashMap::new();
@@ -310,10 +560,27 @@ impl Agents {
     /// Drops the items held for `a` once pocketd started its timeline over, so the old conversation doesn't stay above the new one.
     fn drop_if_reset(&mut self, a: &Summary) {
         if self.get(&a.id).is_some_and(|x| x.resets != a.resets) {
+            if let Some(seq) = self.rewinding.remove(&a.id) {
+                return self.cut_items(&a.id, seq);
+            }
+            self.timeline_prefixes.remove(&a.id);
             self.loaded.remove(&a.id);
             if self.timelines.remove(&a.id).is_some() {
                 *self.revisions.entry(a.id.clone()).or_default() += 1;
             }
+        }
+    }
+
+    /// Notes that `agent` was asked to go back to before the prompt at `item_seq`.
+    pub fn rewinding(&mut self, agent: &str, item_seq: i64) {
+        self.rewinding.insert(agent.to_string(), item_seq);
+    }
+
+    fn cut_items(&mut self, agent: &str, item_seq: i64) {
+        if let Some(t) = self.timelines.get_mut(agent) {
+            self.timeline_prefixes.remove(agent);
+            t.retain(|x| x.seq < item_seq);
+            *self.revisions.entry(agent.to_string()).or_default() += 1;
         }
     }
 
@@ -338,6 +605,11 @@ impl Agents {
     /// pocketd names a session and its Worktree or Local again from its latest conversation.
     pub fn retitle_offered(&self) -> bool {
         self.caps.iter().any(|c| c == RETITLE_CAP) && !self.observe_only()
+    }
+
+    /// pocketd streams this Mac's iOS Simulator to a page.
+    pub fn sim_offered(&self) -> bool {
+        self.caps.iter().any(|c| c == SIM_CAP) && !self.observe_only()
     }
 
     /// pocketd keeps Locals and takes this client's changes to them.
@@ -424,8 +696,19 @@ impl Agents {
     }
 
     /// Notes whether the pocketd that connected as `source` (this Mac's for `None`) keeps its sessions' queues; its queues are asked for again.
+    /// Whether the pocketd that runs `agent` keeps checkpoints and rewinds its chats.
+    pub fn rewinds(&self, agent: &str) -> bool {
+        self.rewinders.contains(agent.split_once('/').map_or("", |(host, _)| host))
+    }
+
     fn holds_queues(&mut self, source: Option<&str>, caps: &[String]) {
         let key = source.unwrap_or_default();
+        if caps.iter().any(|c| c == checkpoints::CHECKPOINT_CAP) {
+            self.rewinders.insert(key.to_string());
+        } else {
+            self.rewinders.remove(key);
+        }
+        self.checkpoints.reconnected(source);
         if caps.iter().any(|c| c == ORCHESTRATOR_CAP) {
             self.holders.insert(key.to_string());
         } else {
@@ -454,6 +737,15 @@ impl Agents {
 
     fn says_deletes(&mut self, source: Option<&str>, caps: &[String]) {
         self.deletes.insert(source.unwrap_or_default().to_string(), caps.iter().any(|c| c == WORKTREES_CAP));
+    }
+
+    fn says_suggest(&mut self, source: Option<&str>, caps: &[String]) {
+        self.suggests.insert(source.unwrap_or_default().to_string(), caps.iter().any(|c| c == SUGGEST_CAP));
+    }
+
+    /// Whether `host`'s pocketd (this Mac's for `None`) guesses a session's next message for this client.
+    pub fn suggest_offered(&self, host: Option<&str>) -> bool {
+        self.suggests.get(host.unwrap_or_default()) == Some(&true) && !self.observe_only()
     }
 
     /// Whether `host`'s pocketd (this Mac's for `None`) said hello without deleting worktrees for this client: it needs updating.
@@ -487,9 +779,21 @@ impl Agents {
         !self.caps.is_empty()
     }
 
-    /// pocketd keeps Software house teams and takes their messages.
-    pub fn bots_offered(&self) -> bool {
-        self.caps.iter().any(|c| c == BOTS_CAP)
+    /// This desktop opted in to Bots and pocketd supports them.
+    pub fn bots_v2_offered(&self) -> bool {
+        self.bots_enabled && self.caps.iter().any(|c| c == BOTS_V2_CAP)
+    }
+
+    /// pocketd lists bots' tasks with their activity and comments; else the worker log stands in.
+    pub fn bot_tasks_offered(&self, host: &str) -> bool {
+        self.bots_v2_offered()
+            && self.caps.iter().any(|c| c == bots::tasks::CAP)
+            && (host.is_empty() || !self.machine_caps.contains_key(host) || self.machine_can(host, bots::tasks::CAP))
+    }
+
+    /// pocketd makes Boat cloud machines and links them as hosts.
+    pub fn boat_offered(&self) -> bool {
+        self.caps.iter().any(|c| c == BOAT_CAP)
     }
 
     pub fn cloud_offered(&self) -> bool {
@@ -583,6 +887,21 @@ mod tests {
     use crate::event::{delegation_event, names_event};
 
     #[test]
+    fn a_hosts_agents_are_kept_apart_from_this_macs_and_go_when_the_host_does() {
+        let found = |ids: &[&str]| Event::Providers {
+            providers: ["claude", "pi"].map(|id| ProviderInfo { id: id.into(), available: ids.contains(&id), ..Default::default() }).to_vec(),
+        };
+        let mut a = Agents::default();
+        a.apply(found(&["claude", "pi"]));
+        assert_eq!(a.host_has("gpu", "claude"), None, "the host hasn't said");
+        a.apply_from(Some("gpu"), found(&["pi"]));
+        assert_eq!([a.host_has("gpu", "claude"), a.host_has("gpu", "pi")], [Some(false), Some(true)]);
+        assert!(a.provider_info("claude").available, "this Mac's own list is untouched");
+        a.forget("gpu");
+        assert_eq!(a.host_has("gpu", "pi"), None);
+    }
+
+    #[test]
     fn only_a_pocketd_with_the_orchestrator_holds_its_sessions_queues() {
         let connected =
             |caps: &[&str]| Event::Connected { scopes: vec!["owner".into()], caps: caps.iter().map(|c| c.to_string()).collect(), version: String::new() };
@@ -595,6 +914,19 @@ mod tests {
         assert!(a.holds_queue("a1"));
         a.forget("new");
         assert_eq!([a.holds_queue("a1"), a.holds_queue("new/a1")], [true, false]);
+    }
+
+    #[test]
+    fn only_a_pocketd_that_agreed_to_checkpoints_rewinds_its_chats_and_this_client_asks_for_them() {
+        assert!(crate::caps::CAPS.contains(&checkpoints::CHECKPOINT_CAP), "pocketd answers only the caps the hello lists");
+        let connected =
+            |caps: &[&str]| Event::Connected { scopes: vec!["owner".into()], caps: caps.iter().map(|c| c.to_string()).collect(), version: String::new() };
+        let mut a = Agents::default();
+        a.apply_from(Some("new"), connected(&[checkpoints::CHECKPOINT_CAP]));
+        a.apply_from(Some("old"), connected(&["pair.v1"]));
+        assert_eq!([a.rewinds("a1"), a.rewinds("new/a1"), a.rewinds("old/a1")], [false, true, false]);
+        a.apply(connected(&[checkpoints::CHECKPOINT_CAP]));
+        assert!(a.rewinds("a1"));
     }
 
     #[test]
@@ -744,6 +1076,23 @@ mod tests {
     }
 
     #[test]
+    fn a_rewind_cuts_the_chat_at_its_prompt_rather_than_dropping_it() {
+        let mut a = Agents::default();
+        let agent = |resets| Summary { id: "a".into(), resets, ..Default::default() };
+        let item = |seq: i64| Item { id: seq.to_string(), seq, kind: "assistant".into(), ..Default::default() };
+        let seqs = |a: &Agents| a.timelines["a"].iter().map(|i| i.seq).collect::<Vec<_>>();
+        a.apply(Event::Agents(vec![agent(0)]));
+        a.apply(Event::Page { agent: "a".into(), items: (1..=6).map(item).collect(), max_seq: 6 });
+        a.rewinding("a", 4);
+        let before = a.revision("a");
+        a.apply(Event::Agent(Box::new(agent(1))));
+        assert_eq!(seqs(&a), [1, 2, 3], "the items before the prompt stay on screen");
+        assert!(a.revision("a") > before && a.loaded.contains("a"));
+        a.apply(Event::Agent(Box::new(agent(2))));
+        assert!(!a.timelines.contains_key("a"), "a later reset starts the chat over");
+    }
+
+    #[test]
     fn permissions_stay_pending_until_resolved_or_reconnected() {
         let f: Frame = serde_json::from_str(
             r#"{"type":"permission.request","request":{"requestId":"r1","agentId":"a","toolName":"Bash","detail":{"kind":"shell","command":"pnpm test"}}}"#,
@@ -817,6 +1166,45 @@ mod tests {
     }
 
     #[test]
+    fn a_home_chat_on_a_host_opens_whether_or_not_its_host_shows_it() {
+        let bot = |error: &str| bots::BotInfo {
+            id: "bot_ci".into(),
+            host: "devbox".into(),
+            home_agent_id: "devbox/a9".into(),
+            host_error: error.into(),
+            ..Default::default()
+        };
+        let mut a = Agents::default();
+        a.apply(Event::BotList(vec![bot("Couldn't reach devbox")]));
+        let terminal = a.bots.bots[0].terminal_id.clone();
+        assert_eq!(a.in_terminal(&terminal).map(|s| s.id.as_str()), Some("devbox/a9"));
+        assert!(a.away("devbox/a9") && a.list.is_empty(), "the stand-in is no session");
+
+        let home = Summary { id: "devbox/a9".into(), terminal_id: "devbox/t1".into(), status: "working".into(), ..Default::default() };
+        a.apply(Event::BotList(vec![bot("")]));
+        a.apply_from(Some("devbox"), Event::Agents(vec![home]));
+        assert_eq!((a.bots.bots[0].terminal_id.as_str(), a.away("devbox/a9")), ("devbox/t1", false));
+
+        a.apply(Event::BotList(vec![bot("Couldn't reach devbox")]));
+        assert_eq!(a.get("devbox/a9").map(|s| (s.terminal_id.as_str(), s.status.as_str())), Some(("devbox/t1", "idle")), "a turn it was on isn't waited for");
+    }
+
+    #[test]
+    fn this_macs_copy_of_a_hosts_home_chat_adds_only_what_the_host_hasnt_sent() {
+        let bot = bots::BotInfo { id: "bot_ci".into(), host: "devbox".into(), home_agent_id: "devbox/a9".into(), ..Default::default() };
+        let item = |id: &str, seq: i64, text: &str| Item { id: id.into(), seq, text: text.into(), ..Default::default() };
+        let mut a = Agents::default();
+        a.apply(Event::BotList(vec![bot]));
+        a.apply_from(Some("devbox"), Event::Items("devbox/a9".into(), vec![item("i2", 2, "done")]));
+        let mirror = vec![Item { child_ids: vec!["c1".into()], ..item("i1", 1, "asked") }, item("i2", 2, "running")];
+        let chat = bots::BotChat { agent_id: "devbox/a9".into(), started_at: 0, items: mirror };
+        a.apply(Event::BotTimeline { bot: "bot_ci".into(), chats: vec![chat], has_older: false });
+        let held = &a.timelines["devbox/a9"];
+        assert_eq!(held.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["asked", "done"]);
+        assert_eq!(held[0].child_ids, ["devbox/c1"]);
+    }
+
+    #[test]
     fn connecting_clears_the_host() {
         let mut a = Agents { host: Some(Host::default()), ..Default::default() };
         a.apply(Event::Connected { scopes: vec![], caps: vec![], version: String::new() });
@@ -880,15 +1268,33 @@ mod tests {
     }
 
     #[test]
-    fn bots_wait_for_pocketd_to_offer_them_and_only_this_macs_teams_count() {
-        let team = |id: &str| teams::Team { id: id.into(), ..Default::default() };
+    fn task_inbox_requires_support_from_both_ends_of_a_link() {
+        let mut a = Agents { bots_enabled: true, caps: vec!["bots.v2".into()], ..Default::default() };
+        assert!(!a.bot_tasks_offered(""));
+        a.caps.push("bot.tasks.v1".into());
+        a.machine_caps.insert("devbox".into(), vec!["bots.v2".into()]);
+        assert!(a.bot_tasks_offered(""));
+        assert!(!a.bot_tasks_offered("devbox"));
+        a.machine_caps.insert("devbox".into(), a.caps.clone());
+        assert!(a.bot_tasks_offered("devbox"));
+    }
+
+    #[test]
+    fn bots_v2_lists_wait_for_the_cap_and_only_this_macs_count() {
+        let bot = |id: &str| bots::BotInfo { id: id.into(), ..Default::default() };
         let mut a = Agents::default();
-        assert!(!a.bots_offered());
-        a.apply(Event::Connected { scopes: vec![], caps: vec!["bots.v1".into()], version: String::new() });
-        assert!(a.bots_offered());
-        a.apply(Event::Teams(vec![team("team-a")]));
-        a.apply_from(Some("devbox"), Event::Teams(vec![team("team-b")]));
-        assert_eq!(a.teams.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["team-a"]);
+        assert!(!a.bots_v2_offered());
+        a.apply(Event::Connected { scopes: vec![], caps: vec!["bots.v2".into()], version: String::new() });
+        assert!(!a.bots_v2_offered());
+        a.bots_enabled = true;
+        assert!(a.bots_v2_offered());
+        a.apply(Event::BotList(vec![bot("bot-a")]));
+        a.apply_from(Some("devbox"), Event::BotList(vec![bot("bot-b")]));
+        a.apply(Event::BotSkills { bot: "bot-a".into(), skills: vec![bots::Skill { name: "deploy".into(), ..Default::default() }] });
+        a.apply(Event::BotFile { request: "botreq-1".into(), file: bots::BotFile { bot_id: "bot-a".into(), path: "SOUL.md".into(), ..Default::default() } });
+        assert_eq!(a.bots.bots.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["bot-a"]);
+        assert_eq!(a.bots.skills["bot-a"][0].name, "deploy");
+        assert!(a.bots.files.contains_key(&("bot-a".to_string(), "SOUL.md".to_string())));
     }
 
     #[test]

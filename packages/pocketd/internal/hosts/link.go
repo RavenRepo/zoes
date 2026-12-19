@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"pocketd/internal/ops"
@@ -20,6 +21,9 @@ const (
 	StateOnline     LinkState = "online"
 	StateRetrying   LinkState = "retrying"
 	StateFailed     LinkState = "failed"
+	// StateAsleep is a Boat host whose sandbox is stopped; it waits for Wake.
+	StateAsleep LinkState = "asleep"
+	StateWaking LinkState = "waking"
 )
 
 // Link is a host's connection.
@@ -28,6 +32,9 @@ type Link struct {
 	Version string
 	Uptime  uint64
 	Failure Failure
+	// Preview is the local port of the proxy to the host user's servers, 0 for none.
+	Preview    int
+	PreviewKey *[32]byte
 }
 
 // Backoff counts failures in a row; a link that reached pocketd starts over, so a flapping host retries quickly.
@@ -113,6 +120,10 @@ const (
 	endUnpaired
 	// endExited is ssh exiting; its stderr says why.
 	endExited
+	// endAsleep is a Boat host's sandbox stopped with nobody asking it to wake.
+	endAsleep
+	// endReached is a Boat host's sandbox running, with its address saved; the connect goes on.
+	endReached
 )
 
 func ended(e event) end {
@@ -159,14 +170,25 @@ func (s *supervisor) run(ctx context.Context) {
 	defer close(s.done)
 	defer os.Remove(s.m.paths.Socket(s.id))
 	var backoff Backoff
-	tunnel, repaired := 0, false
+	tunnel, repaired, asleep := 0, false, false
 	for {
-		s.m.report(s, Link{State: StateConnecting})
+		// An asleep host looks again each minute; saying connecting each time would flicker it.
+		if !asleep {
+			s.m.report(s, Link{State: StateConnecting})
+		}
 		tunnel++
 		e, failure := s.connect(ctx, tunnel, &backoff)
+		asleep = e == endAsleep
 		switch {
 		case e == endStop || ctx.Err() != nil:
 			return
+		case e == endAsleep:
+			backoff.Reset()
+			s.m.report(s, Link{State: StateAsleep})
+			if e, _ := next(ctx, s.events, 0, asleepCheck); e.kind == evStop {
+				return
+			}
+			continue
 		case e == endRetry:
 			backoff.Reset()
 			repaired = false
@@ -201,6 +223,13 @@ func (s *supervisor) connect(ctx context.Context, tunnel int, backoff *Backoff) 
 	if !ok {
 		return endStop, ""
 	}
+	if h.Boat != "" {
+		var e end
+		var failure Failure
+		if h, e, failure = s.boatAwake(ctx, h); e != endReached {
+			return e, failure
+		}
+	}
 	probe := func(command string) (string, Failure) {
 		stdout, _, _, err := m.run(ctx, h, command, nil)
 		return string(stdout), failureOf(err)
@@ -225,23 +254,31 @@ func (s *supervisor) connect(ctx context.Context, tunnel int, backoff *Backoff) 
 		windows = true
 	}
 	if !found.Running {
+		if h.Boat != "" {
+			m.reinstallBoat(s.id)
+		}
 		return endFailed, FailNotRunning
 	}
 	local := m.paths.Socket(s.id)
+	// A token kept for a host that isn't Windows means its ssh refused to forward to the socket before.
+	owner, paired := loadOwner(m.paths.Token(s.id))
 	var fwd []string
 	var token, command string
 	var err error
-	if windows {
-		owner, ok := loadOwner(m.paths.Token(s.id))
-		if !ok {
+	switch {
+	case windows:
+		if !paired {
 			var failure Failure
-			if owner, failure = m.pair(ctx, h, found.Dir); failure != "" {
+			if owner, failure = m.pair(ctx, h, pairCommand(found.Dir, m.name)); failure != "" {
 				return endFailed, failure
 			}
 		}
 		fwd, err = tcpForward(local, int(owner.Port))
 		token, command = owner.Token, windowsTunnelCommand()
-	} else {
+	case paired:
+		fwd, err = tcpForward(local, int(owner.Port))
+		token, command = owner.Token, tunnelCommand
+	default:
 		fwd, err = forward(local, found.Home, found.Dir)
 		command = tunnelCommand
 	}
@@ -283,11 +320,17 @@ func (s *supervisor) connect(ctx context.Context, tunnel int, backoff *Backoff) 
 	stdin.Close()
 	cmd.Process.Kill()
 	cmd.Wait()
-	switch e {
-	case endUnpaired:
+	switch {
+	case e == endUnpaired:
 		os.Remove(m.paths.Token(s.id))
-	case endExited:
+	case e == endExited:
 		return endFailed, classify(stderr.String())
+	case !windows && !paired && failure == FailNotRunning && refusesSocketForward(stderr.String()):
+		// ssh stays up but closes each forwarded connection, which reads as pocketd not running.
+		if _, failure := m.pair(ctx, h, unixPairCommand(found.Dir, m.name)); failure != "" {
+			return endFailed, failure
+		}
+		return endRetry, ""
 	}
 	return e, failure
 }
@@ -301,6 +344,8 @@ func (s *supervisor) watch(ctx context.Context, socket, token string, tunnel int
 		return ended(e), ""
 	}
 	answered, misses := false, 0
+	var pv previewing
+	defer pv.stop()
 	for {
 		st, err := status(socket, token, s.within)
 		switch {
@@ -310,7 +355,8 @@ func (s *supervisor) watch(ctx context.Context, socket, token string, tunnel int
 			if st.OS == "windows" {
 				s.m.setWindows(s.id, true)
 			}
-			s.m.report(s, Link{State: StateOnline, Version: st.Version, Uptime: uint64(max(st.Uptime, 0))})
+			port := pv.sync(ctx, st, socket, token)
+			s.m.report(s, Link{State: StateOnline, Version: st.Version, Uptime: uint64(max(st.Uptime, 0)), Preview: port, PreviewKey: pv.key})
 		case errors.Is(err, errClosed):
 			// The forward closes at once when nothing listens on the host, but also while ssh exits on a lost link.
 			e, ok := next(ctx, s.events, tunnel, exitWithin)
@@ -372,7 +418,8 @@ func request(socket, token string, msg ops.Msg, within time.Duration) (ops.Msg, 
 func recv(c *ops.Conn) (ops.Msg, error) {
 	m, err := c.Recv()
 	switch {
-	case errors.Is(err, io.EOF):
+	// Linux resets rather than ends a connection closed with the request unread, as ssh's forward does when nothing listens.
+	case errors.Is(err, io.EOF), errors.Is(err, syscall.ECONNRESET):
 		return m, errClosed
 	case err != nil:
 		return m, err

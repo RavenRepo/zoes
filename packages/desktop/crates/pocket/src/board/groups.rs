@@ -280,13 +280,8 @@ impl Board {
         }
         let cards = list(
             group.list.clone(),
-            cx.processor(move |this, ix, window, cx| {
-                this.groups
-                    .items
-                    .get(i)
-                    .and_then(|g| g.slots.get(ix))
-                    .copied()
-                    .map_or_else(|| div().into_any_element(), |slot| this.ticket_card(slot, window, cx))
+            cx.processor(move |this, ix, _, cx| {
+                this.groups.items.get(i).and_then(|g| g.slots.get(ix)).copied().map_or_else(|| div().into_any_element(), |slot| this.ticket_card(slot, cx))
             }),
         )
         .flex_1()

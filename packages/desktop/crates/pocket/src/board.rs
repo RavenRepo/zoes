@@ -1,4 +1,5 @@
 mod activity;
+pub(crate) use activity::DraftFile;
 mod bulk_bar;
 mod card;
 mod card_menu;
@@ -30,6 +31,7 @@ mod top_bar;
 mod values;
 mod views;
 
+use crate::bots::origin::Filer;
 use crate::desktop::Desktop;
 use crate::desktop::chrome::{Confirm, Overlay, Screen, popup_closing};
 use crate::git_ui::pull_requests::glyph as pr_glyph;
@@ -45,10 +47,11 @@ use logic::{
     busy, closed_note, column, drawn_rows, escape, hidden_by, opens, page_ids, rows, tab_count, ticket_key,
 };
 use selection::{Selection, walk};
-use side::{Extra, Pr, Project, Side};
+use side::{BotChoice, Extra, Pr, Project, Side};
 use std::collections::HashSet;
 use std::sync::Arc;
 use toast::Toast;
+use ui::Face;
 
 const OVERDRAW: f32 = 400.;
 /// Lower bounds on a card's and a list row's height, so the drawn range errs wide.
@@ -67,6 +70,7 @@ pub(crate) enum Layout {
 pub(crate) enum Menu {
     Card { id: String, at: Point<Pixels>, sub: Option<Field> },
     Status { id: String, at: Point<Pixels> },
+    AskBot { id: String, at: Point<Pixels> },
     Display,
     Filter,
     FilterIn(FilterCat),
@@ -112,37 +116,67 @@ impl Message {
 
 pub(crate) enum BoardEvent {
     Changed,
+    /// A ticket was drawn before `Desktop` gathered its extras.
+    WantsExtras,
     OpenMenu(Menu),
     ToggleMenu(Menu),
     CloseMenus,
     OpenFilter(Option<FilterCat>),
-    Pick { id: String, col: Col },
+    Pick {
+        id: String,
+        col: Col,
+    },
     FocusRoot,
     Send(Message),
     Layout(Layout),
     Peek(String),
     Open(String),
-    Action { action: Action, id: String },
+    Action {
+        action: Action,
+        id: String,
+    },
+    AskBot {
+        ticket: String,
+        bot: String,
+    },
     Close(Vec<String>),
     Undo(toast::Undo),
-    SetProps { ids: Vec<String>, change: PropChange },
-    Answer { request: String, decision: Decision },
+    SetProps {
+        ids: Vec<String>,
+        change: PropChange,
+    },
+    Answer {
+        request: String,
+        decision: Decision,
+    },
     Create(composer::Submit),
     Review(Vec<String>),
     LaunchModels(String),
     DetachReviewTicket(usize),
     FinishReview(bool),
-    LoadBranches { surface: Surface, folder: String },
+    LoadBranches {
+        surface: Surface,
+        folder: String,
+    },
     MovePageBack,
     SavePage,
     Comment,
     AttachCommentFiles,
-    DownloadCommentFile { ticket: String, file: i64 },
+    DownloadCommentFile {
+        ticket: String,
+        file: i64,
+    },
     PreviewCommentAttachment(std::path::PathBuf),
     SaveCommentAttachment(std::path::PathBuf),
     Detail(preview::DetailEvent),
-    OpenViewEditor { edit: views::ViewEdit, at: Point<Pixels> },
-    SaveView { edit: views::ViewEdit, update: bool },
+    OpenViewEditor {
+        edit: views::ViewEdit,
+        at: Point<Pixels>,
+    },
+    SaveView {
+        edit: views::ViewEdit,
+        update: bool,
+    },
     Filtered,
     ApplyView(usize),
     RemoveView(usize),
@@ -286,7 +320,7 @@ impl Board {
                 .detail
                 .as_ref()
                 .filter(|last| last.repo.as_ref().is_some_and(|last_repo| Arc::ptr_eq(last_repo, repo)))
-                .map_or_else(|| repo.totals(), |last| last.totals);
+                .map_or_else(|| repo.totals, |last| last.totals);
         }
         self.side = side;
     }
@@ -388,11 +422,11 @@ impl Board {
         self.side.extras.get(&t.id).unwrap_or(&side::NO_EXTRA)
     }
 
-    /// Whether the ticket was asked for last frame; scrolled past what was, it asks for another.
-    fn has_extra(&self, t: &Ticket, window: &mut Window) -> bool {
+    /// Whether the ticket was asked for last frame; scrolled past what was, it asks `Desktop`, which gathers them, for another.
+    fn has_extra(&self, t: &Ticket, cx: &mut Context<Self>) -> bool {
         let found = self.side.extras.contains_key(&t.id);
         if !found {
-            window.request_animation_frame();
+            cx.emit(BoardEvent::WantsExtras);
         }
         found
     }
@@ -417,7 +451,7 @@ impl Board {
                 .collect()
         };
         let menu = match &self.menu {
-            Some(Menu::Card { id, .. } | Menu::Status { id, .. }) => Some(id.as_str()),
+            Some(Menu::Card { id, .. } | Menu::Status { id, .. } | Menu::AskBot { id, .. }) => Some(id.as_str()),
             _ => None,
         };
         let page = self.page.as_ref().and(self.form.picks.values.id.as_deref());
@@ -552,6 +586,11 @@ impl Board {
 impl Desktop {
     pub(crate) fn board_projects(&self, cx: &App) -> Vec<String> {
         self.store.without_scratch(self.projects(cx))
+    }
+
+    pub(crate) fn show_ticket_on_board(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_board(window, cx);
+        self.open_ticket_detail(id, window, cx);
     }
 
     pub(crate) fn open_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -797,9 +836,18 @@ impl Desktop {
                 self.open_pr_composer(window, cx);
             }
             Action::Select | Action::Deselect => self.board.update(cx, |b, _| b.toggle_picked(id)),
-            Action::Priority | Action::Labels | Action::Agent | Action::Project | Action::SetStatus | Action::Separator => {}
+            Action::Priority | Action::Labels | Action::Agent | Action::Project | Action::AskBot | Action::SetStatus | Action::Separator => {}
         }
         cx.notify();
+    }
+
+    /// Hands the ticket to the bot; a refusal comes back as an error toast.
+    fn ask_bot(&mut self, ticket: &str, bot: &str, cx: &mut Context<Self>) {
+        self.close_menus(cx);
+        let (Some(t), Some(b)) = (self.ticket(ticket), self.agents.bots.bot(bot)) else { return };
+        let message = logic::handed_note(t.number, &b.name);
+        self.outbox.local.bot_ticket_hand(bot, ticket);
+        self.board.update(cx, |b, cx| b.toast(message, Vec::new(), cx));
     }
 
     fn ask_delete_ticket(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -818,6 +866,7 @@ impl Desktop {
     pub(crate) fn on_board_event(&mut self, _: &Entity<Board>, ev: &BoardEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             BoardEvent::Changed => self.board_changed(cx),
+            BoardEvent::WantsExtras => {}
             BoardEvent::Filtered => {
                 self.board_changed(cx);
                 self.aim_board_composer(cx);
@@ -857,6 +906,7 @@ impl Desktop {
             BoardEvent::Peek(id) => self.peek_ticket(id.clone(), window, cx),
             BoardEvent::Open(id) => self.open_ticket_detail(id, window, cx),
             BoardEvent::Action { action, id } => self.run_action(*action, id, window, cx),
+            BoardEvent::AskBot { ticket, bot } => self.ask_bot(ticket, bot, cx),
             BoardEvent::Pick { id, col } => {
                 self.outbox.local.board_pick(id, col.key());
                 self.close_menus(cx);
@@ -908,7 +958,8 @@ impl Desktop {
                         number: pr.number,
                         green: pr.checks.failed == 0 && pr.checks.pending == 0 && pr.checks.passed > 0,
                     }),
-                    diff: self.repos.get(&t.worktree).filter(|r| !r.files.is_empty()).map(|r| r.totals()),
+                    diff: self.repos.get(&t.worktree).filter(|r| !r.files.is_empty()).map(|r| r.totals),
+                    filer: Filer::of(t, &self.agents.bots.bots),
                     branch: self.board_tree(t).map(|tree| tree.branch.clone()),
                 };
                 (t.id.clone(), extra)
@@ -925,6 +976,7 @@ impl Desktop {
             })
             .collect();
         let views = &self.store.board_views;
+        let bots = if self.agents.bots_v2_offered() { self.agents.bots.bots.as_slice() } else { &[] };
         Side {
             extras,
             pickable,
@@ -932,6 +984,7 @@ impl Desktop {
             labels: self.store.agents.providers.keys().filter_map(|p| Some((p.clone(), self.store.agents.label(p)?))).collect(),
             installed: agents::providers::IDS.into_iter().filter(|p| self.installed(p)).collect(),
             offered: self.offered(),
+            bots: bots.iter().map(|b| BotChoice { id: b.id.clone(), name: b.name.clone(), face: Face::decode(&b.avatar), paused: b.paused }).collect(),
             views: views.iter().map(|v| v.name.clone()).collect(),
             view_on: b.active_view().or_else(|| views.iter().position(|v| views::view_is_on(v, &b.filters, b.tab))),
             can_save_view: views::can_save_view(views, &b.filters),

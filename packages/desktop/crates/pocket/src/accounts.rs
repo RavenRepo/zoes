@@ -213,6 +213,11 @@ pub(crate) fn listed<'a>(list: &'a [Account], provider: &str) -> impl Iterator<I
     list.iter().filter(move |a| a.provider == provider && !a.pending && !never_signed_in(a))
 }
 
+/// Whether `provider` has accounts on the machine yet none is signed in. An empty list may just not be loaded yet.
+pub(crate) fn signed_out(list: &[Account], provider: &str) -> bool {
+    listed(list, provider).next().is_some() && !listed(list, provider).any(|a| a.signed_in)
+}
+
 /// The listed accounts to choose from: past the ones signing in as a person listed before them, unless `keep` names them.
 pub(crate) fn choices<'a>(list: &'a [Account], provider: &str, keep: &'a [&'a str]) -> impl Iterator<Item = &'a Account> {
     listed(list, provider).filter(move |a| a.same.is_empty() || keep.contains(&a.id.as_str()))
@@ -418,15 +423,15 @@ impl Desktop {
 
     /// Reads the machine's accounts, then, with `usage`, has its pocketd fetch their usage. A failed read keeps what was shown.
     pub(crate) fn check_accounts(&mut self, host: Host, usage: bool, cx: &mut Context<Self>) {
-        let Some(reach) = self.machine(&host) else { return };
+        let Ok(client) = self.start_client(host.as_deref()) else { return };
         if !self.accounts.checking.insert(host.clone()) {
             self.accounts.again.insert(host);
             return;
         }
         let bg = cx.background_executor().clone();
         let ask = move |op: &'static str| {
-            let reach = reach.clone();
-            bg.spawn(async move { daemon::request_to(&endpoint(&reach), &json!({"op": op}), TIMEOUT) })
+            let client = client.clone();
+            bg.spawn(async move { client.accounts(op == "accounts.usage") })
         };
         let take = |host: &Host, reply: Result<Msg, String>, d: &mut Desktop| {
             if let Ok(m) = reply {
@@ -462,7 +467,15 @@ impl Desktop {
 
     /// Reads this Mac's accounts and every connected host's, with their usage.
     pub(crate) fn refresh_accounts(&mut self, cx: &mut Context<Self>) {
-        let online: Vec<Host> = self.fleet.hosts.list.iter().filter(|h| self.fleet.hosts.links.online(&h.id)).map(|h| Some(h.id.clone())).collect();
+        let online: Vec<Host> = self
+            .fleet
+            .hosts
+            .list
+            .iter()
+            .filter(|h| self.fleet.hosts.links.online(&h.id))
+            .map(|h| Some(h.id.clone()))
+            .chain(self.fleet.cloud.reads.keys().filter(|id| !self.space_offline(&crate::spaces::Space::Host((*id).clone()))).map(|id| Some(id.clone())))
+            .collect();
         for host in std::iter::once(None).chain(online) {
             self.check_accounts(host, true, cx);
         }
@@ -638,7 +651,7 @@ impl Desktop {
 mod tests {
     use super::{
         Accounts, BUILT_IN, FLASH_FOR, Flash, Key, Tone, alias, back_at, checked, choices, default_of, device_code, flash_target, in_use, meter, name, on_page,
-        peak, project_picks, screen_lines, session_label, shared, sign_in_link, subline, tags, tone, until,
+        peak, project_picks, screen_lines, session_label, shared, sign_in_link, signed_out, subline, tags, tone, until,
     };
     use chrono::Utc;
     use daemon::Account;
@@ -651,6 +664,15 @@ mod tests {
 
     fn account(provider: &str, id: &str) -> Account {
         Account { id: id.into(), provider: provider.into(), email: format!("{id}@x.com"), signed_in: true, ..Default::default() }
+    }
+
+    #[test]
+    fn a_harness_is_signed_out_only_when_its_accounts_are_listed_and_none_is_signed_in() {
+        let out = Account { signed_in: false, ..account("claude", "a") };
+        assert!(signed_out(std::slice::from_ref(&out), "claude"));
+        assert!(!signed_out(&[out.clone(), account("claude", "b")], "claude"));
+        assert!(!signed_out(&[], "claude"), "nothing listed yet says nothing");
+        assert!(!signed_out(&[out], "codex"));
     }
 
     fn window(percent: f64, resets_at: i64) -> Option<Window> {

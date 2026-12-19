@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [features]
 capture = ["gpui-kit/test-support"]
+# The in-app browser on Linux, in Chromium (CEF); see crates/web.
+cef = ["web/cef", "agents/browser", "dep:gpui-fast-wgpu"]
 
 [dependencies]
 agents.workspace = true
@@ -24,9 +26,12 @@ gpui-kit.workspace = true
 handoff.workspace = true
 hosts.workspace = true
 ignore.workspace = true
-image = { workspace = true, features = ["tiff"] }
+html5ever = "0.27"
+image = { workspace = true, features = ["tiff", "ico"] }
 keys.workspace = true
 noise.workspace = true
+markup5ever_rcdom = "0.3"
+percent-encoding.workspace = true
 petname.workspace = true
 project.workspace = true
 qrcode.workspace = true
@@ -45,14 +50,20 @@ tree-sitter-swift.workspace = true
 tree-sitter-vue-next.workspace = true
 ttf-parser.workspace = true
 ui.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+updater.workspace = true
+url.workspace = true
 web.workspace = true
 workspace.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui-fast-wgpu = { workspace = true, optional = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
-objc2-app-kit = { workspace = true, features = ["NSEvent", "NSGraphics"] }
+objc2-app-kit = { workspace = true, features = ["NSEvent", "NSGraphics", "NSWindow"] }
 block2.workspace = true
-objc2-foundation = { workspace = true, features = ["NSBundle", "NSError", "NSFileManager", "NSURL"] }
+objc2-foundation = { workspace = true, features = ["NSBundle", "NSDistributedNotificationCenter", "NSNotification", "NSError", "NSFileManager", "NSURL"] }
 objc2-user-notifications = "0.3"
 
 [lints]

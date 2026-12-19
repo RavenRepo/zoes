@@ -4,7 +4,7 @@ use agents::locals::Local;
 use agents::{Decision, Event, McpAction, Outbox, Summary};
 use daemon::{Daemon, Info, Msg};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 /// The desktop's id for terminal `theirs` on host `host`.
@@ -155,6 +155,21 @@ pub fn tag_event(host: &str, ev: &mut Event) -> bool {
         | Event::McpActFailed { agent, .. }
         | Event::RemoteControl { agent, .. } => t(agent),
         Event::Queue { agent, .. } | Event::QueueFailed { agent, .. } => t(agent),
+        Event::Checkpoints { agent, turns } => {
+            t(agent);
+            turns.iter_mut().for_each(|turn| turn.top = crate::place(host, &turn.top));
+        }
+        Event::Checkpoint { agent, turn } => {
+            t(agent);
+            turn.top = crate::place(host, &turn.top);
+        }
+        Event::RewindPreview { agent, .. } | Event::Rewound { agent, .. } => t(agent),
+        Event::Setup(setup) => {
+            t(setup.request_mut());
+            if let agents::setup::Setup::Done { path, .. } = setup {
+                *path = crate::place(host, path);
+            }
+        }
         Event::Delegations { agent, items } => {
             t(agent);
             items.iter_mut().for_each(|d| tag_delegation(host, d));
@@ -181,6 +196,8 @@ pub fn tag_event(host: &str, ev: &mut Event) -> bool {
                 l.project = crate::place(host, &l.project);
             }
         }
+        // Kept under the host, whose Ports panel places each `cwd` itself.
+        Event::Ports(_) => {}
         Event::WorktreeInspected { request, .. } => t(request),
         Event::WorktreeDeleted { request, reply } => {
             t(request);
@@ -190,14 +207,25 @@ pub fn tag_event(host: &str, ev: &mut Event) -> bool {
                 refusal.path = crate::place(host, &refusal.path);
             }
         }
-        Event::Connected { .. } | Event::SettingsFailed(_) | Event::RetitleFailed(_) | Event::Btw { .. } | Event::RegistryFailed(_) => {}
-        Event::Host(_)
+        Event::Connected { .. }
+        | Event::Providers { .. }
+        | Event::SettingsFailed(_)
+        | Event::RetitleFailed(_)
+        | Event::ContextPreview { .. }
+        | Event::Btw { .. }
+        | Event::Suggestion { .. }
+        | Event::RegistryFailed(_)
+        | Event::MoveFailed(_) => {}
+        Event::Workspace(_)
+        | Event::Host(_)
+        | Event::Down
         | Event::Cloud(_)
+        | Event::Boat(_)
+        | Event::AgentLogin(_)
         | Event::Reach(_)
         | Event::PairCode { .. }
         | Event::Paired(_)
         | Event::PairFailed(_)
-        | Event::Providers { .. }
         | Event::Automations { .. }
         | Event::AutomationError(_)
         | Event::Board { .. }
@@ -206,13 +234,36 @@ pub fn tag_event(host: &str, ev: &mut Event) -> bool {
         | Event::BoardComments { .. }
         | Event::BoardCommentFile { .. }
         | Event::BoardPrepared { .. }
-        | Event::Teams(_)
-        | Event::TeamError(_)
+        | Event::PortStopped { .. }
+        | Event::BotList(_)
+        | Event::GroupList(_)
+        | Event::DraftList(_)
+        | Event::BotSkills { .. }
+        | Event::BotMemory { .. }
+        | Event::BotActivity { .. }
+        | Event::BotTasks(_)
+        | Event::BotFile { .. }
+        | Event::BotTimeline { .. }
+        | Event::BotAttachment { .. }
+        | Event::BotMarks { .. }
+        | Event::BotProof(_)
+        | Event::BotLibrary(_)
+        | Event::BotNotice { .. }
+        | Event::BotDone(_)
+        | Event::BotsStopped { .. }
+        | Event::BotError(_)
+        | Event::SimOpened(_)
         | Event::Hosts(_)
         | Event::HostUpdate { .. }
         | Event::HostProgress { .. }
         | Event::HostError { .. }
-        | Event::HostDone(_) => return false,
+        | Event::HostDone(_)
+        | Event::MachineTasks(_)
+        | Event::HostLinks(_)
+        | Event::MachinePolicies(_)
+        | Event::Moves(_)
+        | Event::Browser(_)
+        | Event::Moved(_) => return false,
     }
     true
 }
@@ -223,11 +274,27 @@ pub struct Outboxes {
     /// For what only this Mac's pocketd does: pairing, the phone, automations.
     pub local: Outbox,
     hosts: Arc<Mutex<HashMap<String, Outbox>>>,
+    held_here: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Outboxes {
     pub fn new(local: Outbox) -> Self {
-        Self { local, hosts: Arc::default() }
+        Self { local, hosts: Arc::default(), held_here: Arc::default() }
+    }
+
+    /// The bot home chats on linked hosts: this Mac's pocketd takes their prompts, under their tagged ids, and holds
+    /// them while the host is away.
+    pub fn hold_here(&self, agents: HashSet<String>) {
+        *self.held_here.lock().expect("poisoned") = agents;
+    }
+
+    /// Where a prompt for `agent_id` goes, and the id that pocketd knows it by.
+    fn prompts_to<'a>(&self, agent_id: &'a str) -> (Option<Outbox>, &'a str) {
+        if self.held_here.lock().expect("poisoned").contains(agent_id) {
+            return (Some(self.local.clone()), agent_id);
+        }
+        let (host, theirs) = untag(agent_id);
+        (self.to(host), theirs)
     }
 
     pub fn add(&self, host: &str, outbox: Outbox) {
@@ -304,14 +371,37 @@ impl Outboxes {
         self.by_id(agent_id, |o, id| o.retitle(id));
     }
 
+    /// Route both halves of the transfer to the chat's own service.
+    pub fn preview_context(&self, agent_id: &str, provider: &str, model: &str) -> Option<String> {
+        let (host, id) = untag(agent_id);
+        self.to(host).map(|out| out.preview_context(id, provider, model))
+    }
+
+    pub fn handoff(&self, agent_id: &str, provider: &str, model: &str, revision: &str, body: &str, text: &str) -> Option<String> {
+        let (host, id) = untag(agent_id);
+        self.to(host).map(|out| out.handoff(id, provider, model, revision, body, text))
+    }
+
     /// The request id a refusal names, once sent.
     pub fn prompt(&self, agent_id: &str, text: &str) -> Option<String> {
-        let (host, theirs) = untag(agent_id);
-        self.to(host).map(|out| out.prompt(theirs, text))
+        let (out, theirs) = self.prompts_to(agent_id);
+        out.map(|out| out.prompt(theirs, text))
     }
 
     pub fn interrupt(&self, agent_id: &str) {
         self.by_id(agent_id, |o, id| o.interrupt(id));
+    }
+
+    pub fn checkpoints(&self, agent_id: &str) {
+        self.by_id(agent_id, |o, id| o.checkpoints(id));
+    }
+
+    pub fn rewind_preview(&self, agent_id: &str, item_seq: i64) {
+        self.by_id(agent_id, |o, id| o.rewind_preview(id, item_seq));
+    }
+
+    pub fn rewind(&self, agent_id: &str, item_seq: i64, files: bool) {
+        self.by_id(agent_id, |o, id| o.rewind(id, item_seq, files));
     }
 
     pub fn send_now(&self, agent_id: &str) {
@@ -344,8 +434,15 @@ impl Outboxes {
 
     /// The request id a refusal names, once sent.
     pub fn prompt_queued(&self, agent_id: &str, text: &str) -> Option<String> {
-        let (host, theirs) = untag(agent_id);
-        self.to(host).map(|out| out.prompt_queued(theirs, text))
+        let (out, theirs) = self.prompts_to(agent_id);
+        out.map(|out| out.prompt_queued(theirs, text))
+    }
+
+    /// The request id a refusal names, once sent. A reply to a chat on the same host names it as that host does.
+    pub fn prompt_bot(&self, agent_id: &str, text: &str, queue: bool, reply_to: Option<(&str, &str)>, files: &[String]) -> Option<String> {
+        let (out, theirs) = self.prompts_to(agent_id);
+        let reply_to = reply_to.map(|(agent, item)| (if theirs == agent_id { agent } else { untag(agent).1 }, item));
+        out.map(|out| out.prompt_bot(theirs, text, queue, reply_to, files))
     }
 
     pub fn queue_list(&self, agent_id: &str) {
@@ -375,6 +472,11 @@ impl Outboxes {
         }
     }
 
+    /// Asks host's pocketd which agents it finds, after it reads its login shell again; false while its channel isn't open.
+    pub fn host_providers_fresh(&self, host: &str) -> bool {
+        self.to(Some(host)).map(|out| out.providers_fresh()).is_some()
+    }
+
     pub fn mcp(&self, agent_id: &str) {
         self.by_id(agent_id, |o, id| o.mcp(id));
     }
@@ -393,8 +495,17 @@ impl Outboxes {
         self.to(host).map(|out| out.btw(theirs, question))
     }
 
+    pub fn suggest(&self, agent_id: &str) -> Option<String> {
+        let (host, theirs) = untag(agent_id);
+        self.to(host).map(|out| out.suggest(theirs))
+    }
+
     pub fn resolve(&self, request_id: &str, decision: Decision) {
         self.by_id(request_id, |o, id| o.resolve(id, decision));
+    }
+
+    pub fn allow_with(&self, request_id: &str, option: &str) {
+        self.by_id(request_id, |o, id| o.allow_with(id, option));
     }
 
     pub fn answer(&self, request_id: &str, answers: &HashMap<String, String>) {
@@ -433,12 +544,36 @@ impl Outboxes {
         self.to(host).map(|out| send(&out, path)).is_some()
     }
 
+    pub fn project_ignored(&self, key: &str, id: &str) -> bool {
+        self.by_path(key, |o, path| o.project_ignored(id, path))
+    }
+
     pub fn project_add(&self, key: &str, repo: Option<&Value>) -> bool {
         self.by_path(key, |o, path| o.project_add(path, repo))
     }
 
     pub fn project_remove(&self, key: &str) -> bool {
         self.by_path(key, |o, path| o.project_remove(path))
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the machine it goes to, then the fields of one project.setup message")]
+    pub fn project_setup(&self, machine: &str, request: &str, origin: &str, path: &str, branch: &str, bundle: Option<&str>, files: Option<&str>) -> bool {
+        let host = Some(machine).filter(|m| !m.is_empty());
+        let Some(out) = self.to(host) else { return false };
+        out.project_setup(request, origin, path, branch, bundle, files);
+        true
+    }
+
+    pub fn project_setup_cancel(&self, machine: &str, request: &str) -> bool {
+        let Some(out) = self.to(Some(machine).filter(|m| !m.is_empty())) else { return false };
+        out.project_setup_cancel(request);
+        true
+    }
+
+    pub fn project_setup_check(&self, machine: &str, request: &str, origin: &str) -> bool {
+        let Some(out) = self.to(Some(machine).filter(|m| !m.is_empty())) else { return false };
+        out.project_setup_check(request, origin);
+        true
     }
 
     pub fn project_set(&self, key: &str, repo: &Value) -> bool {
@@ -603,6 +738,7 @@ mod tests {
         assert!(matches!(unstopped, Event::InterruptFailed { agent, .. } if agent == "devbox/a1"));
 
         assert!(!tag_event("devbox", &mut Event::Paired("iPhone".into())));
+        assert!(tag_event("devbox", &mut Event::Providers { providers: Vec::new() }), "a host's agents are its own to report");
     }
 
     #[test]
@@ -672,6 +808,42 @@ mod tests {
         assert!(matches!(page, Event::Page { items, .. } if items[0].child_ids == ["devbox/a2"]));
     }
 
+    #[test]
+    fn a_hosts_ports_are_listed_under_it() {
+        let port = agents::ports::Port { pid: 7, port: 5173, cwd: "/home/me/app".into(), ..Default::default() };
+        let mut ports = Event::Ports(vec![port]);
+        assert!(tag_event("devbox", &mut ports));
+        let mut all = agents::Agents::default();
+        all.apply_from(Some("devbox"), ports);
+        assert_eq!((all.ports["devbox"][0].port, all.ports["devbox"][0].cwd.as_str()), (5173, "/home/me/app"));
+    }
+
+    #[test]
+    fn a_hosts_checkpoints_name_its_chat_by_the_tagged_id_and_its_work_tree_under_the_host() {
+        let turn = || agents::checkpoints::Turn { item_seq: 4, top: "/home/me/app".into(), ..Default::default() };
+        let mut listed = Event::Checkpoints { agent: "a1".into(), turns: vec![turn()] };
+        assert!(tag_event("devbox", &mut listed));
+        assert!(matches!(listed, Event::Checkpoints { agent, turns } if agent == "devbox/a1" && turns[0].top == "//devbox/home/me/app"));
+        let mut one = Event::Checkpoint { agent: "a1".into(), turn: turn() };
+        assert!(tag_event("devbox", &mut one));
+        assert!(matches!(one, Event::Checkpoint { agent, turn } if agent == "devbox/a1" && turn.top == "//devbox/home/me/app"));
+        let mut failed = Event::Rewound { agent: "a1".into(), rewound: Err("No checkpoint".into()) };
+        assert!(tag_event("devbox", &mut failed));
+        assert!(matches!(failed, Event::Rewound { agent, .. } if agent == "devbox/a1"));
+    }
+
+    #[test]
+    fn a_rewind_of_a_hosts_chat_reaches_that_host_with_its_own_id() {
+        let (out, here, there) = outboxes();
+        out.checkpoints("devbox/a1");
+        out.rewind_preview("devbox/a1", 4);
+        out.rewind("devbox/a1", 4, true);
+        let sent: Vec<Value> = there.try_iter().collect();
+        assert_eq!(sent.iter().map(|m| m["agentId"].clone()).collect::<Vec<_>>(), [json!("a1"), json!("a1"), json!("a1")]);
+        assert_eq!((sent[2]["type"].clone(), sent[2]["itemSeq"].clone(), sent[2]["files"].clone()), (json!("checkpoint.rewind"), json!(4), json!(true)));
+        assert!(here.try_iter().next().is_none());
+    }
+
     fn outboxes() -> (Outboxes, std::sync::mpsc::Receiver<Value>, std::sync::mpsc::Receiver<Value>) {
         let (local, here) = std::sync::mpsc::channel();
         let (host, there) = std::sync::mpsc::channel();
@@ -737,7 +909,7 @@ mod tests {
 
     #[test]
     fn a_hosts_registry_list_names_its_projects_and_worktrees_under_the_host() {
-        let project = agents::registry::Project { id: "p1".into(), path: "/home/me/app".into(), repo: json!({}) };
+        let project = agents::registry::Project { id: "p1".into(), path: "/home/me/app".into(), repo: json!({}), ..Default::default() };
         let mut list = Event::Registry(agents::registry::List { projects: vec![project], tracked: vec!["/home/me/wt/fox".into()], ..Default::default() });
         assert!(tag_event("devbox", &mut list));
         let Event::Registry(list) = list else { unreachable!() };
@@ -745,6 +917,18 @@ mod tests {
             (list.projects[0].path.as_str(), list.projects[0].id.as_str(), list.tracked[0].as_str()),
             ("//devbox/home/me/app", "p1", "//devbox/home/me/wt/fox")
         );
+    }
+
+    #[test]
+    fn context_and_prompt_use_only_the_chats_host() {
+        let (out, here, there) = outboxes();
+        out.preview_context("devbox/a1", "opencode", "model");
+        out.handoff("devbox/a1", "opencode", "model", "r1", "edited", "next");
+        let sent: Vec<Value> = there.try_iter().collect();
+        assert_eq!(sent[0]["agentId"], "a1");
+        assert_eq!(sent[1]["contextText"], "edited");
+        assert!(out.preview_context("offline/a1", "claude", "opus").is_none());
+        assert!(here.try_iter().next().is_none());
     }
 
     #[test]
@@ -757,5 +941,16 @@ mod tests {
         assert_eq!((&sent[0]["type"], &sent[0]["agentId"], &sent[0]["text"]), (&json!("agent.prompt"), &json!("a1"), &json!("hi")));
         assert_eq!((&sent[1]["type"], &sent[1]["agentId"]), (&json!("agent.interrupt"), &json!("a1")));
         assert_eq!(here.try_iter().next().unwrap()["agentId"], "a2");
+    }
+
+    #[test]
+    fn a_prompt_to_a_bots_home_on_a_host_goes_to_this_mac_under_its_tagged_id() {
+        let (out, here, there) = outboxes();
+        out.hold_here(["devbox/a9".to_string()].into());
+        out.prompt("devbox/a9", "hi");
+        out.prompt_queued("devbox/a9", "next");
+        out.interrupt("devbox/a9");
+        assert_eq!(here.try_iter().map(|m| m["agentId"].clone()).collect::<Vec<_>>(), [json!("devbox/a9"), json!("devbox/a9")]);
+        assert_eq!(there.try_iter().map(|m| m["type"].clone()).collect::<Vec<_>>(), [json!("agent.interrupt")]);
     }
 }

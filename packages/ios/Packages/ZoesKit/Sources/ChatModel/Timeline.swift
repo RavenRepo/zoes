@@ -1,3 +1,4 @@
+import Foundation
 import Wire
 
 /// Folds pocketd timeline items, in seq order, into turns:
@@ -152,6 +153,8 @@ func step(_ t: inout Transcript, _ tools: inout [String: (Int, Int)], _ item: Ti
         t.turns[t.turns.count - 1].blocks.append(block)
         tools[id] = (t.turns.count - 1, t.turns[t.turns.count - 1].blocks.count - 1)
         return id
+    case .assistant(let text) where isQuietReply(t.turns.last?.prompt, text):
+        break
     default:
         if let block = block(item) {
             open(&t, item)
@@ -159,6 +162,17 @@ func step(_ t: inout Transcript, _ tools: inout [String: (Int, Int)], _ item: Ti
         }
     }
     return nil
+}
+
+/// What pocketd's wake prompt says to open a reply with when it found nothing (automation.QuietAsk).
+private let quietAsk = "starts with \u{201C}Quiet:\u{201D}"
+
+/// Whether `reply` is the one-line "Quiet: <why>" a wake that reports only when it found something was asked for: the
+/// answer to a prompt that asked for it, which the chat keeps out of sight and Activity keeps.
+func isQuietReply(_ prompt: Message?, _ reply: String) -> Bool {
+    guard let prompt, prompt.text.contains(quietAsk) else { return false }
+    let line = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+    return line.lowercased().hasPrefix("quiet:") && !line.contains(where: \.isNewline)
 }
 
 func toolId(_ item: TimelineItem, _ call: Wire.ToolCall) -> String {
@@ -209,8 +223,8 @@ func block(_ item: TimelineItem) -> Block? {
     case .tasks(let tasks):
         return .todos(id: item.id, todos: tasks.map { Todo(text: $0.text, status: todoStatus($0.status)) })
     case .compact(let trigger): return .compacted(id: item.id, auto: trigger == "auto")
-    case .notice(_, let error?) where !error.isEmpty: return .notice(message(error), error: true)
-    case .notice(let text?, _) where !blank(text): return .notice(message(text), error: false)
+    case .notice(_, let error?, _, _) where !error.isEmpty: return .notice(message(error), error: true)
+    case .notice(let text?, _, _, _) where !blank(text): return .notice(message(text), error: false)
     default: return nil
     }
 }
@@ -234,7 +248,20 @@ func call(_ id: String, _ item: TimelineItem, _ c: Wire.ToolCall) -> Call {
         case .error: .failed
         default: .running
         }
-    return Call(id: id, name: name, kind: kind(name, c.detail), status: status, output: c.output, durationMs: c.durationMs, at: item.ts)
+    var kind = kind(name, c.detail)
+    if case .page(let title, let html, _) = kind { kind = .page(title: title, html: html, path: pagePath(c.output)) }
+    return Call(id: id, name: name, kind: kind, status: status, output: c.output, durationMs: c.durationMs, at: item.ts)
+}
+
+/// Whether `name` is Zoes's `html_render`, as Claude and Codex name a tool of its MCP server. Transcripts from before the rename call the server `anywhere`.
+func rendersHTML(_ name: String) -> Bool {
+    ["mcp__zoes__html_render", "zoes.html_render", "mcp__anywhere__html_render", "anywhere.html_render"].contains(name)
+}
+
+/// The file `html_render` kept its page in, from its output.
+func pagePath(_ output: String?) -> String {
+    guard let data = output?.data(using: .utf8), let json = try? JSONDecoder().decode(JSONValue.self, from: data) else { return "" }
+    return json["path"]?.string ?? ""
 }
 
 func kind(_ name: String, _ d: ToolDetail) -> ToolKind {
@@ -254,6 +281,7 @@ func kind(_ name: String, _ d: ToolDetail) -> ToolKind {
     if name == "AskUserQuestion" { return .question(questions(input)) }
     if name == "WebFetch" { return .fetch(url: input["url"]?.string ?? "") }
     if name == "WebSearch" { return .search(query: input["query"]?.string ?? "") }
+    if rendersHTML(name) { return .page(title: input["title"]?.string ?? "", html: input["html"]?.string ?? "", path: "") }
     if input == .null { return .other(input: "", description: description) }
     return .other(input: pretty(input), description: description)
 }

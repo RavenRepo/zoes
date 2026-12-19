@@ -3,11 +3,16 @@
 // The chat scenario's agent starts with the items of chat/$FIXTURE_CHAT.json (default every-tool-kind), or subagent-<rows>;
 // prompting it "/fixture <name>" plays chat/<name>.json, perf-<items> (perf-1200, perf-5000), the "permission"/"question" ask,
 // "exit" (the agent closes), "clear" (a new conversation, as after /clear), "restart" (pocketd restarts mid-turn), "stream-code" (a reply whose code block streams in over 4.5s)
+// "browser" (3s later the agent drives the desktop's browser through a demo page for 40s, as browser_open, _snapshot and _act do;
+// "browser-dark" does the same on a dark version of the page),
 // or "delegate" (the agent hands three sessions to others: they appear under it, one asks "Which test runner?", one finishes, one fails, and pocketd tells the chat of each).
 // FIXTURE_CHILD_ASK=1: the session that asks also asks to run a long Bash command, so its chat shows the permission card.
 // FIXTURE_DELEGATE_WAKE=1: each delivery wakes the agent into a short reply, as pocketd does, and the session that asked finishes last, waking it to sum all three up.
 // FIXTURE_REMOTE_ON=1 starts the chat agent with Remote Control already on in its summary.
+// FIXTURE_CHECKPOINTS=1 speaks checkpoint.v1 for the chat agent: each of its prompts started a turn, kept as two real commits in its
+// worktree; a preview says what going back would put back, and a rewind takes the timeline back to before the prompt.
 // A prompt sent with the queue mode while the agent works waits in pocketd's queue (queue.list, queue.update, edit, cancel, reorder, send_now) and runs once the turn ends; a Stop holds it.
+// Offers suggest.v1: agent.suggest answers "Commit it and open a PR.", or $FIXTURE_SUGGEST when set ("" for no guess), after $FIXTURE_SUGGEST_MS (default 0).
 // FIXTURE_RETITLE=1 offers names.v1 and retitle.v1: agent.retitle names the agent's worktree "Regenerated title", or answers $FIXTURE_RETITLE_ERROR as its refusal.
 // FIXTURE_NO_ORCHESTRATOR=1 leaves out the orchestrator capability, as an older pocketd does: the desktop then holds sends to a busy agent itself.
 // pocketd links two SSH hosts: devbox (online, 1.4.2) and 10.0.4.12 (pocketd stopped there). Reconnecting 10.0.4.12 finds it refusing the
@@ -18,6 +23,11 @@
 // FIXTURE_FAILED_ERROR=<text> is the error a failed session ends with, in place of "exit 1".
 // FIXTURE_INSPECT_MS=<ms> delays each worktree.inspect reply, as git over a big tree does.
 // FIXTURE_NO_AUTOMATIONS=1 sends no automations and no runs, as on a first launch.
+// Voice dictation: voice.check succeeds and voice.stop answers $FIXTURE_VOICE_TEXT (default "Refactor the login handler to use OAuth"),
+// voice.start after $FIXTURE_VOICE_START_MS (default 300). FIXTURE_VOICE=off fails the check as a machine without a Claude.ai login does;
+// FIXTURE_VOICE=fail fails voice.start as a silent microphone does. Each voice op is logged to pocketd-frames-voice.jsonl.
+// FIXTURE_FIRST_RUN=greeted (with FIXTURE_BOTS_V2): new bot Scout answered its kickoff with only a greeting. =asked: Scout
+// greeted in its owner's language and asks, with AskUserQuestion, what to help with, offering what the owner's sessions show.
 // FIXTURE_NO_HOSTS=1 leaves out hosts.v1, as a pocketd older than the hosts move, with devbox saved in desktop.json.
 // FIXTURE_HOST_FILES=1 runs devbox's own pocketd on its socket, answering status, the file reads the host finder makes, file writes and git in its
 // repositories; devbox's app-ios is a project, the twin of this Mac's, and 10.0.4.12 (retrying) holds one called api.
@@ -26,6 +36,7 @@
 // FIXTURE_HOST_AGENTS=1 (with FIXTURE_HOST_FILES) also serves devbox's agent websocket, logged to pocketd-frames-devbox-ws.jsonl: a create there
 // starts an agent and echoes its prompt. devbox lists no terminals, so its chat doesn't open.
 // FIXTURE_HOST_LOCALS=1 (with FIXTURE_HOST_AGENTS) has devbox's pocketd keep Locals (locals.v1): it lists them and makes, renames and deletes them.
+// FIXTURE_CHAT=host-images (with FIXTURE_ONE_SIDEBAR and FIXTURE_MOVE=moved) gives the session on devbox a chat whose images are only there.
 // FIXTURE_HOST_WRITE_FAILS=1 refuses each file written to devbox's attachments folder.
 // FIXTURE_HOST_GH=1 (with FIXTURE_HOST_FILES) gives devbox's app-ios a worktree, app-ios-login on fix/login, whose PR #42 only devbox's
 // `gh` account `work` can see, and app-ios has `work` chosen; its active account, `me`, can't see acme/app-ios.
@@ -41,6 +52,12 @@
 // FIXTURE_HANDOFF_PROVIDER=<agent> runs it on that agent instead.
 // FIXTURE_HANDOFF_WINDOWS=1 has devbox report Windows; FIXTURE_HANDOFF_OUTDATED=1 leaves fs.append and the portable ops out of its caps.
 // FIXTURE_EXTRA_HOSTS=n adds n more hosts, box-1…box-n, all retrying.
+// FIXTURE_BOAT=off|on speaks boat.v1 with the Boat account disconnected or connected, and lists cloud-1, a Boat machine asleep.
+// boat.signin answers a URL and signs in a moment later; boat.create and host.wake come online after a moment through waking.
+// FIXTURE_BOAT_DELETE=fail refuses host.remove of a Boat machine, as Boat does while it can't delete the sandbox.
+// FIXTURE_MOVE_RUN=1 carries a session.move to devbox through packing, sending and opening to moved, as pocketd does: while it
+// opens, devbox lists the worktree /home/dev/.zoes/worktrees/app-android/move-<id>, and once moved starts "moved" there.
+// FIXTURE_MOVE_REFUSE=<reason> refuses every session.move with that reason, as pocketd does when it can't find the session.
 // FIXTURE_HOST_STATUS_FAILS=n refuses devbox's first n status asks, as a pocketd still starting does.
 // This Mac and devbox answer `stats` with readings a second apart however fast they're asked: devbox runs hot (CPU near 90%, memory
 // past 80%, /data 84% full); This Mac alone has a GPU, a battery and apps' energy. FIXTURE_STATS_OLD=1 leaves stats.v1 out of devbox's caps, as a pocketd too old to report metrics.
@@ -48,11 +65,15 @@
 // reads as the design's M3 Pro and the account holds a1-free.
 // FIXTURE_FIRST_LAUNCH=<unix seconds> saves that first launch in desktop.json; three days back makes the sidebar ask for a star.
 // FIXTURE_BACKGROUND=<image path> saves it as the background image in desktop.json.
+// FIXTURE_IGNORED=n speaks project-ignored.v1: project.ignored.list answers .env and n ignored logs, for the ignored-files list of Add to and Move.
 // FIXTURE_REGISTRY=1 speaks registry.v2: pocketd sends registry.list with the scenario's repos plus app-extra, a clone desktop.json doesn't
 // list, and answers project.*, worktree.track and settings.shared; devbox (with FIXTURE_HOST_AGENTS) sends an empty list.
 // FIXTURE_THREAD=1 (with FIXTURE_REGISTRY) lists ~/.anywhere/sessions/dainty-skink, a thread's folder another desktop made, so
 // desktop.json doesn't mark it, with a Claude session in it.
 // FIXTURE_THREAD_NAME=<name> names that folder instead.
+// FIXTURE_BACK_HOST=1 (with FIXTURE_ONE_SIDEBAR, FIXTURE_REGISTRY, FIXTURE_HOST_AGENTS) has devbox list the thread calm-river until project.remove,
+// and desktop.json hold it and devbox's worktree search-all as deleted while devbox was away.
+// FIXTURE_LOST_HOST=1 leaves desktop.json two threads, savvy-crane and calm-river, on a machine nothing lists any more.
 // FIXTURE_LOOSE=1 runs a Claude session in ~/Downloads and a shell in ~/notes, folders no project holds.
 // FIXTURE_EXPIRED=1 adds two Claude accounts whose login expired: one never read, one with stale usage.
 // FIXTURE_ONE_ACCOUNT=1 lists only the built-in Claude login.
@@ -78,7 +99,7 @@ import { createConnection, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 
 // In the order every list shows them, as agents::providers::ALL holds them.
-const PROVIDER_IDS = ["claude", "codex", "cursor", "grok", "opencode", "pi", "omp", "fx", "hermes", "antigravity"] as const;
+const PROVIDER_IDS = ["claude", "codex", "cursor", "grok", "opencode", "pi", "omp", "fx", "hermes", "antigravity", "copilot", "kimi", "cline", "vibe"] as const;
 type Provider = (typeof PROVIDER_IDS)[number];
 type Agent = {
   id: string; title: string; provider: Provider; repo: string; branch?: string;
@@ -161,6 +182,11 @@ SCENARIOS.activity = { ...SCENARIOS.sessions, agents: SCENARIOS.sessions.agents.
 SCENARIOS.restored = { ...SCENARIOS.sessions, agents: SCENARIOS.sessions.agents.map((a) => ({ ...a, restore: RESTORED[a.id] })) };
 
 const [name, arg] = process.argv.slice(2);
+const ONE_SIDEBAR = !!process.env.FIXTURE_ONE_SIDEBAR;
+if (ONE_SIDEBAR) {
+  process.env.FIXTURE_HOST_FILES = "1";
+  process.env.FIXTURE_HOST_AGENTS = "1";
+}
 if (process.env.FIXTURE_HANDOFF) (process.env.FIXTURE_HOST_FILES = "1"), (process.env.FIXTURE_HOST_AGENTS = "1");
 const scenario = SCENARIOS[name];
 if (!scenario || !arg) throw new Error(`usage: bun fixture.ts <${Object.keys(SCENARIOS).join("|")}> <dir>`);
@@ -183,6 +209,13 @@ function write(path: string, text: string) {
   writeFileSync(path, text);
 }
 // FIXTURE_CHANGED=n changes n more files across 40 folders in the first repo's first worktree, the size of a big refactor.
+// FIXTURE_BOT_MEMORY=1: the captain's home chat holds the owner's correction and its suggest_memory call, whose card the lesson draft draws.
+const LESSON_CHAT = () => stamp("fix", [
+  { id: "fix-m1", kind: "user", text: "no, never merge even when CI is green" },
+  { id: "fix-m2", kind: "assistant", text: "Understood. I'll suggest keeping that." },
+  { id: "fix-m3", kind: "tool", call: { toolUseId: "tu-fix-m3", name: "mcp__zoes__suggest_memory", detail: { kind: "other", input: {} }, status: "ok", output: '{"draftId":"drf_mem1","status":"open"}', durationMs: 40 } },
+  { id: "fix-m4", kind: "result", ok: true, durationMs: 2_000 },
+] as Item[]);
 const CHANGED = Number(process.env.FIXTURE_CHANGED ?? 0);
 const changedFile = (i: number) => `src/gen/m${i % 40}/f${i}.ts`;
 const lines = (tag: string, n: number) => Array.from({ length: n }, (_, i) => `export const ${tag}${i} = ${i};`).join("\n") + "\n";
@@ -197,8 +230,9 @@ for (const r of [...scenario.repos, ...(process.env.FIXTURE_REGISTRY ? ["app-ext
   git(p, "config", "user.email", "dev@example.com");
   for (const a of scenario.agents.filter((a) => a.repo === r)) for (const [f, , removed] of a.diff ?? []) write(join(p, f), lines("base", removed + 10));
   write(join(p, "README.md"), `# ${r}\n`);
-  // FIXTURE_PREVIEWS=1 adds a markdown file with a mermaid diagram and a PNG to the first repo, for previewing.
+  // FIXTURE_PREVIEWS=1 adds a markdown file with a mermaid diagram, a PNG and an HTML page to the first repo, for previewing.
   if (process.env.FIXTURE_PREVIEWS && r === scenario.repos[0]) {
+    write(join(p, "docs/page.html"), '<body style="margin:0;height:100vh;background:linear-gradient(135deg,#3b82f6,#a855f7)"></body>\n');
     write(join(p, "docs/diagram.md"), "# Flow\n\n```mermaid\nflowchart LR\n  A[Start] --> B[Build]\n  B --> C[Ship]\n```\n\nAfter the diagram.\n");
     writeFileSync(join(p, "docs/logo.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEklEQVR4nGP4z8DwH4YZRgUBAEZbCf8w0yX9AAAAAElFTkSuQmCC", "base64"));
   }
@@ -260,6 +294,7 @@ if (process.env.FIXTURE_HANDOFF) {
 
 type Item = { id: string; kind: string; [k: string]: unknown };
 const CHAT_AGENT = "parser";
+const CHECKPOINTS = !!process.env.FIXTURE_CHECKPOINTS;
 const perf = (items: number): Item[] =>
   Array.from({ length: items / 8 }, (_, t) => {
     const long = t % 5 === 0 ? Array.from({ length: 12 }, (_, s) => `## Step ${s + 1}\n\nThe fold groups consecutive tool calls so the transcript reads as a conversation.\n\n- one row per block\n- code in \`mono\``).join("\n\n") : "Done: the rows fold as expected.";
@@ -286,7 +321,7 @@ const subagent = (rows: number): Item[] => [
   ...Array.from({ length: rows }, (_, n) => ({ id: `s${n}`, kind: "tool", parentToolUseId: "tu-big", call: { toolUseId: `tu-s${n}`, name: "Read", detail: { kind: "read", path: `src/m${n}.rs` }, status: "ok", durationMs: 10 } })),
 ];
 const chatItems = (name: string): Item[] =>
-  /^perf-\d+$/.test(name) ? perf(Number(name.slice(5))) : /^subagent-\d+$/.test(name) ? subagent(Number(name.slice(9))) : JSON.parse(readFileSync(join(import.meta.dir, "chat", `${name}.json`), "utf8"));
+  /^perf-\d+$/.test(name) ? perf(Number(name.slice(5))) : /^subagent-\d+$/.test(name) ? subagent(Number(name.slice(9))) : JSON.parse(readFileSync(join(import.meta.dir, "chat", `${name}.json`), "utf8").replaceAll("{repo}", join(import.meta.dir, "..", "..")));
 const conversation = process.env.FIXTURE_CONVERSATION;
 const firstChat = chatItems(process.env.FIXTURE_CHAT ?? "every-tool-kind");
 const seqs = new Map<string, number>();
@@ -298,7 +333,9 @@ const stamp = (agentId: string, items: Item[], prefix = "") =>
     // Tool ids too, or a played scenario's calls would update the shown ones that share them.
     const call = it.call as { toolUseId: string } | undefined;
     const tools = prefix && { ...(call && { call: { ...call, toolUseId: prefix + call.toolUseId } }), ...(it.parentToolUseId ? { parentToolUseId: prefix + it.parentToolUseId } : {}) };
-    return { ...it, ...tools, id: prefix + it.id, seq, ts: Date.now() - 60_000 + seq * 100 };
+    // pocketd names an item i<seq>, which a checkpoint's prompt is found by.
+    const id = CHECKPOINTS && agentId === CHAT_AGENT && !prefix ? `i${seq}` : prefix + it.id;
+    return { ...it, ...tools, id, seq, ts: Date.now() - 60_000 + seq * 100 };
   });
 // A chat left on a user item streams its reply; one left mid-turn stays working. A compaction after a result leaves it idle.
 const lastWork = firstChat.findLast((i) => i.kind !== "compact");
@@ -340,7 +377,7 @@ if (process.env.FIXTURE_THREAD) {
 }
 const cwd = (a: Agent) => a.cwd ?? (a.branch ? treePath(a.repo, a.branch) : repoPath(a.repo));
 const status = (a: Agent) => (a.waiting ? "needsYou" : a.failed ? "done" : a.status === "running" ? "working" : "idle");
-const left: Record<Provider, number> = { claude: 62, codex: 41, cursor: 77, grok: 58, opencode: 49, pi: 83, omp: 91, fx: 66, hermes: 35, antigravity: 72 };
+const left: Record<Provider, number> = { claude: 62, codex: 41, cursor: 77, grok: 58, opencode: 49, pi: 83, omp: 91, fx: 66, hermes: 35, antigravity: 72, copilot: 54, kimi: 47, cline: 69, vibe: 58 };
 const summaries = scenario.agents.map((a) => ({
   id: a.id, terminalId: a.id, attached: true, failed: !!a.failed, title: a.title, cwd: cwd(a), provider: (a.id === "fix" && (process.env.FIXTURE_HANDOFF_PROVIDER as Provider)) || a.provider, model: a.model, effort: a.effort, pinned: a.pinned, chatOnly: (!!conversation && a.id === CHAT_AGENT) || !!process.env.FIXTURE_HOST_ONLY || (!!process.env.FIXTURE_HANDOFF_CHAT && a.id === "fix"), status: process.env.FIXTURE_HANDOFF_WORKING && a.id === "fix" ? "working" : status(a), restore: a.restore, activity: a.activity ?? "",
   createdAt: now - (a.ago + 30) * 60_000, updatedAt: now - a.ago * 60_000,
@@ -371,7 +408,7 @@ const paged = (items: { seq: number }[], limit = 200) => {
   const page = items.slice(Math.max(0, items.length - limit));
   return { items: page, hasOlder: page.length < items.length };
 };
-const timeline = (a: Agent) => a.id === CHAT_AGENT ? stamp(a.id, firstChat) : process.env.FIXTURE_HANDOFF && a.id === "fix" ? handoffTurns.map((t, i) => ({ id: `fix-${i}`, seq: i, ts: now - (40 - i) * 60_000, kind: t.kind, text: t.text.replace("<fix>", cwd(a)) })) : turns && a.waiting ? stamp(a.id, asking(a)) : [...(turns && a.failed ? [{ id: `${a.id}-user`, seq: 0, ts: now - (a.ago + 1) * 60_000, kind: "user", text: a.title }] : []), {
+const timeline = (a: Agent) => a.id === CHAT_AGENT || (process.env.FIXTURE_BOT_CHAT && a.id === "split") ? stamp(a.id, firstChat) : process.env.FIXTURE_HANDOFF && a.id === "fix" ? handoffTurns.map((t, i) => ({ id: `fix-${i}`, seq: i, ts: now - (40 - i) * 60_000, kind: t.kind, text: t.text.replace("<fix>", cwd(a)) })) : turns && a.waiting ? stamp(a.id, asking(a)) : [...(turns && a.failed ? [{ id: `${a.id}-user`, seq: 0, ts: now - (a.ago + 1) * 60_000, kind: "user", text: a.title }] : []), {
   id: `${a.id}-result`, seq: 1, ts: now - a.ago * 60_000, kind: "result", ok: !a.failed, error: a.failed ? failedError : "",
   usage: { inputTokens: (100 - left[a.provider]) * 2000, cacheReadTokens: 0 },
 }];
@@ -387,6 +424,7 @@ for (const [i, a] of scenario.agents.entries()) {
 
 const children = scenario.agents.flatMap((a) => (a.children ?? []).map((argv, i) => ({ id: `${a.id}-tab${i}`, parent: a.id, argv, cwd: cwd(a) })));
 const sessions = [
+  ...(ONE_SIDEBAR ? [{ id: "10-0-4-12/holder", cmd: "claude", args: [], cwd: "//10-0-4-12/home/dev/code/app-android-holder" }] : []),
   ...scenario.agents.map((a) => ({ id: a.id, cmd: a.term ?? a.provider, args: [], cwd: cwd(a) })),
   ...children.map((c) => ({ id: c.id, cmd: c.argv[0], args: c.argv.slice(1), cwd: c.cwd })),
   ...(process.env.FIXTURE_LOOSE ? [{ id: "loose-shell", cmd: "/bin/zsh", args: ["-l"], cwd: join(home, "notes") }] : []),
@@ -401,6 +439,15 @@ let cloud: Record<string, unknown> = (process.env.FIXTURE_CLOUD ?? "in") === "in
   : process.env.FIXTURE_CLOUD === "kicked"
     ? { ...CLOUD_OUT, signedOut: { by: "Lena's iPhone", at: nineTwelve } }
     : { ...CLOUD_OUT, ...(process.env.FIXTURE_CLOUD === "failed" && { error: "the api answered 500" }) };
+const CLOUD_SESSIONS = !!process.env.FIXTURE_CLOUD_SESSIONS;
+const cloudPort = 50000 + Math.floor(Math.random() * 10000);
+const cloudToken = "fixture-cloud-token";
+const cloudKey = join(pocket, "cloud.key");
+const cloudCert = join(pocket, "cloud.pem");
+if (CLOUD_SESSIONS) {
+  const made = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", cloudKey, "-out", cloudCert, "-days", "1", "-subj", "/CN=fixture", "-addext", "subjectAltName=IP:127.0.0.1"]);
+  if (made.exitCode !== 0) throw new Error(made.stderr.toString());
+}
 const CLOUD_CODE = { userCode: "WDJ-MJH", verificationUri: "https://api.zoes.app/device", verificationUriComplete: "https://api.zoes.app/device?code=WDJ-MJH", expiresAt: Date.now() + 581_000 };
 // The design's account; with FIXTURE_MACHINES, the Machines design's a1-free beside this Mac.
 const cloudMachines: Record<string, unknown>[] = [
@@ -413,6 +460,10 @@ const cloudMachines: Record<string, unknown>[] = [
         { hostId: "office", name: "office-mini", publicKey: "MFky", addresses: ["100.64.0.14:4518"], updatedAt: Date.now() - 86_400_000, os: "macOS 14.7", lastSeenAt: Date.now() - 3 * 3_600_000, route: "network" },
       ]),
 ];
+if (CLOUD_SESSIONS) cloudMachines.push({
+  hostId: "cloud-runner", name: "cloud-runner", publicKey: Bun.spawnSync(["openssl", "pkey", "-in", cloudKey, "-pubout", "-outform", "DER"]).stdout.toString("base64"),
+  addresses: [`127.0.0.1:${cloudPort}`], updatedAt: Date.now(), route: "network",
+});
 const machinesFrame = (id: string) => JSON.stringify({ type: "cloud.machines", id, machines: cloudMachines, relay: { used: 0, limit: 2 } });
 let cloudDevices = [
   { id: "d1", kind: "desktop", name: CLOUD_NAME, lastSeenAt: Date.now(), current: true },
@@ -425,16 +476,19 @@ const port = 45000 + Math.floor(Math.random() * 5000);
 write(join(pocket, "config.json"), JSON.stringify({ token: "fixture", port }));
 const tracked = [...trees.keys()].map((key) => treePath(...(key.split("\t") as [string, string])));
 const legacyHosts = process.env.FIXTURE_NO_HOSTS ? [{ id: "devbox", name: "devbox", target: { kind: "alias", name: "devbox" } }] : [];
-const hostProjects = process.env.FIXTURE_HANDOFF_UNLISTED ? [] : process.env.FIXTURE_HANDOFF ? handoffHosts.filter((h) => h.clone).map((h) => `//${h.id}${h.home}/code/app-android`) : process.env.FIXTURE_HOST_FILES ? ["//devbox/home/dev/code/app-ios", "//10-0-4-12/home/dev/api"] : [];
+const hostProjects = ONE_SIDEBAR ? ["//devbox/home/dev/code/app-android", "//devbox/home/dev/code/app-ios", "//10-0-4-12/home/dev/code/app-android"] : process.env.FIXTURE_HANDOFF_UNLISTED ? [] : process.env.FIXTURE_HANDOFF ? handoffHosts.filter((h) => h.clone).map((h) => `//${h.id}${h.home}/code/app-android`) : process.env.FIXTURE_HOST_FILES ? ["//devbox/home/dev/code/app-ios", "//10-0-4-12/home/dev/api"] : [];
+if (ONE_SIDEBAR) tracked.push(...(process.env.FIXTURE_BACK_HOST ? [] : ["//devbox/home/dev/code/app-android-search"]), "//10-0-4-12/home/dev/code/app-android-holder");
 if (process.env.FIXTURE_HOST_GH) tracked.push("//devbox/home/dev/code/app-ios-login");
-write(join(pocket, "desktop.json"), JSON.stringify({ agents: process.env.FIXTURE_PROVIDER ? { default: process.env.FIXTURE_PROVIDER } : undefined, projects: [...scenario.repos.map(repoPath), ...hostProjects], children: children.map((c) => [c.id, c.parent]), repos: process.env.FIXTURE_HOST_GH ? { "//devbox/home/dev/code/app-ios": { gh_account: "work" } } : {}, tracked, hosts: legacyHosts, first_launch: process.env.FIXTURE_FIRST_LAUNCH ? Number(process.env.FIXTURE_FIRST_LAUNCH) : undefined, appearance: process.env.FIXTURE_BACKGROUND ? { background: process.env.FIXTURE_BACKGROUND } : undefined }));
+const BACK_THREAD = "/home/dev/.zoes/sessions/calm-river";
+const lostThreads = process.env.FIXTURE_LOST_HOST ? ["savvy-crane", "calm-river"].map((t) => `//5f0c1d9e7a3b2846/home/dev/.zoes/sessions/${t}`) : [];
+write(join(pocket, "desktop.json"), JSON.stringify({ agents: process.env.FIXTURE_PROVIDER ? { default: process.env.FIXTURE_PROVIDER } : undefined, projects: [...scenario.repos.map(repoPath), ...hostProjects, ...lostThreads], scratch: lostThreads, forgotten: process.env.FIXTURE_BACK_HOST ? { [`//devbox${BACK_THREAD}`]: "", "//devbox/home/dev/code/app-android-search": "//devbox/home/dev/code/app-android" } : {}, origins: ONE_SIDEBAR ? Object.fromEntries([...scenario.repos.map(repoPath), ...hostProjects].map(p => [p, `git@github.com:mingo023/${p.split("/").at(-1)}.git`])) : undefined, children: children.map((c) => [c.id, c.parent]), repos: process.env.FIXTURE_HOST_GH ? { "//devbox/home/dev/code/app-ios": { gh_account: "work" } } : process.env.FIXTURE_BOTS_V2 ? Object.fromEntries(scenario.repos.map((r) => [repoPath(r), { name: r }])) : {}, tracked, hosts: legacyHosts, first_launch: process.env.FIXTURE_FIRST_LAUNCH ? Number(process.env.FIXTURE_FIRST_LAUNCH) : undefined, appearance: process.env.FIXTURE_BACKGROUND ? { background: process.env.FIXTURE_BACKGROUND } : undefined }));
 
 // As pocketd's registry: the projects it holds, by path, each with the id it minted.
 const registered = new Map<string, { id: string; repo: Record<string, unknown> }>(
   [...scenario.repos.map(repoPath), join(home, "code", "app-extra"), ...(process.env.FIXTURE_THREAD ? [threadPath] : [])].map((path, i) => [path, { id: `p${i + 1}`, repo: {} }]),
 );
 const registrySettings = { git: { remote: "", commit_all: null, force_with_lease: false }, access: "", worktree_root: "" };
-const registryList = () => JSON.stringify({ type: "registry.list", projects: [...registered].map(([path, p]) => ({ id: p.id, path, repo: p.repo })), tracked, settings: registrySettings });
+const registryList = () => JSON.stringify({ type: "registry.list", projects: [...registered].map(([path, p]) => ({ id: p.id, path, repo: p.repo, ...(ONE_SIDEBAR ? { origin: `git@github.com:mingo023/${path.split("/").at(-1)}.git` } : {}) })), tracked, settings: registrySettings });
 const registryVerb = (f: { type: string; path?: string; repo?: Record<string, unknown>; settings?: typeof registrySettings; tracked?: boolean }) => {
   if (f.type === "project.add" && f.path && !registered.has(f.path)) registered.set(f.path, { id: `p${registered.size + 1}`, repo: f.repo ?? {} });
   else if (f.type === "project.remove" && f.path) registered.delete(f.path);
@@ -446,7 +500,7 @@ const registryVerb = (f: { type: string; path?: string; repo?: Record<string, un
 };
 
 // As pocketd's project.list, read from git when sent: each project's main worktree, then the tracked ones, oldest folder first.
-// The worktrees made for subagents (delegate-*) carry Anywhere's marker but stay out, as pocketd leaves out an agent's.
+// The worktrees made for subagents (delegate-*) carry Zoes's marker but stay out, as pocketd leaves out an agent's.
 const gitOut = (cwd: string, ...args: string[]) => Bun.spawnSync(["git", "-C", cwd, ...args], { env: { ...process.env, HOME: home } }).stdout.toString();
 // A folder that isn't a repository lists as its own main worktree.
 const worktreesOf = (project: string) =>
@@ -460,10 +514,10 @@ const projectList = () => {
   const projects = process.env.FIXTURE_REGISTRY ? [...registered.keys()] : scenario.repos.map(repoPath);
   return JSON.stringify({
     type: "project.list",
-    projects: projects.map((path) => ({
+    projects: [...projects.map((path) => ({
       path,
-      worktrees: worktreesOf(path).filter((w) => w.isMain || tracked.includes(w.path)).map((w) => ({ ...w, createdAt: born(w.path) })).sort((a, b) => +b.isMain - +a.isMain || (a.createdAt ?? 0) - (b.createdAt ?? 0)),
-    })),
+      worktrees: worktreesOf(path).filter((w) => (w.isMain || tracked.includes(w.path)) && ![...moveStates.values()].some(m=>m.state==="moved"&&m.sourceMachine===""&&m.sourcePath===w.path)).map((w) => ({ ...w, createdAt: born(w.path) })).sort((a, b) => +b.isMain - +a.isMain || (a.createdAt ?? 0) - (b.createdAt ?? 0)),
+    })), ...(ONE_SIDEBAR ? [{ path: "//10-0-4-12/home/dev/code/app-android", worktrees: [{ path: "//10-0-4-12/home/dev/code/app-android", branch: "main", isMain: true }, { path: "//10-0-4-12/home/dev/code/app-android-holder", branch: "holder-crash", isMain: false }] }] : [])],
   });
 };
 // worktree.inspect and worktree.delete for this Mac's worktrees, by git; subagents' trees aren't followed.
@@ -484,7 +538,7 @@ const deleteTree = (f: { path: string; deleteBranch?: boolean }) => {
 };
 
 type HostTarget = { kind: "alias"; name: string; port?: number; user?: string } | { kind: "address"; addr: string; port: number; user?: string; keyFile?: string };
-type Host = { id: string; name: string; target: HostTarget; windows?: boolean; socket: string; link: { state: string; version?: string; uptime?: number; failure?: string } };
+type Host = { id: string; name: string; target: HostTarget; windows?: boolean; boat?: string; socket: string; link: { state: string; version?: string; uptime?: number; failure?: string } };
 const hostEntry = (id: string, name: string, target: HostTarget, link: Host["link"]): Host => ({ id, name, target, socket: join(pocket, "hosts", `${id}.sock`), link });
 const ONLINE = { state: "online", version: "1.4.2", uptime: 3 * 86_400 };
 const hosts: Host[] = process.env.FIXTURE_MACHINES ? [
@@ -492,11 +546,50 @@ const hosts: Host[] = process.env.FIXTURE_MACHINES ? [
   { ...hostEntry("pc", "PC", { kind: "address", addr: "100.122.31.113", port: 22, user: "mingogl" }, { state: "connecting" }), windows: true },
   hostEntry("linux", "Linux", { kind: "address", addr: "linux.local", port: 22, user: "mingo" }, ONLINE),
 ] : [
-  hostEntry("devbox", "devbox", { kind: "alias", name: "devbox" }, ONLINE),
-  hostEntry("10-0-4-12", "10.0.4.12", { kind: "address", addr: "10.0.4.12", port: 2222, user: "dev" }, { state: "retrying", failure: "not_running" }),
+  hostEntry("devbox", ONE_SIDEBAR ? "vps" : "devbox", { kind: "alias", name: "devbox" }, ONLINE),
+  hostEntry("10-0-4-12", ONE_SIDEBAR ? "build-box" : "10.0.4.12", { kind: "address", addr: "10.0.4.12", port: 2222, user: "dev" }, { state: "retrying", failure: "not_running" }),
   ...handoffHosts.slice(1).map((h) => hostEntry(h.id, h.id, { kind: "address", addr: h.id === "mac-mini" ? "100.67.254.9" : "gpu.local", port: 22, user: "mingo" }, ONLINE)),
   ...Array.from({ length: Number(process.env.FIXTURE_EXTRA_HOSTS ?? 0) }, (_, i) => hostEntry(`box-${i + 1}`, `box-${i + 1}`, { kind: "alias", name: `box-${i + 1}` }, { state: "retrying", failure: "not_running" })),
+  ...(process.env.FIXTURE_BOAT ? [boatEntry("cloud-1", { state: "asleep" })] : []),
 ];
+function boatEntry(id: string, link: Host["link"]): Host {
+  return { ...hostEntry(id, id, { kind: "address", addr: "203.0.113.7", port: 22, user: "user" }, link), boat: `bx_${id}` };
+}
+const boatAccount = { connected: process.env.FIXTURE_BOAT === "on" };
+const accountFrame = (id: string) =>
+  JSON.stringify({ type: "boat.account", ...(id && { id }), connected: boatAccount.connected, ...(boatAccount.connected && { account: "mingo", plan: "trial", trial: true, balance: 14.8 }) });
+const boatVerb = (ws: Ws, f: { type: string; id: string; hostId: string; name: string }) => {
+  const ack = () => ws.send(JSON.stringify({ type: "ack", id: f.id }));
+  const later = (hostId: string) => setTimeout(() => setLink(ws, hostId, ONLINE), 400);
+  if (f.type === "boat.status") ws.send(accountFrame(f.id));
+  if (f.type === "boat.signin") {
+    ws.send(JSON.stringify({ type: "boat.signin", id: f.id, url: "https://boat.dev/api/boat/oauth2/authorize?fixture=1" }));
+    setTimeout(() => {
+      boatAccount.connected = true;
+      ws.send(accountFrame(""));
+    }, 1500);
+  }
+  if (f.type === "boat.signin.cancel") ack();
+  if (f.type === "boat.disconnect") {
+    boatAccount.connected = false;
+    ws.send(accountFrame(f.id));
+  }
+  if (f.type === "boat.create") {
+    const h = boatEntry(f.name, { state: "waking" });
+    hosts.push(h);
+    pushHost(ws, h, f.id);
+    later(h.id);
+  }
+  if (f.type === "host.wake") {
+    ack();
+    setLink(ws, f.hostId, { state: "waking" });
+    later(f.hostId);
+  }
+  if (f.type === "host.sleep") {
+    ack();
+    setLink(ws, f.hostId, { state: "asleep" });
+  }
+};
 const pushHost = (ws: Ws, h: Host, id?: string) => ws.send(JSON.stringify({ type: "host.update", ...(id && { id }), host: h }));
 const setLink = (ws: Ws, hostId: string, link: Host["link"]) => {
   const h = hosts.find((h) => h.id === hostId);
@@ -519,7 +612,7 @@ const hostVerb = (ws: Ws, f: { type: string; id: string; hostId: string; target:
   }
   if (f.type === "host.retry") {
     ack();
-    if (f.hostId === "10-0-4-12") setLink(ws, f.hostId, { state: "failed", failure: "auth" });
+    if (f.hostId === "10-0-4-12") setLink(ws, f.hostId, { state: "failed", failure: process.env.FIXTURE_RECONNECT ?? "auth" });
   }
   if (f.type === "host.sign_in" && f.password === "hunter2") {
     ack();
@@ -530,7 +623,7 @@ const hostVerb = (ws: Ws, f: { type: string; id: string; hostId: string; target:
     const fail = process.env.FIXTURE_HOST_INSTALL;
     const end =
       fail === "final"
-        ? [{ kind: "error", text: "pocketd here runs from /Applications/Anywhere.app, which an update can't replace; update the Anywhere app on this Mac instead", final: true }]
+        ? [{ kind: "error", text: "pocketd here runs from /Applications/Anywhere.app, which an update can't replace; update the Zoes app on this Mac instead", final: true }]
         : fail === "failed"
           ? [{ kind: "error", text: "pocketd didn't answer after starting" }]
           : [];
@@ -548,6 +641,7 @@ const hostVerb = (ws: Ws, f: { type: string; id: string; hostId: string; target:
   if (f.type === "host.remove") {
     const at = hosts.findIndex((h) => h.id === f.hostId);
     if (at < 0) return ws.send(JSON.stringify({ type: "error", id: f.id, code: "unknown_host", message: "That host isn't added" }));
+    if (process.env.FIXTURE_BOAT_DELETE === "fail" && hosts[at].boat) return ws.send(JSON.stringify({ type: "error", id: f.id, message: "boat: delete sandbox: 503" }));
     ack();
     hosts.splice(at, 1);
     ws.send(JSON.stringify({ type: "host.list", hosts }));
@@ -870,7 +964,7 @@ const ops = (c: Socket, first: Buffer) => {
       const op = JSON.parse(line);
       const reply = (msg: object) => c.write(JSON.stringify(msg) + "\n");
       if (op.op === "list") reply({ ev: "terminals", items: sessions });
-      if (op.op === "status") reply({ ev: "status", status: { os: "darwin", caps: ["stats.v1"] } });
+      if (op.op === "status") reply({ ev: "status", status: { hostId: CLOUD_SESSIONS ? "fixture" : undefined, os: "darwin", caps: ["stats.v1"] } });
       if (op.op === "stats") reply({ ev: "stats", id: op.id, stats: statsReading("here", !!op.procs) });
       if (op.op === "accounts" || op.op === "accounts.usage") reply({ ev: "accounts", accounts: ACCOUNTS, autoSwitch: true });
       if (op.op === "attach") reply({ ev: "snapshot", id: op.id, cols: 140, rows: ROWS, data: Buffer.from(screen(op.id)).toString("base64") });
@@ -879,6 +973,16 @@ const ops = (c: Socket, first: Buffer) => {
         sessions.push({ id, cmd: "/bin/zsh", args: ["-l", "-c", `${op.key} auth login`], cwd: home, signin: true });
         reply({ ev: "spawned", id, text: op.id || "added" });
         announce();
+      }
+      if (typeof op.op === "string" && op.op.startsWith("voice.")) {
+        if (process.env.FIXTURE_LOG) appendFileSync(process.env.FIXTURE_LOG.replace(/\.jsonl$/, "-voice.jsonl"), JSON.stringify(op) + "\n");
+        const voice = process.env.FIXTURE_VOICE;
+        if (op.op === "voice.check")
+          reply(voice === "off" ? { ev: "error", error: "Sign in to Claude Code with a Claude.ai account to use voice" } : { ev: "ok" });
+        else if (op.op === "voice.start")
+          setTimeout(() => reply(voice === "fail" ? { ev: "error", error: "No audio detected from microphone." } : { ev: "ok" }), Number(process.env.FIXTURE_VOICE_START_MS ?? 300));
+        else if (op.op === "voice.stop") reply({ ev: "ok", text: process.env.FIXTURE_VOICE_TEXT ?? "Refactor the login handler to use OAuth" });
+        else reply({ ev: "ok" });
       }
       if (process.env.FIXTURE_LOG && ["input", "resize", "spawn", "close"].includes(op.op))
         appendFileSync(process.env.FIXTURE_LOG.replace(/\.jsonl$/, "-terminals.jsonl"), JSON.stringify({ ...op, ...(op.data && { data: Buffer.from(op.data, "base64").toString("latin1") }) }) + "\n");
@@ -917,6 +1021,12 @@ createServer((c) =>
 ).listen(join(pocket, "pocketd.sock"));
 
 // devbox's folders, by path: a folder holds its names (a trailing / marks one), a file its text.
+// devbox's /home/dev/shots holds the app's pixel icons, the images FIXTURE_CHAT=host-images shows.
+const hostImage = (path = "") => {
+  const name = path.match(/^\/home\/dev\/shots\/(\w+\.png)$/)?.[1];
+  const file = name && join(import.meta.dir, "../../packages/desktop/crates/theme/assets/pixel", name);
+  return file && statSync(file, { throwIfNoEntry: false }) ? readFileSync(file) : undefined;
+};
 const HOST_FILES: Record<string, string[] | string> = {
   "/": ["etc/", "home/", "opt/"],
   "/etc": ["hostname"],
@@ -939,6 +1049,7 @@ const HOST_FILES: Record<string, string[] | string> = {
   "/home/dev/code/app-ios/Package.swift": "// swift-tools-version:5.9\n",
   "/home/dev/code/todo.txt": "try the relay idea\n",
   "/home/dev/code/scratch": ["try.sh"],
+  ...(process.env.FIXTURE_BACK_HOST ? { [BACK_THREAD]: [".git/"] } : {}),
   "/home/dev/code/scratch/try.sh": "#!/bin/sh\necho hi\n",
   "/home/dev/code/api": [".git/", "cmd/", "go.mod"],
   "/home/dev/code/api/.git": ["HEAD", "config"],
@@ -958,6 +1069,12 @@ const HOST_FILES: Record<string, string[] | string> = {
 };
 const HOST_LOGIN = "/home/dev/code/app-ios-login";
 if (process.env.FIXTURE_HOST_GH) Object.assign(HOST_FILES, { [HOST_LOGIN]: [".git", "Sources/"], [`${HOST_LOGIN}/.git`]: [], [`${HOST_LOGIN}/Sources`]: [] });
+if (ONE_SIDEBAR) {
+  HOST_FILES["/home/dev/code/app-android"] = [".git/", "README.md"];
+  HOST_FILES["/home/dev/code/app-android/.git"] = [];
+  HOST_FILES["/home/dev/code/app-android-search"] = [".git/", "README.md"];
+  HOST_FILES["/home/dev/code/app-android-search/.git"] = [];
+}
 const hostEntryOf = (dir: string, name: string) => {
   const folder = name.endsWith("/");
   const path = `${dir === "/" ? "" : dir}/${name.replace(/\/$/, "")}`;
@@ -970,12 +1087,26 @@ const hostGit = ([, , dir, ...args]: string[]) => {
   const run = args.join(" ");
   const at = Math.floor(now / 1000);
   const login = process.env.FIXTURE_HOST_GH && dir.startsWith("/home/dev/code/app-ios") ? `worktree ${HOST_LOGIN}\nHEAD ${"1".repeat(40)}\nbranch refs/heads/fix/login\n\n` : "";
+  if (ONE_SIDEBAR && run.startsWith("worktree list") && dir.startsWith("/home/dev/code/app-android")) return `worktree /home/dev/code/app-android\nHEAD ${"0".repeat(40)}\nbranch refs/heads/main\n\nworktree /home/dev/code/app-android-search\nHEAD ${"1".repeat(40)}\nbranch refs/heads/${process.env.FIXTURE_MOVE === "moved" ? "refactor/fold" : "search-all"}\n\n${stageTree()}`;
   if (run.startsWith("worktree list")) return `worktree ${dir === HOST_LOGIN ? "/home/dev/code/app-ios" : dir}\nHEAD ${"0".repeat(40)}\nbranch refs/heads/main\n\n${login}`;
   if (run === "rev-parse --abbrev-ref HEAD") return dir === HOST_LOGIN ? "fix/login\n" : "main\n";
   if (run.startsWith("for-each-ref") && run.endsWith(" refs/heads")) return run.includes("committerdate:unix") ? `${at} main\n${at - 86_400} develop\n` : "main\ndevelop\n";
   return "";
 };
 let prViews = 0;
+// The worktree a running move stages on devbox, listed while it opens; and devbox's agent websockets, to tell them.
+let moveStage: string | null = null;
+const devboxSockets = new Set<Ws>();
+// Starts devbox's "moved" in the worktree a move placed it in, as pocketd opens the moved session, and tells devbox's connections.
+let movedTo: (path: string) => void = () => {};
+// pocketd leaves its marker in the git folder of each worktree it makes.
+const markMade = (tree: string) => {
+  const dir = `/home/dev/code/app-android/.git/worktrees/${tree.split("/").pop()}`;
+  HOST_FILES[`${tree}/.git`] = `gitdir: ${dir}\n`;
+  HOST_FILES[`${dir}/anywhere`] = "";
+};
+const stageTree = () => (moveStage ? `worktree ${moveStage}\nHEAD ${"2".repeat(40)}\nbranch refs/heads/refactor/fold\n\n` : "");
+const stageEntry = () => (moveStage ? [{ path: moveStage, branch: "refactor/fold", isMain: false }] : []);
 const hostGhAs = (login: string, cwd: string, args: string[]) => {
   const hidden = { code: 1, stderr: "GraphQL: Could not resolve to a Repository with the name 'acme/app-ios'. (repository)\n" };
   const run = args.join(" ");
@@ -998,7 +1129,7 @@ const hostGh = (cwd: string, argv: string[]) => {
   if (argv[0] === "sh" && argv[2]?.includes("gh auth token") && argv[4] === "gh") return hostGhAs(["me", "work"].includes(argv[3]) ? argv[3] : "me", cwd, argv.slice(5));
   return null;
 };
-// What a handoff left on devbox, for evidence: the worktree's branch, commits and changes, Anywhere's marker, and the conversation moved there.
+// What a handoff left on devbox, for evidence: the worktree's branch, commits and changes, Zoes's marker, and the conversation moved there.
 const handoffState = (tree: string) => {
   const sh = (argv: string[], cwd = tree) => new TextDecoder().decode(Bun.spawnSync(argv, { cwd, env: { ...process.env, HOME: devHome } }).stdout).trim();
   const gitdir = sh(["git", "rev-parse", "--absolute-git-dir"]);
@@ -1047,8 +1178,8 @@ const handoffOp = (op: HandoffOp, reply: (msg: object) => void, h = handoffHosts
     }
   } else if (op.op === "fs.mkdir") {
     try { mkdirSync(op.path, { recursive: op.parents }); reply({}); } catch (e) { fail(e); }
-  } else if (op.op === "fs.write" && process.env.FIXTURE_HANDOFF_SEND_FAILS && op.path.includes("/.anywhere/handoff/")) reply({ ev: "error", error: "no space left on device" });
-  else if (op.op === "fs.write" && process.env.FIXTURE_HANDOFF_OFFLINE && !dropped && op.path.includes("/.anywhere/handoff/")) {
+  } else if (op.op === "fs.write" && process.env.FIXTURE_HANDOFF_SEND_FAILS && /\/\.(zoes|anywhere)\/handoff\//.test(op.path)) reply({ ev: "error", error: "no space left on device" });
+  else if (op.op === "fs.write" && process.env.FIXTURE_HANDOFF_OFFLINE && !dropped && /\/\.(zoes|anywhere)\/handoff\//.test(op.path)) {
     dropped = true;
     if (hostsWs) setLink(hostsWs, h.id, { state: "retrying", failure: "dropped" });
     setTimeout(() => reply({ ev: "error", error: "connection closed" }), 300);
@@ -1127,11 +1258,14 @@ if (process.env.FIXTURE_HOST_FILES) {
         const reply = (msg: object) => (process.env.FIXTURE_HOST_DELAY_MS ? setTimeout(() => send(msg), Number(process.env.FIXTURE_HOST_DELAY_MS)) : send(msg));
         if (process.env.FIXTURE_HANDOFF && handoffOp(op, reply)) continue;
         const body = HOST_FILES[op.path];
+        const image = hostImage(op.path);
         let gh: ReturnType<typeof hostGh> = null;
         if (op.op === "status" && statusFails > 0) statusFails--, reply({ ev: "error", error: "pocketd is starting" });
         else if (op.op === "status") reply({ ev: "status", status: { hostId: "devbox", os: "linux", arch: "arm64", userHome: "/home/dev", shell: "/bin/bash", name: "devbox", caps: ["exec.v1", "fs.v1", ...(process.env.FIXTURE_STATS_OLD ? [] : ["stats.v1"])] } });
         else if (op.op === "stats") reply({ ev: "stats", stats: statsReading("devbox", !!op.procs) });
         else if (op.op === "fs.list" && Array.isArray(body)) reply({ entries: body.map((n) => hostEntryOf(op.path, n)) });
+        else if (op.op === "fs.read" && image) reply({ data: image.toString("base64"), size: image.length });
+        else if (op.op === "fs.stat" && image) reply({ exists: true, dir: false, size: image.length });
         else if (op.op === "fs.read" && typeof body === "string") reply({ data: Buffer.from(body).toString("base64") });
         else if (op.op === "fs.stat") reply({ exists: body !== undefined, dir: Array.isArray(body), size: typeof body === "string" ? body.length : 0 });
         else if (op.op === "fs.mkdir") (HOST_FILES[op.path] ??= []), reply({});
@@ -1145,8 +1279,10 @@ if (process.env.FIXTURE_HOST_FILES) {
         } else if (op.op === "exec") {
           const out = hostGit(op.argv);
           reply(out === null ? { ev: "exec", code: 128, stderr: Buffer.from("fatal: not a git repository\n").toString("base64") } : { ev: "exec", stdout: Buffer.from(out).toString("base64") });
-        } else if (op.op === "list") hostConns.add(c), reply({ ev: "terminals", items: hostTerms });
-        else if (op.op === "accounts" || op.op === "accounts.usage") reply({ ev: "accounts", accounts: [] });
+        } else if (ONE_SIDEBAR && op.op === "attach") reply({ ev: "snapshot", cols: 140, rows: ROWS, data: "" });
+        else if (ONE_SIDEBAR && ["detach", "resize"].includes(op.op)) reply({});
+        else if (op.op === "list") hostConns.add(c), reply({ ev: "terminals", items: hostTerms });
+        else if (op.op === "accounts" || op.op === "accounts.usage") reply({ ev: "accounts", accounts: ONE_SIDEBAR ? ACCOUNTS : [] });
         else reply({ ev: "error", error: `${op.op} isn't in the fixture` });
       }
     });
@@ -1173,12 +1309,19 @@ if (process.env.FIXTURE_HOST_FILES) {
 }
 
 // devbox's terminals: one per agent it starts, announced to each connection that listed them.
-const hostTerms: { id: string; cmd: string; args: string[]; cwd: string; local: string }[] = [];
+const hostTerms: { id: string; cmd: string; args: string[]; cwd: string; local: string }[] = ONE_SIDEBAR ? [{ id: "search", cmd: "claude", args: [], cwd: "/home/dev/code/app-android-search", local: "" }] : [];
 const hostConns = new Set<{ write(s: string): unknown }>();
 if (process.env.FIXTURE_HOST_AGENTS) {
   const log = process.env.FIXTURE_LOG?.replace(/\.jsonl$/, "-devbox-ws.jsonl");
-  const agents: typeof summaries = [];
+  const agents: typeof summaries = ONE_SIDEBAR ? [{ ...summaries[0], id: "search", terminalId: "search", cwd: "/home/dev/code/app-android-search", title: process.env.FIXTURE_MOVE === "moved" ? summaries[0].title : "Search sessions on every machine", status: "idle", chatOnly: true }] : [];
   let locals: { id: string; project: string; name: string }[] = [];
+  let backThreads = process.env.FIXTURE_BACK_HOST ? [BACK_THREAD] : [];
+  movedTo = (path) => {
+    agents.push({ ...summaries[0], id: "moved", terminalId: "moved", cwd: path, status: "idle", chatOnly: true });
+    hostTerms.push({ id: "moved", cmd: "claude", args: [], cwd: path, local: "" });
+    hostConns.forEach((c) => c.write(JSON.stringify({ ev: "terminals", items: hostTerms }) + "\n"));
+    devboxSockets.forEach((d) => d.send(JSON.stringify({ type: "agent.list", agents })));
+  };
   Bun.serve({
     port: port + 1,
     fetch: (req, server) => (server.upgrade(req) ? undefined : new Response("devbox")),
@@ -1187,16 +1330,46 @@ if (process.env.FIXTURE_HOST_AGENTS) {
         const f = JSON.parse(raw.toString());
         if (log) appendFileSync(log, raw + "\n");
         if (f.type === "hello") {
-          ws.send(JSON.stringify({ type: "hello.ok", id: f.id, serverId: "devbox", hostname: "devbox", protocolVersion: 3, caps: ["scopes.v1", "summary.v2", "access.v1", "workspace.v1", ...(process.env.FIXTURE_REGISTRY ? ["registry.v2"] : []), ...(process.env.FIXTURE_HOST_LOCALS ? ["locals.v1"] : [])], protocol: { min: 3, max: 3 }, scopes: SCOPES, host: { tailnet: false, keepingAwake: true } }));
+          devboxSockets.add(ws as unknown as Ws);
+          ws.send(JSON.stringify({ type: "hello.ok", id: f.id, serverId: "devbox", hostname: "devbox", protocolVersion: 3, caps: ["scopes.v1", "summary.v2", "access.v1", "workspace.v1", ...(ONE_SIDEBAR ? ["project-setup.v1"] : []), ...(process.env.FIXTURE_REGISTRY ? ["registry.v2"] : []), ...(process.env.FIXTURE_HOST_LOCALS ? ["locals.v1"] : [])], protocol: { min: 3, max: 3 }, scopes: SCOPES, host: { tailnet: false, keepingAwake: true } }));
           ws.send(JSON.stringify({ type: "agent.list", agents }));
+          if (ONE_SIDEBAR) ws.send(JSON.stringify({ type: "agent.providers", providers: ["claude", "codex", "pi"].map(id => ({ id, available: true })) }));
           if (process.env.FIXTURE_HOST_LOCALS) ws.send(JSON.stringify({ type: "local.list", locals }));
-          if (process.env.FIXTURE_REGISTRY) ws.send(JSON.stringify({ type: "registry.list", projects: [], tracked: [], settings: registrySettings }));
+          if (process.env.FIXTURE_REGISTRY) ws.send(JSON.stringify({ type: "registry.list", projects: backThreads.map((path) => ({ id: path, path, repo: {} })), tracked: [], settings: registrySettings }));
           // Without worktrees.v1: devbox lists its worktrees but can't delete them.
-          const listed = hostProjects.filter((p) => p.startsWith("//devbox/")).map((p) => p.slice("//devbox".length));
-          const login = (path: string) => (process.env.FIXTURE_HOST_GH && path === "/home/dev/code/app-ios" ? [{ path: HOST_LOGIN, branch: "fix/login", isMain: false }] : []);
+          const listed = [...hostProjects.filter((p) => p.startsWith("//devbox/")).map((p) => p.slice("//devbox".length)), ...backThreads];
+          const login = (path: string) => ONE_SIDEBAR && path === "/home/dev/code/app-android" ? [{ path: "/home/dev/code/app-android-search", branch: process.env.FIXTURE_MOVE === "moved" ? "refactor/fold" : "search-all", isMain: false }, ...stageEntry()] : (process.env.FIXTURE_HOST_GH && path === "/home/dev/code/app-ios" ? [{ path: HOST_LOGIN, branch: "fix/login", isMain: false }] : []);
           ws.send(JSON.stringify({ type: "project.list", projects: listed.map((path) => ({ path, worktrees: [{ path, branch: "main", isMain: true }, ...login(path)] })) }));
         }
+        if (ONE_SIDEBAR && (f.type === "project.setup" || f.type === "project.unbundle")) {
+          if (typeof f.id !== "string") return ws.send(JSON.stringify({ type: "error", id: "", message: "Malformed message" }));
+          const send = (type: string, fields: object) => ws.send(JSON.stringify({ type, requestId: f.requestId, ...fields }));
+          ["connect", "clone", "checkout"].forEach(step => send("project.setup.progress", { step, state: "waiting" }));
+          send("project.setup.progress", { step: "connect", state: "now" });
+          setTimeout(() => {
+            if (process.env.FIXTURE_SETUP === "deny") return send("project.setup.failed", { step: "connect", kind: "no-access", reason: "Repository not found." });
+            send("project.setup.progress", { step: "connect", state: "done" });
+            send("project.setup.progress", { step: "clone", state: "now" });
+            if (process.env.FIXTURE_SETUP === "steps") return;
+            setTimeout(() => {
+              send("project.setup.progress", { step: "clone", state: "done", bytes: 14680064 });
+              send("project.setup.progress", { step: "checkout", state: "done" });
+              const path = (f.path || "~/code/marketing").replace(/^~\//, "/home/dev/");
+              HOST_FILES[path] = [".git/"];
+              HOST_FILES[`${path}/.git`] = [];
+              if (!hostProjects.includes(`//devbox${path}`)) hostProjects.push(`//devbox${path}`);
+              send("project.setup.done", { projectId: "setup-project", path });
+              ws.send(JSON.stringify({ type: "project.list", projects: hostProjects.filter(p => p.startsWith("//devbox/")).map(p => ({ path: p.slice("//devbox".length), worktrees: [{ path: p.slice("//devbox".length), branch: "main", isMain: true }] })) }));
+            }, 700);
+          }, 150);
+        }
+        if (f.type === "project.remove") backThreads = backThreads.filter((p) => p !== f.path);
         if (f.type.startsWith("project.")) ws.send(JSON.stringify({ type: "ack", id: f.id }));
+        const timed = process.env.FIXTURE_MOVE_RUN ? "moved" : "search";
+        if ((process.env.FIXTURE_MOVE === "moved" || process.env.FIXTURE_MOVE_RUN) && f.type === "agent.timeline" && f.agentId === timed) {
+          const items = stamp(timed, firstChat).filter(i => f.beforeSeq == null || i.seq < f.beforeSeq);
+          ws.send(JSON.stringify({ type: "agent.timeline", id: f.id, agentId: timed, ...paged(items, f.limit) }));
+        }
         if (process.env.FIXTURE_HOST_LOCALS && f.type.startsWith("local.")) {
           if (f.type === "local.create") locals.push({ id: f.localId, project: f.project, name: f.name });
           if (f.type === "local.rename") locals = locals.map((l) => (l.id === f.localId ? { ...l, name: f.title } : l));
@@ -1226,11 +1399,117 @@ if (process.env.FIXTURE_HOST_AGENTS) {
   });
 }
 
+if (CLOUD_SESSIONS) {
+  const projects = new Map([["/home/dev/code/app-android", "git@github.com:mingo023/app-android.git"]]);
+  const agents: typeof summaries = [];
+  const cloudCaps = ["scopes.v1", "summary.v2", "terminal.v1", ...(process.env.FIXTURE_CLOUD_OLD ? [] : ["workspace.v1"]), "registry.v2", "project-setup.v1", "access.v1"];
+  Bun.serve({
+    hostname: "127.0.0.1", port: cloudPort,
+    tls: { key: Bun.file(cloudKey), cert: Bun.file(cloudCert) },
+    fetch(req, server) {
+      if (req.headers.get("Authorization") !== `Bearer ${cloudToken}`) return new Response("Unauthorized", { status: 401 });
+      return server.upgrade(req) ? undefined : new Response("WebSocket required", { status: 400 });
+    },
+    websocket: {
+      message(ws, raw) {
+        const f = JSON.parse(raw.toString());
+        appendFileSync(join(pocket, "cloud-frames.jsonl"), raw + "\n");
+        const send = (type: string, fields: object) => {
+          const reply = JSON.stringify({ type, ...fields });
+          appendFileSync(join(pocket, "cloud-replies.jsonl"), reply + "\n");
+          ws.send(reply);
+        };
+        const terminals = () => send("terminal.list", { terminals: agents.map(a => ({ id: a.terminalId, cwd: a.cwd, title: a.provider, agentId: a.id, cols: 120, rows: 36 })) });
+        const listed = () => send("project.list", { projects: [...projects.keys()].map(path => ({ path, worktrees: [{ path, branch: "main", isMain: true }, ...agents.filter(a => a.cwd.startsWith(path + "-")).map(a => ({ path: a.cwd, branch: a.cwd.slice(path.length + 1), isMain: false }))] })) });
+        const malformed = () => send("error", { id: typeof f.id === "string" ? f.id : "", message: "Malformed message" });
+        if (typeof f.id !== "string" || !f.id) return malformed();
+        const registry = () => send("registry.list", { projects: [...projects].map(([path, origin]) => ({ id: path, path, origin, repo: {} })), tracked: [], settings: registrySettings });
+        if (f.type === "hello") {
+          send("hello.ok", { id: f.id, protocolVersion: 3, caps: cloudCaps.filter(c => f.caps?.includes(c)), scopes: SCOPES, version: "fixture" });
+          registry();
+          send("project.list", { projects: [...projects.keys()].map(path => ({ path, worktrees: [{ path, branch: "main", isMain: true }] })) });
+          send("agent.providers", { providers: ["claude", "codex", "pi"].map(id => ({ id, available: true })) });
+          return send("agent.list", { agents });
+        }
+        if (!SCOPES.includes("owner")) return send("error", { id: f.id, code: "access_not_allowed", message: "Owner required" });
+        if (["branch.list", "account.list"].includes(f.type) && !cloudCaps.includes("workspace.v1")) return malformed();
+        if (f.type === "terminal.list") return terminals();
+        if (f.type === "branch.list") {
+          if (!projects.has(f.tree)) return send("error", { id: f.id, code: "not_a_tree", message: "Unknown project" });
+          return send("branch.list", { id: f.id, current: "main", local: [{ name: "main", at: 1790000000 }], remote: [{ name: "origin/main", at: 1790000000 }] });
+        }
+        if (f.type === "account.list") return send("account.list", { id: f.id, accounts: ["claude", "codex"].map(provider => ({ id: "builtin", provider, name: provider, signedIn: !process.env.FIXTURE_CLOUD_SIGNED_OUT, isDefault: true })) });
+        if (f.type === "project.setup") {
+          if (typeof f.requestId !== "string" || !f.requestId || typeof f.origin !== "string" || typeof f.path !== "string") return malformed();
+          if (process.env.FIXTURE_SETUP === "deny") return send("project.setup.failed", { requestId: f.requestId, step: "connect", kind: "no-access", reason: "Repository not found." });
+          for (const step of ["connect", "clone", "checkout"]) send("project.setup.progress", { requestId: f.requestId, step, state: "done" });
+          const path = f.path.replace(/^~\//, "/home/dev/");
+          projects.set(path, f.origin);
+          registry();
+          return send("project.setup.done", { requestId: f.requestId, projectId: path, path });
+        }
+        if (f.type === "agent.create") {
+          if (typeof f.requestId !== "string" || !projects.has(f.spec?.project) || !f.spec?.provider || !f.spec?.checkout) return malformed();
+          const id = `cloud-${f.requestId}`;
+          const cwd = f.spec.checkout.new ? `${f.spec.project}-${f.spec.checkout.new.name}` : f.spec.project;
+          agents.push({ ...summaries[0], id, terminalId: id, title: f.spec.prompt || "New session", provider: f.spec.provider, cwd, status: "idle", chatOnly: true, createdAt: Date.now(), updatedAt: Date.now() });
+          send("agent.creating", { id: f.id, requestId: f.requestId, terminalId: id, cwd, setup: false });
+          send("agent.list", { agents });
+          listed();
+          terminals();
+          return send("agent.created", { id: f.id, requestId: f.requestId, agentId: id, terminalId: id });
+        }
+        if (f.type === "agent.timeline") return send("agent.timeline", { id: f.id, agentId: f.agentId, items: [{ id: "cloud-user", agentId: f.agentId, seq: 1, ts: Date.now(), kind: "user", text: "Search sessions on every machine" }], maxSeq: 1, hasOlder: false });
+        if (f.type === "skills.list") return send("skills.list", { id: f.id, provider: f.provider, account: f.account, project: f.project, commands: [] });
+        if (f.type === "agent.commands") return send("agent.commands", { id: f.id, agentId: f.agentId, commands: [] });
+        if (f.type === "agent.mcp") return send("agent.mcp", { id: f.id, agentId: f.agentId, servers: [] });
+        if (f.type === "agent.delegations") return send("agent.delegations", { id: f.id, agentId: f.agentId, items: [] });
+        if (f.type === "registry.list") return registry();
+        if (["agent.providers", "agent.view", "agent.seen", "project.set", "worktree.track"].includes(f.type)) return send("ack", { id: f.id });
+        return send("error", { id: f.id, message: "Unknown fixture verb" });
+      },
+    },
+  });
+}
+
 type Ws = { send(msg: string): unknown };
 const mcpServers = new Map<string, { name: string; status: string; scope: string; error?: string }[]>();
 const streams = new Map<string, ReturnType<typeof setInterval>>();
 // Stamped now, as pocketd stamps a live item, so the desktop matches a sent prompt to its echo.
 const item = (ws: Ws, agentId: string, it: Item) => ws.send(JSON.stringify({ type: "agent.stream", agentId, epoch: 1, item: { ...stamp(agentId, [it])[0], ts: Date.now() } }));
+// The seq a rewind took the chat agent's timeline back to before.
+const cutFrom = new Map<string, number>();
+const turnCommits = new Map<number, { start: string; end: string; files: number; added: number; removed: number }>();
+// Each prompt's turn as pocketd keeps it: two commits under no ref, the first on the last one's end, each changing the fold and adding a file.
+const checkpointTurns = (agentId: string) => {
+  const a = scenario.agents.find((a) => a.id === agentId);
+  if (!CHECKPOINTS || !a) return [];
+  const top = cwd(a);
+  const prompts = (held.get(agentId) ?? []).filter((i: any) => i.kind === "user" && !i.parentToolUseId);
+  let base = gitOut(top, "rev-parse", "HEAD").trim();
+  return prompts.map((p: any, n: number) => {
+    let c = turnCommits.get(p.seq);
+    if (!c) {
+      const script = `set -e
+export GIT_INDEX_FILE="$(mktemp)"
+git read-tree "$1"
+start=$(git commit-tree "$(git write-tree)" -p "$1" -m start)
+fold=$( (git show "$1:src/fold.rs" 2>/dev/null || true; for i in $(seq 1 $(( $2 * 3 + 2 ))); do echo "    // turn $2, step $i"; done) | git hash-object -w --stdin)
+made=$(printf 'pub fn turn_%s() {}\n' "$2" | git hash-object -w --stdin)
+git update-index --add --cacheinfo "100644,$fold,src/fold.rs" --cacheinfo "100644,$made,src/turn_$2.rs"
+end=$(git commit-tree "$(git write-tree)" -p "$start" -m end)
+echo "$start $end"
+git diff --numstat "$start" "$end"`;
+      const out = Bun.spawnSync(["sh", "-c", script, "sh", base, String(n + 1)], { cwd: top, env: { ...process.env, HOME: home } }).stdout.toString().trim().split("\n");
+      const [start, end] = out[0].split(" ");
+      const stats = out.slice(1).map((l) => l.split("\t").map(Number));
+      c = { start, end, files: stats.length, added: stats.reduce((t, x) => t + x[0], 0), removed: stats.reduce((t, x) => t + x[1], 0) };
+      turnCommits.set(p.seq, c);
+    }
+    base = c.end;
+    return { itemSeq: p.seq, top, start: c.start, end: c.end, files: c.files, added: c.added, removed: c.removed, status: "captured", at: p.ts };
+  });
+};
 const update = (ws: Ws, agentId: string, status: string) => {
   const s = summaries.find((s) => s.id === agentId);
   if (s) ws.send(JSON.stringify({ type: "agent.update", agent: { ...withRemote(s), status, updatedAt: Date.now() } }));
@@ -1367,7 +1646,7 @@ const reply = (ws: Ws, agentId: string, text = REPLY, chunks = Number(process.en
   streams.set(agentId, timer);
 };
 // As pocketd's orchestrator: the agent delegates three tasks, each a session of its own, and what they report comes back as deliveries in its timeline.
-type Task = { taskId: string; parentId: string; childId: string; title: string; agent: string; model?: string; status: string; summary?: string; error?: string; question?: string; createdAt: number; settledAt?: number };
+type Task = { environmentId?: string; machineName?: string; placedAuto?: boolean; resultBranch?: string; taskId: string; parentId: string; childId: string; title: string; agent: string; model?: string; status: string; summary?: string; error?: string; question?: string; createdAt: number; settledAt?: number };
 const tasks = new Map<string, Task[]>();
 const taskOf = (childId: string) => [...tasks.values()].flat().find((t) => t.childId === childId);
 const childTimelines = new Map<string, Item[]>();
@@ -1382,7 +1661,13 @@ const ALL_TASKS: [string, Provider, string, string][] = [
 const MANY = Number(process.env.FIXTURE_DELEGATE_MANY ?? 0);
 const MORE = ["Profile the diff highlighter", "Virtualize the Explorer tree", "Port the board verbs", "Fix the sidebar hover flicker", "Bump the tree-sitter grammars", "Audit reduce-transparency fallbacks", "Trace the git refresh on Linux"];
 const many = (i: number): (typeof ALL_TASKS)[number] => (i < 3 ? ALL_TASKS[i] : [`${MORE[i % MORE.length]} ${i}`, ALL_TASKS[i % 3][1], ALL_TASKS[i % 3][2], "Take this one in your own worktree."]);
-const TASKS = process.env.FIXTURE_DELEGATE_ONE ? [["Review the diff on this branch and list what could break", ALL_TASKS[1][1], ALL_TASKS[1][2], ALL_TASKS[1][3]] as (typeof ALL_TASKS)[number]] : MANY ? Array.from({ length: Math.max(MANY, 3) }, (_, i) => many(i)) : ALL_TASKS;
+const SHARE = !!process.env.FIXTURE_SHARE_WORK;
+const TASKS = SHARE ? [
+ ["Run the Linux tests", "claude", "claude-sonnet-5-5", "Run the Linux tests"],
+ ["Check the UI", "claude", "claude-sonnet-5-5", "Check the UI"],
+ ["Desktop tests", "claude", "claude-sonnet-5-5", "Desktop tests"],
+ ["Review the diff", "codex", "gpt-5.5", "Review the diff"],
+] as typeof ALL_TASKS : process.env.FIXTURE_DELEGATE_ONE ? [["Review the diff on this branch and list what could break", ALL_TASKS[1][1], ALL_TASKS[1][2], ALL_TASKS[1][3]] as (typeof ALL_TASKS)[number]] : MANY ? Array.from({ length: Math.max(MANY, 3) }, (_, i) => many(i)) : ALL_TASKS;
 if (conversation) {
   const parent = summaries.find((s) => s.id === CHAT_AGENT)!;
   const total = conversation === "many" || conversation === "popover" ? 48 : 3;
@@ -1515,7 +1800,8 @@ const delegate = (ws: Ws, parentId: string) => {
     const taskId = `${parentId}-task${i + 1}`;
     const childId = `${parentId}-c${i + 1}`;
     setTimeout(() => {
-      const t: Task = { taskId, parentId, childId, title, agent, model, status: "starting", createdAt: Date.now() };
+      const t: Task = { taskId, parentId, childId, title, agent, model, status: "starting", createdAt: Date.now() - (SHARE ? 108000 : 0),
+ ...(SHARE ? {environmentId: i===1 ? undefined : "devbox",machineName:i===1 ? undefined : "vps",placedAuto:true,resultBranch:i===2 ? "zoes/task-desktop-tests" : undefined} : {}) };
       list.push(t);
       const { cwd, local } = childCheckout(parentId, parent.cwd, title);
       sessions.push({ id: childId, cmd: agent, args: [], cwd, local });
@@ -1528,6 +1814,13 @@ const delegate = (ws: Ws, parentId: string) => {
     }, 250 + i * 150);
   });
   const at = (ms: number, f: () => void) => setTimeout(f, ms);
+  if (SHARE) {
+    at(900, () => list.forEach((t,i)=>{
+      setTask(ws,t,i<2 ? {status:"working"} : {status:"completed",summary:"Done",settledAt:Date.now()});
+      if(i>=2) deliver(ws,t,"done");
+    }));
+    return;
+  }
   at(900, () => list.forEach((t) => setTask(ws, t, { status: "working" })));
   if (process.env.FIXTURE_DELEGATE_ONE) {
     at(1700, () => {
@@ -1567,6 +1860,76 @@ const delegate = (ws: Ws, parentId: string) => {
     });
 };
 
+const machinePolicies = new Map(["", ...hosts.map(h => h.id)].map(machineId => [machineId, {
+  machineId,
+  agentsFromOthers: machineId ? (process.env.FIXTURE_MACHINE_POLICY ?? "ask") : "nothing",
+  highestAccess: machineId ? "edits" : "ask",
+}]));
+const machinePolicyList = () => JSON.stringify({ type: "machine.policy.list", policies: [...machinePolicies.values()] });
+const machineAsks = new Map<string, any>();
+const taskClients = new WeakSet<Ws>();
+const taskSettings = new Map(["",...hosts.map(h=>h.id)].map(machineId=>[machineId,{machineId,limit:machineId ? 8 : 4,throughMac:false}]));
+const taskSettingsList = () => JSON.stringify({type:"machine.tasks.list",items:[...taskSettings.values()]});
+const hostLinkClients = new WeakSet<Ws>();
+const hostLinks = new Map<string, {id:string;sourceId:string;targetId:string;enabled:boolean;lastUsed:number}>();
+if (process.env.FIXTURE_HOST_LINKS) {
+  const source = hosts.find(h => h.id === "devbox");
+  const target = hosts.find(h => h.id === "10-0-4-12");
+  if (source) source.name = "vps";
+  if (target) target.name = "build-box";
+  hostLinks.set("devbox/10-0-4-12", {id:"link-one",sourceId:"devbox",targetId:"10-0-4-12",enabled:process.env.FIXTURE_HOST_LINKS === "on",lastUsed:Date.now()});
+}
+const hostLinksList = () => JSON.stringify({type:"host.links.list",links:[...hostLinks.values()]});
+const machineClients = new WeakSet<Ws>();
+const moveClients = new WeakSet<Ws>();
+const MOVE = process.env.FIXTURE_MOVE;
+if (MOVE) {const host=hosts.find(h=>h.id==="devbox");if(host)host.name="vps";}
+const sourceMove = () => summaries.find(a => a.id === "parser") ?? summaries[0];
+const moveStates = new Map<string, any>();
+if (MOVE && MOVE !== "picker" && MOVE !== "choice") {
+  const a=sourceMove();
+  const state=MOVE === "from-host" ? "moved" : MOVE;
+  moveStates.set("move-fixture", {requestId:"move-fixture",agentId:MOVE === "from-host" ? "devbox/old-parser" : a.id,machineId:MOVE === "from-host" ? "" : "devbox",machineName:MOVE === "from-host" ? "this Mac" : "vps",sourceMachine:MOVE === "from-host" ? "devbox" : "",sourceName:MOVE === "from-host" ? "vps" : "this Mac",sourcePath:MOVE === "from-host" ? "/home/dev/code/app-android-old" : a.cwd,provider:"claude",state,step:state === "failed" ? "sending" : state === "moved" ? "opening" : state === "waiting" ? "packing" : "sending",commits:3,files:4,bytes:217088,newAgentId:state === "moved" ? (MOVE === "from-host" ? a.id : "devbox/search") : undefined,newPath:state === "moved" ? (MOVE === "from-host" ? a.cwd : "/home/dev/code/app-android-search") : undefined,reason:state === "failed" ? "The connection to vps closed." : undefined,movedAt:state === "moved" ? new Date().setHours(14,32,0,0) : undefined,summaryOnly:false,canDelete:MOVE !== "from-host",oldDeleted:false,needsConfirm:false,held:state === "waiting" ? [{id:"held-fixture",text:"Run the tests before you continue."}] : [],askedBy:"owner:fixture",allowedBy:"owner:fixture"});
+  if (state === "waiting") a.status="working";
+}
+// Steps a move through to moved, a phase every FIXTURE_MOVE_RUN_MS (default 900ms), listing devbox's staging worktree while it opens.
+function runMove(ws:Ws,m:any) {
+  const step=Number(process.env.FIXTURE_MOVE_RUN_MS ?? 900);
+  const lists=()=>devboxSockets.forEach(d=>d.send(JSON.stringify({type:"project.list",projects:[{path:"/home/dev/code/app-android",worktrees:[{path:"/home/dev/code/app-android",branch:"main",isMain:true},{path:"/home/dev/code/app-android-search",branch:"search-all",isMain:false},...stageEntry()]}]})));
+  const phases:[string,()=>void][]=[
+    ["packing",()=>{m.state="packing";m.step="packing";}],
+    ["sending",()=>{m.state="sending";m.step="sending";}],
+    ["opening",()=>{m.state="opening";m.step="opening";moveStage=`/home/dev/.zoes/worktrees/app-android/move-${m.requestId}`;markMade(moveStage);lists();}],
+    ["moved",()=>{m.state="moved";m.step="opening";m.newAgentId="devbox/moved";m.newPath=moveStage;m.movedAt=Date.now();movedTo(moveStage!);lists();}],
+  ];
+  phases.forEach(([,go],i)=>setTimeout(()=>{go();moveUpdate(ws,m);},step*(i+1)));
+}
+const moveList = () => JSON.stringify({type:"session.move.list",moves:[...moveStates.values()].filter(m=>m.state!=="cancelled")});
+const moveUpdate = (ws:Ws,m:any) => ws.send(JSON.stringify({type:"session.move.update",move:m}));
+function moveVerb(ws:Ws,f:any) {
+  if (!f.type.startsWith("session.move")) return false;
+  const fail=(message:string)=>ws.send(JSON.stringify({type:"error",id:f.id,message}));
+  if (!moveClients.has(ws)) {fail("Session moves need a capable owner client");return true;}
+  if (f.type === "session.move.list") {ws.send(moveList());return true;}
+  if (typeof f.requestId!=="string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(f.requestId)) {fail("Invalid move id");return true;}
+  let m=moveStates.get(f.requestId);
+  if (f.type === "session.move") {
+    if (process.env.FIXTURE_MOVE_REFUSE) {fail(process.env.FIXTURE_MOVE_REFUSE);return true;}
+    const a=summaries.find(a=>a.id===f.agentId);
+    const host=hosts.find(h=>h.id===f.machineId);
+    if (!a || !host || host.link.state!=="online" || typeof f.now!=="boolean") {fail("Invalid move destination");return true;}
+    if (!m) {m={requestId:f.requestId,agentId:a.id,machineId:host.id,machineName:host.name,sourceMachine:"",sourceName:"this Mac",sourcePath:a.cwd,provider:a.provider,state:"waiting",step:"packing",commits:3,files:4,bytes:217088,summaryOnly:false,canDelete:true,oldDeleted:false,needsConfirm:false,held:[],askedBy:"owner:fixture",allowedBy:"owner:fixture"};moveStates.set(f.requestId,m);}
+  } else if (!m) {fail("Unknown move");return true;}
+  else if (f.type === "session.move.cancel" && (m.state === "waiting" || m.state === "failed")) m.state="cancelled";
+  else if (f.type === "session.move.now" && m.state === "waiting" || f.type === "session.move.retry" && m.state === "failed") {m.state="packing";m.step="packing";m.reason=undefined;}
+  else if (f.type === "session.move.delete" && m.state === "moved" && m.canDelete && typeof f.force === "boolean") {m.oldDeleted=true;}
+  else {fail("Invalid move transition");return true;}
+  ws.send(JSON.stringify({type:"ack",id:f.id}));moveUpdate(ws,m);
+  if (process.env.FIXTURE_MOVE_RUN && f.type === "session.move" && f.now) runMove(ws,m);
+  return true;
+}
+
+
 const QUESTIONS = JSON.parse(readFileSync(join(import.meta.dir, "chat", "every-tool-kind.json"), "utf8")).find((i: Item) => i.id === "t9").call.detail;
 const ask = (ws: Ws, agentId: string, kind: "permission" | "question") => {
   const detail = kind === "permission" ? { kind: "shell", command: "pnpm test --filter parser", description: "Run the parser tests" } : QUESTIONS;
@@ -1577,11 +1940,21 @@ const ask = (ws: Ws, agentId: string, kind: "permission" | "question") => {
 const prompted = (ws: Ws, f: any) => {
   release(ws, f.agentId);
   const name = f.text.match(/^\/fixture (\S+)$/)?.[1];
-  if (name === "permission" || name === "question") ask(ws, f.agentId, name);
+  if (name === "machine-permission") {
+    const host = hosts.find(h => h.id === "devbox");
+    if (!host) throw new Error("machine permission fixture needs devbox");
+    const request = { requestId: `machine-${f.agentId}`, agentId: f.agentId, toolName: "Machine", detail: {kind:"other",name:"Machine",input:null},
+      machine: { machineId:host.id,machineName:host.name,action:process.env.FIXTURE_SHARE_LARGE ? "send" : "run",...(process.env.FIXTURE_SHARE_LARGE ? {bytes:60*1024*1024,files:4}:{}),title:"Run the Linux tests",projectId:"p-zoes",projectName:"zoes",access:"edits",worktree:true },
+      options:process.env.FIXTURE_SHARE_LARGE ? [] : [{id:"always",label:"Always for zoes"}] };
+    machineAsks.set(request.requestId,request);
+    ws.send(JSON.stringify({type:"permission.request",request}));
+  }
+  else if (name === "permission" || name === "question") ask(ws, f.agentId, name);
   else if (name === "exit") exit(ws, f.agentId);
   else if (name === "clear") clear(ws, f.agentId);
   else if (name === "restart") restart(ws, f.agentId);
   else if (name === "stream-code") reply(ws, f.agentId, CODE_REPLY, 150);
+  else if (name === "browser" || name === "browser-dark") browserDemo(ws, f.agentId, name === "browser-dark");
   else if (name === "delegate") {
     item(ws, f.agentId, { id: `u-${Date.now()}`, kind: "user", text: f.text });
     reply(ws, f.agentId, "I'll split this three ways: tests on Codex, a review of the diff on Claude, and the docs on OpenCode. Each runs as a session of its own, and what it reports comes back here.", 6);
@@ -1600,18 +1973,16 @@ const prompted = (ws: Ws, f: any) => {
   }
 };
 const delivered = new Set<string>();
-// FIXTURE_BOTS=1: pocketd offers bots.v1 and runs two Software house teams. app-android's PM ("fix", waiting on the user) hired a
-// Dev (with a long title, so its row shows the role kept whole) and a QA, both at work; every Bot runs on Claude; app-ios's PM is idle and hired no one. FIXTURE_NO_TEAMS=1 offers bots.v1 with no team.
-const BOTS = !!process.env.FIXTURE_BOTS || process.env.FIXTURE_NO_TEAMS === "1";
-const TEAMS: Record<string, unknown>[] = [];
+// FIXTURE_BOTS=1: two bot sessions. app-android's PM ("fix", waiting on the user) hired a Dev (with a long title, so its row
+// shows the role kept whole) and a QA, both at work; every Bot runs on Claude; app-ios's PM is idle and hired no one.
 if (process.env.FIXTURE_BOTS) {
-  const bot = (role: string, name: string, team: string) => ({ role, name, team });
+  const bot = (role: string, name: string) => ({ role, name });
   const pm = summaries.find((s) => s.id === "fix")!;
-  Object.assign(pm, { bot: bot("pm", "PM", "team-android"), provider: "claude", model: "opus" });
+  Object.assign(pm, { bot: bot("pm", "PM"), provider: "claude", model: "opus" });
   const ios = summaries.find((s) => s.id === "ios")!;
   const said = "The release plan is ready. Tell me when to start and I'll hire a Dev and a QA.";
   sessions.push({ id: "ios-pm", cmd: "claude", args: [], cwd: ios.cwd });
-  summaries.push({ ...ios, id: "ios-pm", provider: "claude", model: "opus", terminalId: "ios-pm", title: "Plan the 2.4 release", status: "idle", failed: false, chatOnly: true, recap: { said }, bot: bot("pm", "PM", "team-ios"), createdAt: now - 180 * 60_000, updatedAt: now - 50 * 60_000 } as (typeof summaries)[number]);
+  summaries.push({ ...ios, id: "ios-pm", provider: "claude", model: "opus", terminalId: "ios-pm", title: "Plan the 2.4 release", status: "idle", failed: false, chatOnly: true, recap: { said }, bot: bot("pm", "PM"), createdAt: now - 180 * 60_000, updatedAt: now - 50 * 60_000 } as (typeof summaries)[number]);
   const hired: [string, string, string, Provider][] = [
     ["dev", "Dev", "Build the sign-in screen with email, Google and Apple, remembering the last account used on this device", "claude"],
     ["qa", "QA", "Test the sign-in flow on Android", "claude"],
@@ -1627,37 +1998,859 @@ if (process.env.FIXTURE_BOTS) {
       return t;
     }),
   );
-  TEAMS.push(
-    { id: "team-android", project: repoPath("app-android"), kind: "software-house", pm: "fix", terminalId: "fix", createdAt: now - 2 * 86_400_000 },
-    { id: "team-ios", project: repoPath("app-ios"), kind: "software-house", pm: "ios-pm", terminalId: "ios-pm", createdAt: now - 86_400_000 },
+  // FIXTURE_BOT_MEMORY=1: the captain's worker "Fix the coupon rounding" settled; its log holds the brief, `pnpm test` failing twice,
+  // an owner correction and a pass (see MEMORY_WORKER_LOG), and its Activity entry lists the note it was given.
+  if (process.env.FIXTURE_BOT_MEMORY) {
+    const t: Task = { taskId: "fix-rev", parentId: "fix", childId: "fix-rev", title: "Fix the coupon rounding", agent: "claude", status: "completed", summary: "Rounded coupons to cents; pnpm test passes.", createdAt: now - 180 * MIN, settledAt: now - 120 * MIN };
+    tasks.get("fix")!.push(t);
+    const at = (m: number) => now - (180 - m) * MIN;
+    const call = (id: string, status: string, output: string) => ({ toolUseId: id, name: "Bash", status, output, detail: { kind: "shell", command: "pnpm test" } });
+    childTimelines.set("fix-rev", [
+      { id: "rev-brief", seq: 1, ts: at(0), kind: "user", text: "Fix the coupon rounding in the cart total." },
+      { id: "rev-t1", seq: 2, ts: at(10), kind: "tool", call: call("tu-rev-1", "error", "FAIL cart.test.ts: expected 9.99, got 9.989999") },
+      { id: "rev-t2", seq: 3, ts: at(20), kind: "tool", call: call("tu-rev-2", "error", "FAIL cart.test.ts: expected 9.99, got 9.989999") },
+      { id: "rev-u1", seq: 4, ts: at(30), kind: "user", text: "Always round coupons to cents with toFixed(2), never with Math.floor" },
+      { id: "rev-t3", seq: 5, ts: at(40), kind: "tool", call: call("tu-rev-3", "ok", "12 passed") },
+      { id: "rev-r", seq: 6, ts: at(50), kind: "result", ok: true, durationMs: 3000 },
+    ] as Item[]);
+    summaries.push({ ...pm, id: "fix-rev", terminalId: "", title: t.title, provider: "claude", model: undefined, effort: undefined, status: "done", failed: false, pinned: false, chatOnly: true, recap: {}, parent: "fix", relationship: "subagent", createdBy: "agent:fix", delegation: { taskId: t.taskId, status: "completed", workState: "done" }, createdAt: t.createdAt, updatedAt: t.settledAt } as (typeof summaries)[number]);
+  }
+}
+// FIXTURE_BOTS_V2=1: pocketd also offers bots.v2. With FIXTURE_BOTS, its sessions become runs of generic bots: app-android's PM is
+// "Release captain" (its home chat "fix" waits on the user), its Dev and QA are bots of their own at work, app-ios's PM is "Planner"
+// (idle), and "SEO watcher" (no project, paused, an emoji face) has never run; the Crew group holds the first three.
+// Alone, FIXTURE_BOTS_V2 offers bots.v2 with no bot and no group.
+const BOTS_V2 = !!process.env.FIXTURE_BOTS_V2;
+const BOT_P4 = !!process.env.FIXTURE_BOT_P4;
+let BOT_LIST: Record<string, unknown>[] = [];
+let BOTS_MADE = 0;
+let GROUP_LIST: Record<string, unknown>[] = [];
+// FIXTURE_BOTS_V2 with FIXTURE_BOTS: the Planner proposed two bots; one waits on the owner, one was created.
+let DRAFT_LIST: Record<string, unknown>[] = [];
+const PROPOSALS = [
+  { id: "ios-pm-p1", kind: "tool", call: { toolUseId: "tu-ios-pm-p1", name: "mcp__anywhere__propose_bot", detail: { kind: "other", input: {} }, status: "ok", output: '{"draftId":"drf_1"}', durationMs: 40 } },
+  { id: "ios-pm-p2", kind: "tool", call: { toolUseId: "tu-ios-pm-p2", name: "mcp__anywhere__propose_bot", detail: { kind: "other", input: {} }, status: "ok", output: '{"draftId":"drf_2"}', durationMs: 40 } },
+];
+// FIXTURE_BOT_HANDOFF=1: after its proposals, Release captain hands the Planner work, which starts a turn of its Home chat.
+const PLANNER_HOME = process.env.FIXTURE_BOT_HANDOFF
+  ? [
+      ...PROPOSALS,
+      { id: "ios-pm-r1", kind: "result", ok: true, durationMs: 40 },
+      { id: "ios-pm-h1", kind: "user", origin: "handoff", from: "Release captain", text: "Android 2.4 is out. Write the iOS release notes to match: the changes are in docs/release/2.4.md." },
+      { id: "ios-pm-h2", kind: "assistant", text: "I'll write the iOS notes from docs/release/2.4.md and send them back when they're ready." },
+      { id: "ios-pm-r2", kind: "result", ok: true, durationMs: 4_000 },
+    ]
+  : PROPOSALS;
+if (BOTS_V2 && process.env.FIXTURE_BOTS) {
+  const tag = (id: string, botId: string) => {
+    const s = summaries.find((s) => s.id === id) as { bot?: Record<string, unknown> } | undefined;
+    if (s?.bot) s.bot.botId = botId;
+  };
+  tag("fix", "bot_captain");
+  tag("fix-dev", "bot_dev");
+  tag("fix-qa", "bot_qa");
+  tag("ios-pm", "bot_planner");
+  // The Board: bots filed some tickets. The captain's home chat is "fix", so #7 moves to another session; a bot deleted
+  // since keeps its name on #4; #13 (QA's) waits on the plain session "ios", the Inbox's "via QA" entry.
+  const filedBy = (id: string, bot: string, name: string, extra: Record<string, unknown> = {}) =>
+    Object.assign(TICKETS.find((t) => t.id === id)!, { filedBy: bot, filedByName: name, filedRunAt: now - 190 * MIN, ...extra });
+  Object.assign(TICKETS.find((t) => t.id === "t7")!, { agentId: "parser", terminalId: "parser" });
+  filedBy("t3", "bot_captain", "Release captain");
+  filedBy("t4", "bot_gone", "CI Watch");
+  filedBy("t5", "bot_captain", "Release captain");
+  TICKETS.push(ticket("t13", "Bump react-native to 0.77", "live", "needsYou", 6, { folder: repoPath("app-ios"), agentId: "ios", terminalId: "ios", worktree: "/tmp/wt/bump-rn", labels: ["Infra"] }));
+  filedBy("t13", "bot_qa", "QA");
+  nextTicket = 14;
+  // Bot Home's Activity lists the automations that run as the bot: the webhook bound to the captain's Home chat.
+  Object.assign(AUTOMATIONS.find((a) => a.id === "au5")!, { botId: "bot_captain", resultsTo: "home", onlyWhenFound: true });
+  // The Wakes view's schedule: woken this morning, next due tomorrow.
+  AUTOMATIONS.push({ id: "au7", name: "Weekdays at 09:00", prompt: "Do your job: Weekdays at 09:00.", provider: "claude", folder: repoPath("app-android"), schedule: { kind: "days", days: [1, 2, 3, 4, 5], time: "09:00" }, timeZone: "Asia/Ho_Chi_Minh", resultsTo: "home", enabled: true, nextRunAt: now + 21 * 60 * MIN, botId: "bot_captain" });
+  RUNS.unshift(run("r9", "au7", "succeeded", 3 * 60, "Weekdays 09:00", "Checked the release branch; nothing to do.", 4));
+  const android = repoPath("app-android");
+  BOT_LIST = [
+    { id: "bot_captain", name: "Release captain", project: android, template: "tpl_abcdefghijklmnop", model: "opus", effort: "high", access: "full", githubIdentity: "app", terminalId: "fix", connectors: ["linear"], avatar: "face:mascot:sage", codeWork: "queued", openAtOnce: 4, ticketQuiet: ["closed"], ticketOnlyFound: true, botWakes: [{ from: "bot_dev", about: "a test that fails after a bump", answerWithinHours: 24, enabled: true }], createdAt: now - 2 * 86_400_000 },
+    { id: "bot_dev", name: "Dev", project: android, template: "tpl_abcdefghijklmnop", access: "full", avatar: "face:dots:plum", createdAt: now - 2 * 86_400_000 + 1 },
+    { id: "bot_qa", name: "QA", project: android, template: "tpl_abcdefghijklmnop", access: "full", avatar: "face:squint:slate", terminalId: process.env.FIXTURE_BOT_CHAT ? "split" : undefined, createdAt: now - 2 * 86_400_000 + 2 },
+    { id: "bot_planner", name: "Planner", project: repoPath("app-ios"), access: "auto", terminalId: "ios-pm", avatar: "face:round:teal", codeWork: "never", createdAt: now - 86_400_000 },
+    { id: "bot_seo", name: "SEO watcher", access: "ask", paused: true, avatar: "🔎", createdAt: now - 3_600_000 },
+  ];
+  GROUP_LIST = [
+    { id: "team-android", name: "Crew", project: android, template: "tpl_abcdefghijklmnop", githubIdentity: "app", members: ["bot_captain", "bot_dev", "bot_qa"], createdAt: now - 2 * 86_400_000 },
+  ];
+  // FIXTURE_BOT_P4=1: Dev said something unread, and the captain's unread starts at its home chat's last turn.
+  if (BOT_P4)
+    BOT_LIST = BOT_LIST.map((b) => (b.id === "bot_dev" ? { ...b, unread: true } : b.id === "bot_captain" ? { ...b, unread: true, unreadAgentId: "fix", unreadItemId: "fix-result" } : b));
+  // FIXTURE_BOT_HOST=1: the captain runs on devbox, which can't be reached; its Home chat there comes from bot.timeline.
+  if (process.env.FIXTURE_BOT_HOST)
+    BOT_LIST = BOT_LIST.map((b) => (b.id === "bot_captain" ? { ...b, terminalId: undefined, host: "devbox", homeAgentId: "devbox/a9", hostError: "Couldn't reach devbox" } : b));
+  if (process.env.FIXTURE_BOT_MEMORY) BOT_LIST = BOT_LIST.map((b) => (b.id === "bot_captain" ? { ...b, projects: [android] } : b));
+  // Task 64: SEO watcher has two connectors to show and remove.
+  BOT_LIST = BOT_LIST.map((b) => (b.id === "bot_seo" ? { ...b, connectors: ["github", "search-console"] } : b));
+  DRAFT_LIST = [
+    { id: "drf_1", kind: "bot", proposerBotId: "bot_planner", status: "open", why: "Broken links keep coming back after each deploy.", bot: { name: "Link checker", soul: "# Link checker\n\nChecks every page for broken links each night and reports them.\n", skills: [{ name: "link-audit", body: "Crawl the site and list broken links." }], connectors: ["github"] }, result: {}, createdAt: now - 600_000, expiresAt: now + 14 * 86_400_000 },
+    { id: "drf_2", kind: "bot", proposerBotId: "bot_planner", status: "accepted", why: "The sitemap drifts.", bot: { name: "Sitemap keeper", soul: "Keeps the sitemap current.", skills: [], connectors: [] }, result: { botIds: ["bot_links"] }, createdAt: now - 900_000, expiresAt: now + 14 * 86_400_000 },
+  ];
+  // FIXTURE_BOT_MEMORY=1: Release captain suggested a lesson from the owner's correction (its chat shows the card), replacing a kept fact.
+  if (process.env.FIXTURE_BOT_MEMORY)
+    DRAFT_LIST.push({ id: "drf_mem1", kind: "memory", proposerBotId: "bot_captain", status: "open", why: "no, never merge even when CI is green", memory: { text: "Never merge without asking, even when CI is green", project: registered.get(repoPath("app-android"))!.id, replaces: "mem_4", previous: "Never merge without asking", quote: "no, never merge even when CI is green" }, createdAt: now - 5 * MIN, expiresAt: now + 14 * 86_400_000 });
+}
+// FIXTURE_BOT_PROTO=1 (with FIXTURE_BOTS and FIXTURE_BOTS_V2): the bots and threads of the zoes-bot prototype, so its Bots
+// screens can be captured against the prototype's: Zoe (main), Quality (Scout, Specs, Patch) and Releases (Sprout, Quill).
+// FIXTURE_BOT_LIST=alone leaves Zoe for the welcome screen. Loading needs both list replies withheld.
+const BOT_PROTO = BOTS_V2 && !!process.env.FIXTURE_BOTS && !!process.env.FIXTURE_BOT_PROTO;
+const PROTO_TIMELINES = new Map<string, Item[]>();
+if (BOT_PROTO) {
+  // The prototype's clock reads 9:42 now.
+  const at = (daysAgo: number, h: number, m: number) => Date.now() - ((9 * 60 + 42 - h * 60 - m) * 60_000 + daysAgo * 86_400_000);
+  const base = summaries.find((s) => s.id === "ios-pm") as Record<string, unknown>;
+  const zoesRepo = repoPath("app-android");
+  const home = (id: string, botId: string, status = "idle", extra: Record<string, unknown> = {}) => {
+    const s = { ...structuredClone(base), id, terminalId: id, title: botId, status, failed: false, recap: {}, ...extra } as Record<string, unknown> & { bot?: Record<string, unknown> };
+    if (s.bot) s.bot.botId = botId;
+    sessions.push({ id, cmd: "claude", args: [], cwd: base.cwd as string });
+    summaries.push(s as (typeof summaries)[number]);
+  };
+  const child = (id: string, parent: string, title: string, provider: string, tree: string, activity: string) =>
+    summaries.push({ ...structuredClone(base), id, terminalId: "", title, provider, status: "working", failed: false, chatOnly: true, parent, relationship: "subagent", tree, activity, recap: {} } as unknown as (typeof summaries)[number]);
+  home("zoe-home", "bot_zoe");
+  home("scout-home", "bot_scout");
+  home("specs-home", "bot_specs");
+  home("patch-home", "bot_patch");
+  home("sprout-home", "bot_sprout", "working", { activity: "Checking the workspace for deprecations" });
+  home("quill-home", "bot_quill");
+  PROTO_TIMELINES.set("quill-home", []);
+  const seq = (list: Record<string, unknown>[]) => list.map((it, i) => ({ seq: i + 1, ...it })) as unknown as Item[];
+  const wake = (id: string, ts: number, name: string) => ({ id, ts, kind: "user", origin: "wake", text: `${name}\n\nDo your job.` });
+  PROTO_TIMELINES.set("zoe-home", seq([
+    wake("z1", at(1, 18, 0), "End-of-day summary"),
+    { id: "z2", ts: at(1, 18, 0), kind: "assistant", text: "**9 sessions** finished today across 3 machines. 4 PRs opened, 2 merged.\n\n| Machine | Sessions | PRs |\n|---|---|---|\n| This Mac | 6 | 3 opened, 2 merged |\n| build-box | 2 | 1 opened |\n| mini | 1 | none |\n\n`build-box` is going to sleep at 22:00 with nothing running." },
+    { id: "z3", ts: at(1, 18, 1), kind: "result", ok: true, durationMs: 48_000 },
+    { id: "z4", ts: at(0, 9, 2), kind: "user", text: "Who is on the title regen crash?" },
+    { id: "z5", ts: at(0, 9, 2), kind: "assistant", text: "@Scout picked it up from the morning digest. It is waiting on you: ship behind a flag, or to everyone." },
+    { id: "z6", ts: at(0, 9, 2), kind: "result", ok: true, durationMs: 3_000 },
+  ]));
+  PROTO_TIMELINES.set("scout-home", seq([
+    wake("s1", at(0, 9, 0), "Morning bug digest"),
+    { id: "s2", ts: at(0, 9, 0), kind: "assistant", text: "3 new Sentry issues overnight. One is new since #708: `TypeError: title is undefined` in title regen, 14 events from 6 people. I started a worker on it." },
+    { id: "s3", ts: at(0, 9, 31), kind: "tool", call: { toolUseId: "tu-s3", name: "AskUserQuestion", status: "running", detail: { kind: "other", name: "AskUserQuestion", input: { questions: [{ question: "The fix changes title regen for everyone. Ship it behind the `title_regen` flag first, or to everyone?", header: "Ship", options: [{ label: "Behind a flag", description: "" }, { label: "To everyone", description: "" }], multiSelect: false }] } } } },
+    { id: "s4", ts: at(0, 9, 33), kind: "assistant", text: "The trace and a repro, in case you want to look before deciding." },
+    { id: "s5", ts: at(0, 9, 34), kind: "assistant", text: "Next on my list once this ships: ZOE-201, dragging a project onto a collapsed space loses its order." },
+  ]));
+  PROTO_TIMELINES.set("specs-home", seq([
+    wake("p1", at(0, 8, 8), "Review requested"),
+    { id: "p2", ts: at(0, 8, 12), kind: "delivery", taskIds: ["rv709"], childIds: ["specs-rv709"], titles: ["Reviewed #709 · 1 issue"], agents: ["claude"], outcome: "done", question: "The new hover state redraws every row. Asked for it to go through `uniform_list`.", prs: [{ taskId: "rv709", repo: "zoes-dev/zoes", number: 709 }] },
+    { id: "p3", ts: at(0, 8, 13), kind: "assistant", text: "What I flagged on #709:\n\n1. `ChangesRow` calls `cx.notify()` on hover, so every row redraws. Hover state belongs inside the `uniform_list`.\n2. Nit: a stray `#[allow(dead_code)]` in `git/status.rs`. The repo wants `#[expect]` with a reason.\n\nSomething like this keeps it to the visible rows:\n\n```rust\nuniform_list(\"changes\", rows.len(), move |range, _window, cx| {\n    range.map(|i| row(&rows[i], hovered == Some(i), cx)).collect()\n})\n```\n\nThe rule is in [docs/DESIGN.md](https://github.com/zoes-dev/zoes/blob/main/docs/DESIGN.md). @Patch can take the clippy part if you want." },
+    { id: "p4", ts: at(0, 8, 14), kind: "result", ok: true, durationMs: 260_000 },
+    wake("p5", at(0, 9, 20), "Review requested"),
+    { id: "p6", ts: at(0, 9, 20), kind: "assistant", text: "Review requested on **#711 · Drag projects between spaces**. Reading it now." },
+    { id: "p7", ts: at(0, 9, 20), kind: "result", ok: true, durationMs: 4_000 },
+  ]));
+  PROTO_TIMELINES.set("patch-home", seq([
+    wake("c1", at(4, 9, 41), "A check fails on main"),
+    { id: "c2", ts: at(4, 9, 44), kind: "assistant", text: "Main was red on `clippy`: an unused import that #697 left behind. Fixed and merged." },
+    { id: "c3", ts: at(4, 9, 44), kind: "tool", call: { toolUseId: "tu-c3", name: "Bash", status: "ok", detail: { kind: "shell", command: "cargo clippy" } } },
+    { id: "c4", ts: at(4, 9, 44), kind: "result", ok: true, durationMs: 171_000 },
+    wake("c5", at(0, 9, 38), "A check fails on main"),
+    { id: "c6", ts: at(0, 9, 38), kind: "result", ok: false, error: "Couldn’t reach build-box. SSH timed out after 20s. It usually sleeps after 22:00; I can run the fix on this Mac instead." },
+  ]));
+  PROTO_TIMELINES.set("sprout-home", seq([
+    wake("g1", at(3, 9, 0), "Weekly dependency sweep"),
+    { id: "g2", ts: at(3, 9, 12), kind: "assistant", text: "Weekly sweep is up. 6 crates bumped; `gpui` stays pinned until upstream tags a release." },
+    { id: "g3", ts: at(3, 9, 12), kind: "delivery", taskIds: ["deps"], childIds: ["sprout-deps"], titles: ["Weekly dependency sweep"], agents: ["codex"], outcome: "done", prs: [{ taskId: "deps", repo: "zoes-dev/zoes", number: 702 }] },
+    { id: "g4", ts: at(3, 9, 13), kind: "result", ok: true, durationMs: 690_000 },
+    { id: "g5", ts: at(0, 9, 14), kind: "user", text: "Bump tokio to 1.48 across the workspace" },
+    { id: "g6", ts: at(0, 9, 14), kind: "assistant", text: "On it. One worker, one PR." },
+    { id: "g7", ts: at(0, 9, 14), kind: "result", ok: true, durationMs: 3_000 },
+  ]));
+  const task = (taskId: string, parentId: string, childId: string, title: string, agent: string, createdAt: number, question = "") =>
+    ({ taskId, parentId, childId, title, agent, status: "running", question, createdAt }) as Task;
+  tasks.set("scout-home", [task("title", "scout-home", "scout-title", "Fix title regen crash", "claude", at(0, 9, 1), "Ship behind a flag, or to everyone?")]);
+  // FIXTURE_GOAL=1: Scout's crash fix is one goal across two workers, beside a worker of no goal.
+  if (process.env.FIXTURE_GOAL) {
+    const goal = { id: "goal_title", text: "Fix the title regen crash and prove it stays fixed", owner: "bot_scout", state: "open", needsYou: "Ship behind the title_regen flag, or to everyone?", blocker: "The test worker's run of the e2e suite", next: "Recheck regen after the test run", retries: 1, attempts: 1,
+      criteria: [
+        { text: "Regen with no assistant reply doesn't crash", verify: true, status: "passed", previous: "failed", how: "cargo test regen_without_reply", evidence: "1 passed", revision: "9f1c2e0a7b" },
+        { text: "Titles still regen after a reply", verify: true, status: "failed", how: "e2e title_regen.spec", evidence: "title stayed \"New chat\"", revision: "9f1c2e0a7b" },
+        { text: "No new Sentry events for a day", verify: true, status: "passed", claim: true },
+      ] };
+    tasks.set("scout-home", [
+      { ...task("title", "scout-home", "scout-title", "Fix title regen crash", "claude", at(0, 9, 1)), status: "completed", summary: "Guarded regen on no assistant reply; PR #712", goal },
+      { ...task("title-test", "scout-home", "scout-title-test", "Test title regen end to end", "claude", at(0, 9, 5)), goal },
+      task("sentry", "scout-home", "scout-sentry", "Read this morning's Sentry", "claude", at(0, 8, 30)),
+    ]);
+    child("scout-title-test", "scout-home", "Test title regen end to end", "claude", "/tmp/wt/test-title-regen", "Running title_regen.spec");
+    child("scout-sentry", "scout-home", "Read this morning's Sentry", "claude", "/tmp/wt/sentry", "Reading events");
+  }
+  tasks.set("specs-home", [task("rv711", "specs-home", "specs-rv711", "Review PR #711", "claude", at(0, 9, 20) + 30_000)]);
+  tasks.set("sprout-home", [task("tokio", "sprout-home", "sprout-tokio", "Bump tokio to 1.48", "codex", at(0, 9, 14) + 30_000)]);
+  child("scout-title", "scout-home", "Fix title regen crash", "claude", "/tmp/wt/fix-title-regen", "Guarding regen on no assistant reply");
+  child("specs-rv711", "specs-home", "Review PR #711", "claude", "/tmp/wt/review-711", "Running the tests locally");
+  child("sprout-tokio", "sprout-home", "Bump tokio to 1.48", "codex", "/tmp/wt/bump-tokio", "Fixing 3 deprecations");
+  if (process.env.FIXTURE_BOT_P6) {
+    child("zoe-w2", "zoe-home", "Fix flaky checkout test", "claude", "/tmp/wt/fix-flaky-checkout", "Running vitest");
+    PROTO_TIMELINES.set("zoe-w2", seq([
+      { id: "c1", ts: at(0, 9, 1), kind: "user", text: "Find out why the checkout test fails intermittently." },
+      { id: "c2", ts: at(0, 9, 2), kind: "assistant", text: "The test waits on a real network call. I can use the cart mock instead." },
+      { id: "c3", ts: at(0, 9, 2), kind: "result", ok: true, durationMs: 60000 },
+      { id: "c4", ts: at(0, 9, 3), kind: "user", text: "Try it and run the suite again." },
+    ]));
+  }
+  const bot = (id: string, name: string, avatar: string, extra: Record<string, unknown> = {}) => ({ id, name, project: zoesRepo, access: "full", avatar, ...extra });
+  BOT_LIST = [
+    bot("bot_zoe", "Zoe", "mascot:none:ink", { terminalId: "zoe-home", template: "blank", createdAt: at(60, 9, 0) }),
+    bot("bot_scout", "Scout", "mascot:monocle:ink", { terminalId: "scout-home", pinned: true, pinnedAt: at(4, 9, 0), template: "triage", job: "Reads Sentry every morning and fixes what is new", createdAt: at(50, 9, 0) }),
+    bot("bot_specs", "Specs", "mascot:glasses:violet", { terminalId: "specs-home", pinned: true, pinnedAt: at(3, 9, 0), template: "reviewer", job: "Reviews pull requests that ask for it", unread: true, unreadAgentId: "specs-home", unreadItemId: "p6", createdAt: at(45, 9, 0) }),
+    bot("bot_patch", "Patch", "mascot:band:cream", { terminalId: "patch-home", template: "medic", job: "Fixes main the moment a check goes red", unread: true, createdAt: at(40, 9, 0) }),
+    bot("bot_sprout", "Sprout", "mascot:sprout:moss", { terminalId: "sprout-home", running: 2, template: "gardener", job: "Bumps crates and packages every week", createdAt: at(30, 9, 0) }),
+    bot("bot_quill", "Quill", "mascot:feather:blue", { terminalId: "quill-home", pinned: true, pinnedAt: at(2, 9, 0), paused: true, template: "scribe", job: "Drafts the changelog from merged PRs", createdAt: at(20, 9, 0) }),
+  ];
+  GROUP_LIST = [
+    { id: "quality", name: "Quality", project: zoesRepo, members: ["bot_scout", "bot_specs", "bot_patch"], createdAt: at(50, 9, 0) },
+    { id: "releases", name: "Releases", project: zoesRepo, members: ["bot_sprout", "bot_quill"], createdAt: at(30, 9, 0) },
+  ];
+  DRAFT_LIST = [];
+  if (process.env.FIXTURE_BOT_LIST === "alone") {
+    BOT_LIST = BOT_LIST.slice(0, 1);
+    GROUP_LIST = [];
+  }
+  const auto = (id: string, name: string, botId: string, schedule: Record<string, unknown>) =>
+    AUTOMATIONS.push({ id, name, prompt: `Do your job: ${name}.`, provider: "claude", folder: zoesRepo, schedule, timeZone: "UTC", resultsTo: "home", enabled: true, botId } as (typeof AUTOMATIONS)[number]);
+  auto("pa1", "Morning bug digest", "bot_scout", { kind: "days", days: [1, 2, 3, 4, 5], time: "09:00" });
+  auto("pa2", "End-of-day summary", "bot_zoe", { kind: "days", days: [1, 2, 3, 4, 5], time: "18:00" });
+  auto("pa3", "Weekly dependency sweep", "bot_sprout", { kind: "days", days: [1], time: "09:00" });
+}
+// FIXTURE_BOT_P5=1 (with FIXTURE_BOT_PROTO): Zoe's chat holds phase 5's messages: older days to fold, a long gap, runs that
+// hug, a long message, a reply with an image and a file, a hand-off out and its report, a brief in, stopped turns, a
+// turn that died, an unread marker and a bot it made. Reactions and pins answer with bot.marks; replies and files echo as pocketd does.
+const BOT_P5 = BOT_PROTO && !!process.env.FIXTURE_BOT_P5;
+const P5_MARKS = new Map<string, { agentId: string; itemId: string; reactions: string[]; pinned: boolean }>();
+const P5_FILES = new Map<string, { name: string; data: string }>();
+// A 160×100 PNG in two blues, for an image the owner sent before the run.
+const P5_PNG = "iVBORw0KGgoAAAANSUhEUgAAAKAAAABkCAIAAACO1KzYAAAA9UlEQVR42u3RAQ0AIAgAMBrZhRo2MKm0oQYb397gce5f5WWtEoIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwYIFCxYsWLBgwfM0lemUYYr0ZTsAAAAASUVORK5CYII=";
+if (BOT_P5) {
+  Object.assign(BOT_LIST[0], { unread: true, unreadAgentId: "zoe-home", unreadItemId: "r2" });
+  const t = (daysAgo: number, h: number, m: number) => Date.now() - ((9 * 60 + 42 - h * 60 - m) * 60_000 + daysAgo * 86_400_000);
+  const long = Array.from({ length: 20 }, (_, i) => `- ${i < 3 ? "FAIL" : "PASS"} step ${i + 1}`).join("\n");
+  P5_FILES.set("f_chart", { name: "chart.png", data: P5_PNG });
+  P5_FILES.set("f_csv", { name: "export.csv", data: Buffer.from("plan,discount\nyearly,0.2\nmonthly,0.1\n").toString("base64") });
+  DRAFT_LIST = [{ id: "drf_quill", kind: "bot", proposerBotId: "bot_zoe", status: "accepted", why: "Changelogs keep slipping.", bot: { name: "Quill", soul: "Drafts the changelog.", skills: [], connectors: [] }, result: { botIds: ["bot_quill"] }, createdAt: t(0, 9, 0) }];
+  PROTO_TIMELINES.set("zoe-home", (([
+    { id: "d1", ts: t(3, 9, 0), kind: "assistant", text: "Monday: 2 new Sentry issues, both duplicates." },
+    { id: "d2", ts: t(3, 9, 0), kind: "result", ok: true, durationMs: 2_000 },
+    { id: "d3", ts: t(2, 9, 0), kind: "assistant", text: "Tuesday: nothing new." },
+    { id: "d4", ts: t(2, 9, 0), kind: "result", ok: true, durationMs: 2_000 },
+    { id: "y1", ts: t(1, 9, 0), kind: "assistant", text: "Morning sweep started." },
+    { id: "y2", ts: t(1, 9, 0), kind: "result", ok: true, durationMs: 2_000 },
+    { id: "y3", ts: t(1, 18, 40), kind: "assistant", text: "Sweep done, #812 is green." },
+    { id: "y4", ts: t(1, 18, 40), kind: "result", ok: true, durationMs: 2_000 },
+    { id: "r1", ts: t(0, 9, 0), kind: "user", text: "How did last night go?" },
+    { id: "r2", ts: t(0, 9, 0), kind: "assistant", text: "I looked at last night's three failures." },
+    { id: "r3", ts: t(0, 9, 1), kind: "assistant", text: "Two were the same timeout in `checkout.spec.ts`; the third is a real bug in the coupon code." },
+    { id: "r4", ts: t(0, 9, 1), kind: "result", ok: true, durationMs: 2_000 },
+    { id: "r5", ts: t(0, 9, 2), kind: "user", text: "Nice, ship it today?" },
+    { id: "r6", ts: t(0, 9, 2), kind: "result", ok: true, durationMs: 1_000 },
+    { id: "r7", ts: t(0, 9, 3), kind: "user", text: "and check it's up to date with main" },
+    { id: "r8", ts: t(0, 9, 3), kind: "assistant", text: `Full log, in case it helps:\n\n${long}` },
+    { id: "r9", ts: t(0, 9, 3), kind: "result", ok: true, durationMs: 2_000 },
+    { id: "q1", ts: t(0, 9, 10), kind: "user", text: "Where is the coupon bug?" },
+    { id: "q2", ts: t(0, 9, 10), kind: "assistant", text: "The coupon bug is in `applyDiscount()`: it rounds before subtracting." },
+    { id: "q3", ts: t(0, 9, 10), kind: "result", ok: true, durationMs: 2_000 },
+    { id: "q4", ts: t(0, 9, 12), kind: "user", text: "Does it hit the yearly plan too?", replyTo: { agentId: "zoe-home", itemId: "q2", snippet: "The coupon bug is in applyDiscount(): it rounds before subtracting." }, files: [{ fileId: "f_chart", name: "chart.png", kind: "image", width: 160, height: 100 }, { fileId: "f_csv", name: "export.csv", kind: "file" }] },
+    { id: "q5", ts: t(0, 9, 12), kind: "assistant", text: "Yes. Specs is better at reviews, so I passed the fix on." },
+    { id: "h1", ts: t(0, 9, 13), kind: "handoff", taskId: "hand1", to: "bot_specs", brief: "Review #809 before it merges. Focus on whether the cart mock hides real network bugs.", state: "working", startedAt: Date.now() - 4 * 60_000 },
+    { id: "q6", ts: t(0, 9, 13), kind: "result", ok: true, durationMs: 2_000 },
+    { id: "h2", ts: t(0, 9, 20), kind: "report", via: { kind: "report", from: "bot_specs", taskId: "hand1" }, text: "Reviewed #809: two nits, otherwise good to merge." },
+    { id: "h3", ts: t(0, 9, 21), kind: "user", origin: "handoff", from: "Scout", via: { kind: "handoff", from: "bot_scout", taskId: "hand2", brief: "Write the incident note for last night's checkout timeouts." }, text: "Write the incident note for last night's checkout timeouts." },
+    { id: "h4", ts: t(0, 9, 21), kind: "assistant", text: "Looking at the" },
+    { id: "h5", ts: t(0, 9, 21), kind: "result", ok: false, durationMs: 1_000, stopped: { by: "owner" } },
+    { id: "s1", ts: t(0, 9, 25), kind: "user", text: "Try the nightly digest again" },
+    { id: "s2", ts: t(0, 9, 25), kind: "assistant", text: "Starting the digest" },
+    { id: "s3", ts: t(0, 9, 25), kind: "result", ok: false, durationMs: 1_000, stopped: { by: "bot_scout" } },
+    { id: "f1", ts: t(0, 9, 30), kind: "user", text: "Make me a bot for the changelog" },
+    { id: "f2", ts: t(0, 9, 30), kind: "tool", call: { toolUseId: "tu-f2", name: "mcp__anywhere__propose_bot", detail: { kind: "other", input: {} }, status: "ok", output: '{"draftId":"drf_quill"}', durationMs: 40 } },
+    { id: "f3", ts: t(0, 9, 30), kind: "assistant", text: "Done. Quill will draft the changelog from merged PRs." },
+    { id: "f4", ts: t(0, 9, 31), kind: "result", ok: true, durationMs: 2_000 },
+    { id: "f5", ts: t(0, 9, 38), kind: "user", text: "And the weekly summary?" },
+    { id: "f6", ts: t(0, 9, 38), kind: "result", ok: false, durationMs: 1_000, error: "Claude hit its usage limit. It resets at 3:00 PM." },
+  ] as Record<string, unknown>[]).map((it, i) => ({ seq: i + 1, ...it })) as unknown as Item[]));
+  seqs.set("zoe-home", PROTO_TIMELINES.get("zoe-home")!.length);
+  P5_MARKS.set("zoe-home/r3", { agentId: "zoe-home", itemId: "r3", reactions: ["🎉"], pinned: false });
+}
+// FIXTURE_BOT_P6=1 (with FIXTURE_BOT_PROTO): Zoe's chat holds phase 6's cards: two open asks and two answered, a question
+// of two pages, six workers (queued, working, one waiting on a command, one on a question, two done) and a worker's PR
+// with its merge check. bot.proof answers with a skipped test and edits outside Zoe's folders; Always answers bot.notice. bots.stop clears the running counts.
+const BOT_P6 = BOT_PROTO && !!process.env.FIXTURE_BOT_P6;
+const P6_ASKS = [
+  { requestId: "zoe-ask-1", agentId: "zoe-home", toolName: "Bash", detail: { kind: "shell", command: "pnpm vitest run apps/web --reporter=dot" }, options: [{ id: "bot-always", label: "Always for Zoe" }] },
+  { requestId: "zoe-ask-2", agentId: "zoe-home", toolName: "Bash", detail: { kind: "shell", command: "git push origin fix-coupon-rounding" }, options: [{ id: "bot-always", label: "Always for Zoe" }] },
+  { requestId: "wk-ci", agentId: "zoe-w3", toolName: "Bash", detail: { kind: "shell", command: "gh run rerun 4417 --failed" }, options: [{ id: "bot-always", label: "Always for Zoe" }] },
+  { requestId: "zoe-question", agentId: "zoe-home", toolName: "AskUserQuestion", detail: { kind: "other", name: "AskUserQuestion", input: { questions: [
+    { question: "Which suites should run?", header: "Suites", options: ["Web", "iOS", "Go", "Desktop", "Protocol", "CLI", "Relay", "Android", "E2E"].map((label) => ({ label, description: "" })), multiSelect: true },
+    { question: "Where should the fix go?", header: "Branch", options: [{ label: "main", description: "next release" }, { label: "release/0.1.89", description: "hotfix now" }, { label: "Both", description: "cherry-pick" }], multiSelect: false },
+  ] } } },
+];
+if (BOT_P6) {
+  const t = (h: number, m: number) => Date.now() - (9 * 60 + 42 - h * 60 - m) * 60_000;
+  const ask = (id: string, ts: number, requestId: string, command: string, extra: Record<string, unknown> = {}) => ({ id, ts, kind: "ask", requestId, toolName: "Bash", detail: { kind: "shell", command }, ...extra });
+  PROTO_TIMELINES.set("zoe-home", (([
+    { id: "w1", ts: t(9, 0), kind: "user", text: "Look at last night's failures and fix what you can." },
+    { id: "w2", ts: t(9, 0), kind: "assistant", text: "Started six workers on last night's failures." },
+    { id: "w3", ts: t(9, 1), kind: "result", ok: true, durationMs: 2_000 },
+    { id: "w4", ts: t(9, 20), kind: "delivery", taskIds: ["p6done"], childIds: ["zoe-w5"], titles: ["Use the cart mock in the checkout test"], agents: ["claude"], outcome: "done", prs: [{ taskId: "p6done", repo: "acme/zoes", number: 809 }] },
+    { id: "a1", ts: t(9, 25), kind: "user", text: "Clean the cache and fetch main first." },
+    ask("a2", t(9, 25), "zoe-done-1", "git fetch origin main", { answer: "once" }),
+    ask("a3", t(9, 26), "zoe-done-2", "rm -rf node_modules/.cache", { answer: "denied" }),
+    { id: "a4", ts: t(9, 26), kind: "result", ok: true, durationMs: 2_000 },
+    { id: "a5", ts: t(9, 30), kind: "user", text: "Now run the web tests and push the coupon fix." },
+    { id: "a6", ts: t(9, 30), kind: "tool", call: { toolUseId: "tu-q", name: "AskUserQuestion", status: "running", detail: P6_ASKS[3].detail } },
+    ask("a7", t(9, 31), "zoe-ask-1", "pnpm vitest run apps/web --reporter=dot", { of: { n: 1, total: 2 } }),
+    ask("a8", t(9, 31), "zoe-ask-2", "git push origin fix-coupon-rounding", { of: { n: 2, total: 2 } }),
+  ] as Record<string, unknown>[]).map((it, i) => ({ seq: i + 1, ...it })) as unknown as Item[]));
+  seqs.set("zoe-home", PROTO_TIMELINES.get("zoe-home")!.length);
+  const w = (n: number, extra: Record<string, unknown>) => ({ taskId: `p6w${n}`, parentId: "zoe-home", childId: `zoe-w${n}`, agent: "claude", status: "working", createdAt: t(9, 0) + n * 1000, ...extra }) as unknown as Task;
+  const step = (text: string, state: string) => ({ text, state });
+  const worker = summaries.find((s) => s.id === "fix")!;
+  Object.assign(worker, { tree: worker.cwd });
+  tasks.set("zoe-home", [
+    w(1, { title: "Weekly dependency sweep", agent: "codex", status: "queued", queuedFor: "slot", childId: "", branch: "deps-sweep" }),
+    w(2, { title: "Fix flaky checkout test", branch: "fix-flaky-checkout", steps: [step("Read the checkout test", "done"), step("Running vitest · step 6", "cur"), step("Open a PR", "todo")], earlier: 5 }),
+    w(3, { title: "Fix CI on main", branch: "fix-ci", steps: [step("Read the run log", "done"), step("Checkout test timed out", "fail"), step("Rerun failed jobs", "cur")], ask: { requestId: "wk-ci", agentId: "zoe-w3", command: "gh run rerun 4417 --failed" } }),
+    w(4, { title: "Bump vitest to 3.2", agent: "codex", branch: "bump-vitest", question: "Pin to 3.2.0, or follow 3.2.x?" }),
+    { ...w(5, { title: "Use the cart mock in the checkout test", status: "completed", settledAt: t(9, 20), branch: "fix-flaky-checkout", pr: { repo: "acme/zoes", number: 809 } }), taskId: "p6done",
+      steps: [step("Found the network call", "done"), step("Used the cart mock", "done"), step("Opened #809", "done")], earlier: 2, total: 5,
+      summary: "The test waited on a real network call. With the mock, 50 runs in a row passed.", diff: { additions: 6, deletions: 9, files: 2 } } as unknown as Task,
+    w(6, { taskId: "p6branch", childId: "fix", title: "Fix stale terminal reveal", status: "completed", settledAt: t(9, 21), branch: "fix/restore-handoff", summary: "Restored the terminal after the hand-off." }),
+  ]);
+}
+const P6_PROOF = { type: "bot.proof", botId: "bot_zoe", taskId: "p6done", tree: "/tmp/wt/fix-flaky-checkout", pr: { repo: "acme/zoes", number: 809, title: "Use the cart mock in the checkout test", url: "https://github.com/acme/zoes/pull/809", base: "main", head: "fix-flaky-checkout" }, checks: { passed: 11, failed: 0, pending: 0 }, mergeable: "MERGEABLE", behind: 0, diff: { additions: 6, deletions: 9, files: 2 }, flags: [{ kind: "skipped-test", text: "applies coupon on yearly plan" }, { kind: "outside-folders", paths: ["apps/api"] }] };
+// FIXTURE_BOT_P7=1 (with FIXTURE_BOT_P6): phase 7's panel. Zoe works in three projects, starts new work right away, keeps
+// to two folders and runs two commands without asking; her activity has done work this week and earlier; her Library
+// answers bot.library with images, links, files and a pin, filtered, searched, sorted and paged two at a time.
+const BOT_P7 = BOT_P6 && !!process.env.FIXTURE_BOT_P7;
+if (BOT_P7) {
+  const zoe = repoPath("app-android");
+  BOT_LIST = BOT_LIST.map((b) => (b.id === "bot_zoe" ? { ...b, job: "Keeps main green and ships the fixes", projects: [zoe, repoPath("app-ios"), repoPath("marketing")], newWork: "now", folders: ["apps/web/**", "packages/ui/**"], allow: ["pnpm vitest run apps/web", "git status*"], agent: "claude", workers: ["codex"] } : b));
+  AUTOMATIONS.push({ id: "pa4", name: "Review queue sweep", prompt: "Do your job: Review queue sweep.", provider: "claude", folder: zoe, schedule: { kind: "days", days: [1, 2, 3, 4, 5], time: "14:00" }, timeZone: "UTC", resultsTo: "home", enabled: false, botId: "bot_zoe" } as (typeof AUTOMATIONS)[number]);
+}
+const P7_DAY = 1440;
+const P7_ACTIVITY = () => [
+  activity("worker", "p7a", 2 * P7_DAY, "Fixed the coupon rounding", "completed", { agentId: "zoe-w5", bucket: "done", pr: { repo: "acme/zoes", number: 806 } }),
+  activity("handoff", "p7b", 3 * P7_DAY, "Handed #809 to Specs", "answered", { bucket: "done" }),
+  activity("worker", "p7c", 4 * P7_DAY, "Bump Go to 1.25", "failed", { bucket: "done" }),
+  ...["Release notes 0.1.88", "Triage new issues", "Clean stale worktrees", "Draft the ADR", "Fix iOS launch crash", "Rename the plugin"].map((t, i) =>
+    activity("run", `p7e${i}`, (i + 1) * 7 * P7_DAY + 60, t, "done", { bucket: "done" })),
+];
+const P7_LIBRARY = [
+  { id: 1, kind: "file", title: "flaky-runs.csv", fileId: "f7a", at: now - 3 * P7_DAY * MIN, agentId: "zoe-home", itemId: "w2" },
+  { id: 2, kind: "link", title: "github.com/acme/zoes/pull/809", url: "https://github.com/acme/zoes/pull/809", at: now - 2 * P7_DAY * MIN, agentId: "zoe-home", itemId: "w4" },
+  { id: 3, kind: "pin", title: "Started six workers on last night's failures.", at: now - 60 * MIN, agentId: "zoe-home", itemId: "w2" },
+  { id: 4, kind: "image", title: "checkout-error.png", fileId: "f7b", at: now - 30 * MIN, agentId: "zoe-home", itemId: "a5" },
+  { id: 5, kind: "link", title: "sentry.io/acme/zoes/issues/4417", url: "https://sentry.io/acme/zoes/issues/4417", at: now - 10 * MIN, agentId: "zoe-home", itemId: "a5" },
+];
+const p7Verb = (ws: { send(s: string): unknown }, f: any): boolean => {
+  if (!BOT_P7 || f.botId !== "bot_zoe") return false;
+  if (f.type === "bot.attachment" && f.fileId === "f7b") {
+    ws.send(JSON.stringify({ type: "bot.attachment", id: f.id, botId: f.botId, fileId: f.fileId, name: "checkout-error.png", data: P5_PNG }));
+    return true;
+  }
+  if (f.type === "bot.activity") return ws.send(JSON.stringify({ type: "bot.activity", id: f.id, botId: f.botId, entries: P7_ACTIVITY() })), true;
+  if (f.type !== "bot.library") return false;
+  const of: Record<string, string> = { images: "image", links: "link", files: "file" };
+  let list = P7_LIBRARY.filter((e) => (f.filter === "all" || e.kind === of[f.filter]) && (!f.query || e.title.toLowerCase().includes(String(f.query).toLowerCase())));
+  list = list.sort((a, b) => (f.order === "oldest" ? a.at - b.at : b.at - a.at));
+  const from = f.before ? list.findIndex((e) => e.id === f.before) + 1 : 0;
+  const page = list.slice(from, from + 3);
+  return ws.send(JSON.stringify({ type: "bot.library", id: f.id, botId: f.botId, entries: page, hasMore: from + 3 < list.length })), true;
+};
+const p6Verb = (ws: { send(s: string): unknown }, f: any): boolean => {
+  if (!BOT_P6) return false;
+  if (f.type === "bots.stop") {
+    const workers = BOT_LIST.reduce((n, b) => n + Number(b.running ?? 0), 0);
+    BOT_LIST = BOT_LIST.map((b) => ({ ...b, running: 0 }));
+    ws.send(JSON.stringify({ type: "bots.stopped", id: f.id, turns: 0, workers, queued: 0 }));
+    botLists(ws);
+    return true;
+  }
+  // FIXTURE_P6_PROOF=slow holds the answer back so the skeleton shows; =fail answers with a problem.
+  if (f.type === "bot.proof") {
+    const answer = process.env.FIXTURE_P6_PROOF === "fail" ? { type: "bot.proof", id: f.id, botId: f.botId, taskId: f.taskId, problem: "failed", behind: 0, flags: [] } : { ...P6_PROOF, id: f.id };
+    if (process.env.FIXTURE_P6_PROOF === "slow") setTimeout(() => ws.send(JSON.stringify(answer)), 60_000);
+    else ws.send(JSON.stringify(answer));
+    return true;
+  }
+  if (f.type === "gh.pr.merge") return ws.send(JSON.stringify({ type: "ack", id: f.id })), true;
+  const asked = P6_ASKS.find((r) => r.requestId === f.requestId);
+  if (f.type === "permission.resolve" && asked) {
+    ws.send(JSON.stringify({ type: "permission.resolved", requestId: f.requestId, decision: f.decision }));
+    if (f.option === "bot-always") ws.send(JSON.stringify({ type: "bot.notice", botId: "bot_zoe", text: "Saved to Zoe’s settings" }));
+    const had = PROTO_TIMELINES.get("zoe-home")!.find((it: any) => it.requestId === f.requestId || (asked.toolName === "AskUserQuestion" && it.call?.name === "AskUserQuestion")) as any;
+    if (had?.kind === "ask") item(ws as Ws, "zoe-home", { ...had, of: undefined, answer: f.option === "bot-always" ? "always" : f.decision === "deny" ? "denied" : "once" });
+    if (had?.kind === "tool") {
+      const said = Object.entries(f.answers ?? {}).map(([q, a]) => `"${q}"="${a}"`).join(", ");
+      item(ws as Ws, "zoe-home", { ...had, call: { ...had.call, status: f.decision === "deny" ? "error" : "ok", output: `User has answered your questions: ${said}. You can now continue.` } });
+    }
+    return true;
+  }
+  return false;
+};
+const p5Marks = () => JSON.stringify({ type: "bot.marks", botId: "bot_zoe", marks: [...P5_MARKS.values()] });
+const p5Verb = (ws: { send(s: string): unknown }, f: any): boolean => {
+  if (!BOT_P5) return false;
+  if ((f.type === "bot.open" || f.type === "bot.timeline") && f.botId === "bot_zoe") {
+    ws.send(p5Marks());
+    if (f.type === "bot.timeline") ws.send(JSON.stringify({ type: "bot.timeline", id: f.id, botId: f.botId, chats: [], hasOlder: false }));
+    else ws.send(JSON.stringify({ type: "ack", id: f.id }));
+    return true;
+  }
+  if (f.type === "bot.react" || f.type === "bot.pin") {
+    const key = `${f.agentId}/${f.itemId}`;
+    const m = P5_MARKS.get(key) ?? { agentId: f.agentId, itemId: f.itemId, reactions: [], pinned: false };
+    if (f.type === "bot.pin") m.pinned = f.pinned;
+    else m.reactions = m.reactions.includes(f.emoji) ? m.reactions.filter((e) => e !== f.emoji) : [...m.reactions, f.emoji];
+    P5_MARKS.set(key, m);
+    ws.send(JSON.stringify({ type: "ack", id: f.id }));
+    ws.send(p5Marks());
+    return true;
+  }
+  if (f.type === "bot.attachment.put") {
+    const had = f.index === 0 ? "" : (P5_FILES.get(f.fileId)?.data ?? "");
+    P5_FILES.set(f.fileId, { name: f.name, data: Buffer.concat([Buffer.from(had, "base64"), Buffer.from(f.data, "base64")]).toString("base64") });
+    ws.send(JSON.stringify(f.last ? { type: "bot.attachment.done", id: f.id, botId: f.botId, fileId: f.fileId } : { type: "ack", id: f.id }));
+    return true;
+  }
+  if (f.type === "bot.attachment" && P5_FILES.has(f.fileId)) {
+    const file = P5_FILES.get(f.fileId)!;
+    ws.send(JSON.stringify({ type: "bot.attachment", id: f.id, botId: f.botId, fileId: f.fileId, name: file.name, data: file.data }));
+    return true;
+  }
+  if (f.type === "bot.worker.stop") return ws.send(JSON.stringify({ type: "ack", id: f.id })), true;
+  return false;
+};
+// What pocketd echoes for the owner's message to a bot: its reply's snippet and its files, beside the text.
+const p5Prompt = (ws: Ws, f: any): boolean => {
+  if (!BOT_P5 || (!f.replyTo && !f.files?.length)) return false;
+  const said = PROTO_TIMELINES.get(f.replyTo?.agentId ?? "")?.find((i) => (i as { id: string }).id === f.replyTo?.itemId) as { text?: string } | undefined;
+  const replyTo = f.replyTo && { ...f.replyTo, snippet: (said?.text ?? "").replace(/`/g, "").slice(0, 80) };
+  const files = (f.files ?? []).map((id: string) => {
+    const name = P5_FILES.get(id)?.name ?? id;
+    return { fileId: id, name, kind: /\.(png|jpe?g|gif|webp)$/i.test(name) ? "image" : "file" };
+  });
+  item(ws, f.agentId, { id: `u-${Date.now()}-${++userSeq}`, kind: "user", text: f.text, ...(replyTo ? { replyTo } : {}), ...(files.length ? { files } : {}) } as unknown as Item);
+  setTimeout(() => reply(ws, f.agentId, "Got it.", 4), 1500);
+  return true;
+};
+// U3: the gallery's templates ("Crew" and "SEO watcher", saved by the owner), and the first-run bots of FIXTURE_FIRST_RUN.
+const BOT_TEMPLATES = [
+  { id: "tpl_abcdefghijklmnop", name: "Crew", source: "user", connectors: [], automations: 0,
+    members: [
+      { key: "pm", name: "PM", model: "opus", access: "full", skills: ["plan-release", "write-spec"] },
+      { key: "tech-lead", name: "Tech Lead", model: "opus", access: "full", skills: ["review-pr"] },
+      { key: "designer", name: "Designer", model: "opus", access: "full" },
+      { key: "qa", name: "QA", model: "sonnet", access: "full" },
+      { key: "devops", name: "DevOps", model: "sonnet", access: "full" },
+    ] },
+  { id: "tpl_seo", name: "SEO watcher", source: "user", description: "Watches search rankings. Reports every morning.", connectors: ["search-console"], automations: 1,
+    members: [{ key: "seo", name: "SEO watcher", access: "ask", skills: ["rank-report", "find-drops"] }] },
+];
+const FIRST_RUN_GREETED = process.env.FIXTURE_FIRST_RUN === "greeted";
+const FIRST_RUN_ASKS = process.env.FIXTURE_FIRST_RUN === "asked";
+const FIRST_RUN_SEEDED = FIRST_RUN_GREETED || FIRST_RUN_ASKS;
+const FIRST_RUN_QUESTION = { questions: [{ question: "Com o que você quer que eu ajude mais?", header: "Ajuda", options: [{ label: "Revisar os PRs do app-android", description: "Você pediu reviews lá esta semana" }, { label: "Acompanhar os testes e2e instáveis", description: "Três sessões recentes foram sobre isso" }, { label: "Só quero testar primeiro", description: "" }], multiSelect: false }] };
+const FIRST_RUN_TIMELINE = [
+  { id: "fr-created", seq: 1, ts: now - 60_000, kind: "notice", created: true, text: "Scout was created" },
+  { id: "fr-hello", seq: 2, ts: now - 55_000, kind: "assistant", text: "Oi, eu sou o Scout 👋\nVi que você anda mexendo no app-android." },
+  ...(FIRST_RUN_ASKS ? [{ id: "fr-ask", seq: 3, ts: now - 54_000, kind: "tool", call: { toolUseId: "tu-fr-ask", name: "AskUserQuestion", status: "running", detail: { kind: "other", name: "AskUserQuestion", input: FIRST_RUN_QUESTION } } }] : []),
+];
+if (BOTS_V2 && process.env.FIXTURE_FIRST_RUN) {
+  const home = (terminalId: string, botId: string, status: string, extra: Record<string, unknown>) => {
+    const pm = summaries.find((s) => s.id === "ios-pm") as Record<string, unknown>;
+    const s = { ...structuredClone(pm), id: terminalId, terminalId, status, ...extra } as Record<string, unknown> & { bot?: Record<string, unknown> };
+    if (s.bot) s.bot.botId = botId;
+    summaries.push(s as (typeof summaries)[number]);
+  };
+  home("scout-home", "bot_scout", FIRST_RUN_SEEDED ? "idle" : "working", {});
+  home("nova-home", "bot_nova", "done", { failed: true, error: "claude exited with status 1" });
+  BOT_LIST.push(
+    { id: "bot_scout", name: "Scout", access: "ask", firstRun: true, kickoff: FIRST_RUN_GREETED ? "replied" : "running", terminalId: "scout-home", createdAt: now - 60_000 },
+    { id: "bot_nova", name: "Nova", access: "ask", firstRun: true, kickoff: "no_reply", kickoffError: "Invalid API key · Please run /login", terminalId: "nova-home", createdAt: now - 120_000 },
   );
 }
+const botLists = (ws: { send(s: string): unknown }) => {
+  if (process.env.FIXTURE_BOT_LIST === "loading") return;
+  ws.send(JSON.stringify({ type: "bot.list", bots: BOT_LIST }));
+  ws.send(JSON.stringify({ type: "group.list", groups: GROUP_LIST }));
+};
+// Refusals the bot screens' error states are captured against: a group, bot or draft id ending "_gone" is unknown.
+const refused = (
+  ws: { send(s: string): unknown },
+  f: { type: string; id: string; botId?: string; groupId?: string; draftId?: string },
+): boolean => {
+  const gone = (id?: string) => !!id && id.endsWith("_gone");
+  const code = gone(f.groupId) ? "unknown_group" : gone(f.botId) ? "unknown_bot" : gone(f.draftId) ? "draft_gone" : "";
+  if (!code) return false;
+  ws.send(JSON.stringify({ type: "error", id: f.id, code, message: `${code} (fixture)` }));
+  return true;
+};
+// The bots.v2 verbs: every one is acked; a pause, a resume, a delete or a connector change changes the lists, which
+// go out again. A connector named "…_gone" is refused, as pocketd refuses a config of no known type.
+const botVerb = (ws: { send(s: string): unknown }, f: { type: string; id: string; botId?: string; groupId?: string; name?: string; patch?: Record<string, unknown> }) => {
+  if (refused(ws, f)) return;
+  if (f.type === "template.list") {
+    ws.send(JSON.stringify({ type: "template.list", id: f.id, templates: BOT_TEMPLATES }));
+    return;
+  }
+  if (f.type === "bot.connector.set" && f.name?.endsWith("_gone")) {
+    ws.send(JSON.stringify({ type: "error", id: f.id, message: `${f.name}: a connector's type is stdio, http or sse` }));
+    return;
+  }
+  const named = (b: Record<string, unknown>) => (b.connectors as string[] | undefined) ?? [];
+  if (f.type === "bot.connector.set") {
+    BOT_LIST = BOT_LIST.map((b) => (b.id === f.botId ? { ...b, connectors: [...named(b).filter((n) => n !== f.name), f.name!].sort() } : b));
+  }
+  if (f.type === "bot.connector.delete") {
+    BOT_LIST = BOT_LIST.map((b) => (b.id === f.botId ? { ...b, connectors: named(b).filter((n) => n !== f.name) } : b));
+  }
+  if (f.type === "bot.update" && f.patch) {
+    BOT_LIST = BOT_LIST.map((b) => (b.id === f.botId ? { ...b, ...f.patch } : b));
+  }
+  if (f.type === "group.update" && f.patch?.name !== undefined) {
+    GROUP_LIST = GROUP_LIST.map((g) => (g.id === f.groupId ? { ...g, name: f.patch!.name } : g));
+  }
+  if (f.type === "bot.delete") {
+    BOT_LIST = BOT_LIST.filter((b) => b.id !== f.botId);
+    GROUP_LIST = GROUP_LIST.map((g) => ({ ...g, members: (g.members as string[]).filter((m) => m !== f.botId) }));
+  }
+  if (f.type === "group.delete") GROUP_LIST = GROUP_LIST.filter((g) => g.id !== f.groupId);
+  if (f.type === "bot.create" && (f as { name?: string }).name === "Taken") {
+    ws.send(JSON.stringify({ type: "error", id: f.id, code: "bot_exists", message: "a bot named Taken already exists" }));
+    return;
+  }
+  if (f.type === "bot.create") {
+    const { name, job, avatar } = f as { name?: string; job?: string; avatar?: string };
+    BOT_LIST.push({ id: `bot_${++BOTS_MADE}`, name, job, avatar, access: "ask", firstRun: true, kickoff: "starting", codeWork: "todo", openAtOnce: 3, ticketQuiet: [], createdAt: Date.now() });
+  }
+  if (f.type === "bot.kickoff.retry") {
+    BOT_LIST = BOT_LIST.map((b) => (b.id === f.botId ? { ...b, kickoff: "running", kickoffError: undefined } : b));
+  }
+  ws.send(JSON.stringify({ type: "ack", id: f.id }));
+  botLists(ws);
+};
+// Bot files for U4's editor: bot.file.read answers from BOT_FILES; bot.file.write lands when its baseRevision is the file's
+// revision, else it is refused stale_file with the revision now. FIXTURE_BOT_FILE_STALE=1 makes the first write find the
+// soul rewritten by its bot, as first-run setup does.
+const BOT_FILES: Record<string, { text: string; revision: string }> = {
+  "bot_captain:SOUL.md": { text: "# Release captain\n\nI ship the Android app every second Tuesday.\n\n- Keep the changelog short.\n- Ask before a hotfix.", revision: "r1" },
+  "bot_captain:MEMORY.md": { text: "", revision: "" },
+  "bot_captain:skills/hotfix/SKILL.md": { text: "---\nname: hotfix\n---\n\nBranch from the release tag, fix, tag a patch.", revision: "d2" },
+};
+let staleOnce = !!process.env.FIXTURE_BOT_FILE_STALE;
+let fileRev = 1;
+const botFile = (ws: { send(s: string): unknown }, f: { type: string; id: string; botId?: string; path?: string; content?: string; baseRevision?: string }): boolean => {
+  if (f.type !== "bot.file.read" && f.type !== "bot.file.write") return false;
+  const key = `${f.botId}:${f.path}`;
+  const file = BOT_FILES[key] ?? { text: "", revision: "" };
+  const reply = (fl: { text: string; revision: string }) =>
+    ws.send(JSON.stringify({ type: "bot.file", id: f.id, botId: f.botId, path: f.path, content: fl.text, revision: fl.revision }));
+  if (f.type === "bot.file.read") {
+    reply(file);
+    return true;
+  }
+  if (staleOnce) {
+    staleOnce = false;
+    BOT_FILES[key] = { text: file.text + "\n- Greet new people by name.", revision: `r${++fileRev}` };
+  }
+  const now = BOT_FILES[key] ?? file;
+  if (f.baseRevision !== now.revision) {
+    ws.send(JSON.stringify({ type: "error", id: f.id, code: "stale_file", message: "The file changed since you opened it", detail: now.revision }));
+    return true;
+  }
+  BOT_FILES[key] = { text: f.content ?? "", revision: `r${++fileRev}` };
+  reply(BOT_FILES[key]);
+  return true;
+};
+// U4's settings records: Release captain has an approved skill, one changed since approval (hotfix, task 56's file) and one
+// it proposed. Approving, rejecting, accepting or dismissing changes them and sends them again.
+let CAPTAIN_SKILLS: { name: string; sha: string; approved: boolean }[] = [
+  { name: "release-notes", sha: "c1", approved: true },
+  { name: "hotfix", sha: "d2", approved: false },
+];
+let U4_DRAFTS: Record<string, unknown>[] = [
+  { id: "drf_skill", proposerBotId: "bot_captain", kind: "skill", status: "open", createdAt: now - 600_000, expiresAt: now + 14 * 86_400_000,
+    why: "You asked me to keep the changelog short",
+    skill: { name: "changelog", body: "Write the changelog from the merged pull request titles, newest first." } },
+];
+const u4Lists = (ws: { send(s: string): unknown }) => {
+  ws.send(JSON.stringify({ type: "bot.skills", botId: "bot_captain", skills: CAPTAIN_SKILLS }));
+  ws.send(JSON.stringify({ type: "draft.list", drafts: [...U4_DRAFTS, ...DRAFT_LIST] }));
+};
+const botSkillVerb = (ws: { send(s: string): unknown }, f: { type: string; id: string; name?: string; draftId?: string }): boolean => {
+  if (f.type === "bot.skill.approve") CAPTAIN_SKILLS = CAPTAIN_SKILLS.map((s) => (s.name === f.name ? { ...s, approved: true } : s));
+  else if (f.type === "bot.skill.reject") CAPTAIN_SKILLS = CAPTAIN_SKILLS.filter((s) => s.name !== f.name);
+  else if ((f.type === "draft.accept" || f.type === "draft.dismiss") && f.draftId === "drf_skill") {
+    if (f.type === "draft.accept") CAPTAIN_SKILLS = [...CAPTAIN_SKILLS, { name: "changelog", sha: "e3", approved: true }];
+    U4_DRAFTS = [];
+  } else if ((f.type === "draft.accept" || f.type === "draft.dismiss") && DRAFT_LIST.some((d) => d.id === f.draftId)) {
+    // The Planner's proposals (task 48): accept or dismiss turns the card to Created or Dismissed.
+    const status = f.type === "draft.accept" ? "accepted" : "dismissed";
+    DRAFT_LIST = DRAFT_LIST.map((d) => (d.id === f.draftId ? { ...d, status } : d));
+  } else return false;
+  ws.send(JSON.stringify({ type: "ack", id: f.id }));
+  u4Lists(ws);
+  return true;
+};
+// P3's memory: Release captain has two New facts, three Kept and one Archived. Set and undo change them and send the
+// memory again, with the latest change to each fact undoable.
+type Fact = { id: string; text: string; state: string; source: { kind: string; label: string }; createdAt: number; changedAt: number; project?: string };
+type MemoryEntry = { id: string; factId: string; change: string; actor: string; text: string; at: number; before?: Fact };
+const fact = (id: string, text: string, state: string, kind: string, label: string, ago: number): Fact =>
+  ({ id, text, state, source: { kind, label }, createdAt: now - ago * MIN, changedAt: now - ago * MIN });
+let MEMORY: Fact[] = [
+  fact("mem_6", "login.spec.ts is flaky: about 1 run in 6 on main", "new", "run", "run today 9:00", 40),
+  fact("mem_5", "Linh owns the billing tests; tag her on real breaks", "new", "chat", "home chat", 95),
+  fact("mem_4", "Never merge without asking", "kept", "chat", "home chat", 6 * 1440),
+  fact("mem_3", "Release branches are cut on the second Tuesday", "kept", "ticket", "#42 merged", 8 * 1440),
+  fact("mem_2", "Changelog lines start with a verb", "kept", "bot", "from Dev", 9 * 1440),
+  fact("mem_1", "Start a worker session for each flaky test", "archived", "run", "run Nov 30 9:00", 10 * 1440),
+];
+if (process.env.FIXTURE_BOT_MEMORY) MEMORY.unshift({ ...fact("mem_7", "Keep the sidebar on the left", "kept", "chat", "home chat", 3 * 60), project: registered.get(repoPath("app-android"))!.id });
+type Tidy = { merged: { from: string[]; into: string }[]; archived: string[] };
+let MEMORY_LOG: (MemoryEntry & Partial<Tidy>)[] = [
+  { id: "mch_7", factId: "", change: "tidied", actor: "tidy", text: "Tidied 5 lines: 2 merged, 3 moved to archive", at: now - 20 * MIN,
+    merged: [
+      { from: ["login.spec.ts is flaky: about 1 run in 6 on main", "login.spec.ts was fixed by PR #418"], into: "login.spec.ts was flaky (1 in 6) until PR #418 fixed it; flag it if it fails again" },
+      { from: ["Never merge without asking", "Don't merge even when CI is green"], into: "Never merge, even when CI is green; ask first" },
+    ],
+    archived: ["Renovate opens PRs on Mondays", "CI uses Node 18", "The e2e suite takes 14 minutes"] },
+  { id: "mch_6", factId: "mem_6", change: "added", actor: "bot", text: MEMORY[0].text, at: now - 40 * MIN },
+  { id: "mch_5", factId: "mem_5", change: "added", actor: "bot", text: MEMORY[1].text, at: now - 95 * MIN },
+  { id: "mch_4", factId: "mem_1", change: "archived", actor: "owner", text: MEMORY[5].text, at: now - 7 * 1440 * MIN, before: { ...MEMORY[5], state: "kept" } },
+  { id: "mch_3", factId: "mem_4", change: "kept", actor: "owner", text: MEMORY[2].text, at: now - 6 * 1440 * MIN + 8 * MIN, before: { ...MEMORY[2], state: "new" } },
+  { id: "mch_2", factId: "mem_4", change: "added", actor: "bot", text: MEMORY[2].text, at: now - 6 * 1440 * MIN },
+];
+let memoryRev = 7;
+const memorySnapshot = (id = "") => {
+  const latest = new Set<string>();
+  const history = MEMORY_LOG.map(({ before: _, ...e }) => {
+    const undoable = !latest.has(e.factId);
+    latest.add(e.factId);
+    return { ...e, undoable };
+  });
+  return JSON.stringify({ type: "bot.memory", id, botId: "bot_captain", facts: MEMORY, history });
+};
+const botMemoryVerb = (ws: { send(s: string): unknown }, f: { type: string; id: string; botId?: string; factId?: string; entryId?: string; state?: string; text?: string; forget?: boolean }): boolean => {
+  if (BOT_PROTO && f.type === "bot.memory") {
+    const facts = f.botId === "bot_zoe" ? [
+      fact("mem_2", "Write the changelog in plain English.", "kept", "chat", "home chat", 95),
+      fact("mem_1", "Run the checkout suite before opening a release PR.", "kept", "chat", "home chat", 120),
+    ] : [];
+    ws.send(JSON.stringify({ type: "bot.memory", id: f.id, botId: f.botId, facts, history: [] }));
+    return true;
+  }
+  if (!f.type.startsWith("bot.memory") || f.botId !== "bot_captain") return false;
+  const log = (factId: string, change: string, text: string, before?: Fact) => MEMORY_LOG.unshift({ id: `mch_${++memoryRev}`, factId, change, actor: "owner", text, at: Date.now(), before });
+  if (f.type === "bot.memory.set") {
+    const was = MEMORY.find((m) => m.id === f.factId);
+    if (!was) return ws.send(JSON.stringify({ type: "error", id: f.id, code: "unknown_fact", message: "That fact is gone" })), true;
+    if (f.forget) {
+      MEMORY = MEMORY.filter((m) => m !== was);
+      log(was.id, "forgotten", was.text, was);
+    } else {
+      const next = { ...was, state: f.state ?? was.state, text: f.text ?? was.text, changedAt: Date.now() };
+      MEMORY = MEMORY.map((m) => (m === was ? next : m));
+      log(was.id, f.text ? "edited" : f.state ?? "edited", next.text, was);
+    }
+  } else if (f.type === "bot.memory.undo") {
+    const e = MEMORY_LOG.find((x) => x.id === f.entryId);
+    if (!e || MEMORY_LOG.find((x) => x.factId === e.factId) !== e) return ws.send(JSON.stringify({ type: "error", id: f.id, code: "not_undoable", message: "Only the latest change to a fact can be undone" })), true;
+    MEMORY_LOG = MEMORY_LOG.filter((x) => x !== e);
+    MEMORY = e.before ? [...MEMORY.filter((m) => m.id !== e.factId), e.before] : MEMORY.filter((m) => m.id !== e.factId);
+  }
+  if (f.type !== "bot.memory") ws.send(JSON.stringify({ type: "ack", id: f.id }));
+  ws.send(memorySnapshot(f.type === "bot.memory" ? f.id : ""));
+  return true;
+};
+// P4's activity: Release captain has tickets, runs, handoffs and memory changes over a week; every other bot has none.
+// FIXTURE_BOT_ACTIVITY=error refuses the ask, so the view shows its error state.
+const activity = (kind: string, key: string, ago: number, title: string, state: string, extra: Record<string, unknown> = {}) =>
+  ({ id: `${kind}:${key}`, kind, at: now - ago * MIN, title, state, ...extra });
+const ACTIVITY = [
+  activity("ticket", "t7", 7, "Trim scrollback under memory pressure", "live", { ticketId: "t7", number: 7, status: "needsYou" }),
+  activity("ticket", "t9", 22, "Rename groups inline in the sidebar", "live", { ticketId: "t9", number: 9, status: "done" }),
+  activity("run", "wake_au7_1", 40, "Woke on schedule: Reviewed 3 pull requests and left 2 comments", "done", { trigger: "schedule", automationId: "au7", agentId: "crash", endedAt: now - 40 * MIN + 112_000 }),
+  activity("memory", "mch_6", 41, "Remembered “login.spec.ts is flaky: about 1 run in 6 on main”", "added", { detail: "from run today 9:00", undo: "mch_6" }),
+  activity("run", "wake_au7_2", 1440 + 30, "Woke on schedule: cargo test failed in composer.rs", "failed", { trigger: "schedule", automationId: "au7", agentId: "haptics", endedAt: now - (1440 + 30) * MIN + 48_000 }),
+  activity("handoff", "dlg_1", 1440 + 90, "Asked Dev to look at the flaky login test", "answered", { detail: "Dev answered" }),
+  activity("ticket", "t11", 1440 + 200, "Reveal worktree in Finder", "closed", { ticketId: "t11", number: 11, closedWhy: "merged" }),
+  activity("memory", "mch_3", 2 * 1440, "Kept “Never merge without asking”", "kept", { detail: "by you" }),
+  activity("run", "wake_au7_3", 2 * 1440 + 10, "Woke on schedule", "quiet", { trigger: "schedule", automationId: "au7", agentId: "split", endedAt: now - (2 * 1440 + 10) * MIN + 9_000 }),
+  activity("handoff", "dlg_2", 3 * 1440, "Asked QA to retest the Android build", "noanswer", { detail: "QA didn't answer" }),
+  activity("ticket", "t12", 3 * 1440 + 60, "Try a denser session list", "closed", { ticketId: "t12", number: 12, closedWhy: "closed" }),
+];
+// FIXTURE_BOT_P4: the captain's earlier chat (a delivered PR, a connector it asked for, a file it made), its activity
+// sorted into Now / Up next / Done with a worker that opened a PR, and the verbs that read them.
+const EARLIER = [
+  { id: "e1", seq: 0, kind: "user", text: "Ship the Android 2.4 release notes." },
+  { id: "e2", seq: 1, kind: "assistant", text: "Dev opened the release-notes PR. I need Linear to close the release tickets." },
+  { id: "e3", seq: 2, kind: "delivery", taskIds: ["tk_1"], childIds: ["fix-dev"], titles: ["Write release notes"], agents: ["claude"], outcome: "done", prs: [{ taskId: "tk_1", repo: "acme/app-android", number: 412 }] },
+  { id: "e4", seq: 3, kind: "connector_request", name: "linear", reason: "To close the 2.4 tickets once the notes merge." },
+  { id: "e5", seq: 4, kind: "file", botId: "bot_captain", fileId: "f_notes", name: "release-notes-2.4.md", size: 18_432 },
+  { id: "e6", seq: 5, kind: "result", ok: true, durationMs: 9_000 },
+].map((i) => ({ ...i, ts: now - (1440 + 60 - i.seq) * MIN }));
+const P4_ACTIVITY = [
+  ...(process.env.FIXTURE_BOT_MEMORY ? [activity("worker", "fix-rev", 120, "Fix the coupon rounding", "completed", { agentId: "fix-rev", bucket: "done", endedAt: now - 120 * MIN, recalled: [{ id: "mem_7", text: "Keep the sidebar on the left", project: registered.get(repoPath("app-android"))!.id, source: { kind: "chat", label: "home chat" } }, { id: "mem_3", text: "Release branches are cut on the second Tuesday", source: { kind: "ticket", label: "#42 merged" } }] })] : []),
+  activity("worker", "tk_2", 5, "Bump react-native to 0.77", "running", { agentId: "fix-dev", detail: "Dev", bucket: "now", pr: { repo: "acme/app-android", number: 415 } }),
+  activity("run", "wake_au7_0", 1, "Woke on schedule", "held", { trigger: "schedule", automationId: "au7", bucket: "next" }),
+  activity("worker", "tk_1", 1440 + 50, "Write release notes", "done", { agentId: "fix-dev", detail: "Dev", endedAt: now - (1440 + 50) * MIN, bucket: "done", pr: { repo: "acme/app-android", number: 412 } }),
+  ...ACTIVITY.map((e) => ({ ...e, bucket: e.state === "live" && e.status !== "done" ? "now" : "done" })),
+];
+const botChatVerb = (ws: { send(s: string): unknown }, f: { type: string; id: string; botId?: string; fileId?: string }): boolean => {
+  if (f.type === "bot.read") return ws.send(JSON.stringify({ type: "ack", id: f.id })), true;
+  if (f.type === "bot.timeline")
+    return ws.send(JSON.stringify({ type: "bot.timeline", id: f.id, botId: f.botId, chats: f.botId === "bot_captain" ? [{ agentId: process.env.FIXTURE_BOT_HOST ? "devbox/a9" : "fix-old", startedAt: EARLIER[0].ts, items: EARLIER }] : [], hasOlder: false })), true;
+  if (f.type === "bot.attachment")
+    return ws.send(JSON.stringify({ type: "bot.attachment", id: f.id, botId: f.botId, fileId: f.fileId, name: "release-notes-2.4.md", data: Buffer.from("# Android 2.4\n").toString("base64") })), true;
+  return false;
+};
+// FIXTURE_SUGGESTIONS=1: a review of the Release captain's work suggests two next steps; bot.suggestion.dismiss takes
+// one down and the activity goes out again.
+let SUGGESTIONS: Record<string, unknown>[] = process.env.FIXTURE_SUGGESTIONS
+  ? [
+      { id: "worker:w-build", at: Date.now() - 20 * 60_000, title: "Worker failed: Check the release build", why: "./gradlew assembleRelease exited 1: lint found 3 errors", agentId: "fix", taskId: "w-build" },
+      { id: "run:r-nightly", at: Date.now() - 3 * 3_600_000, title: "Run failed: Nightly smoke test", why: "adb: device offline", agentId: "fix" },
+    ]
+  : [];
+const botActivityVerb = (ws: { send(s: string): unknown }, f: { type: string; id: string; botId?: string; suggestionId?: string }): boolean => {
+  if (f.type === "bot.suggestion.dismiss") {
+    SUGGESTIONS = SUGGESTIONS.filter((s) => s.id !== f.suggestionId);
+    ws.send(JSON.stringify({ type: "ack", id: f.id }));
+    f = { type: "bot.activity", id: "", botId: f.botId };
+  }
+  if (f.type !== "bot.activity") return false;
+  if (process.env.FIXTURE_BOT_ACTIVITY === "error") return ws.send(JSON.stringify({ type: "error", id: f.id, code: "internal", message: "activity unavailable" })), true;
+  const captain = f.botId === "bot_captain";
+  ws.send(JSON.stringify({ type: "bot.activity", ...(f.id ? { id: f.id } : {}), botId: f.botId, entries: captain ? (BOT_P4 ? P4_ACTIVITY : ACTIVITY) : [], ...(captain && SUGGESTIONS.length ? { suggestions: SUGGESTIONS } : {}) }));
+  return true;
+};
 let droppedPrompt = false;
 let downUntil = 0;
 
+let browserWs: Ws | undefined;
+const browserWaits = new Map<string, (result: any) => void>();
+const browse = (agentId: string, tool: string, args: object = {}) => new Promise<any>((done) => {
+  if (!browserWs) return done({ error: "Use browser_open first" });
+  const id = `browser-${browserWaits.size}-${Date.now()}`;
+  const timer = setTimeout(() => browserWaits.get(id)?.({ error: "Use browser_open first" }), 30_000);
+  browserWaits.set(id, (result) => {
+    clearTimeout(timer);
+    browserWaits.delete(id);
+    done(result);
+  });
+  browserWs.send(JSON.stringify({ type: "browser.request", id, agentId, tool, args, deadline: Date.now() + 30_000 }));
+});
+const BROWSER_DEMO = `<!doctype html><title>Release checklist</title><style>
+body{font:16px -apple-system,system-ui;margin:0;background:#f6f7f9;color:#1d2330}main{max-width:560px;margin:48px auto;padding:0 24px}
+h1{font-size:28px}form{display:flex;gap:8px}input{flex:1;padding:10px 12px;border:1px solid #c9ced8;border-radius:8px;font:inherit}
+button{padding:10px 16px;border:0;border-radius:8px;background:#1d2330;color:#fff;font:inherit}li{background:#fff;margin:8px 0;padding:12px 14px;border-radius:8px;list-style:none}
+ul{padding:0}</style><main><h1>Release checklist</h1><p>Steps before 0.1.101 ships.</p>
+<form onsubmit="event.preventDefault();const li=document.createElement('li');li.textContent=title.value;list.append(li);title.value=''">
+<input id="title" placeholder="Add a step"><button id="add">Add</button></form><ul id="list"><li>Changelog written</li><li>Smoke test on macOS</li></ul>
+${Array.from({ length: 12 }, (_, i) => `<p>Note ${i + 1}: keep the release notes short and plain.</p>`).join("")}</main>`;
+const BROWSER_DEMO_DARK = BROWSER_DEMO.replace("</style>", "body{background:#1b1b1d;color:#d6d6d6}input{background:#232326;color:#d6d6d6;border-color:#3a3a3e}button{background:#d6d6d6;color:#1b1b1d}li{background:#232326}</style>");
+const demoPage = (path: string) => {
+  const page = { "/browser-demo": BROWSER_DEMO, "/browser-demo-dark": BROWSER_DEMO_DARK }[path];
+  return page ? new Response(page, { headers: { "content-type": "text/html" } }) : new Response("fixture");
+};
+// The agent works through the demo, then its turn ends: its page keeps the tab but shows no glow or pill.
+const browserDemo = async (ws: Ws, agentId: string, dark = false) => {
+  // Kept in the summary too, so a full list sent meanwhile carries it.
+  const status = (to: string) => {
+    const s = summaries.find((s) => s.id === agentId);
+    if (s) s.status = to;
+    update(ws, agentId, to);
+  };
+  status("working");
+  try {
+    await drive(agentId, dark);
+  } finally {
+    status("idle");
+  }
+};
+
+const drive = async (agentId: string, dark: boolean) => {
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const log = (step: string, result: any) => console.log(`[fixture] browser ${step}: ${JSON.stringify(result).slice(0, 160)}`);
+  await pause(3000);
+  log("open", await browse(agentId, "browser_open", { url: `http://127.0.0.1:${port}/browser-demo${dark ? "-dark" : ""}` }));
+  const steps: [string, object][] = [
+    ["browser_snapshot", {}],
+    ["browser_screenshot", {}],
+    ["browser_act", { action: "fill", selector: "#title", value: "Record the agent glow" }],
+    ["browser_act", { action: "click", selector: "#add" }],
+    ["browser_act", { action: "scroll", delta: 320 }],
+    ["browser_act", { action: "scroll", delta: -320 }],
+    ["browser_act", { action: "fill", selector: "#title", value: "Open the PR" }],
+    ["browser_act", { action: "click", selector: "#add" }],
+  ];
+  const until = Date.now() + 40_000;
+  for (let i = 0; Date.now() < until; i++) {
+    await pause(1400);
+    const [tool, args] = steps[i % steps.length];
+    const result = await browse(agentId, tool, args);
+    log(tool, result);
+    if (result?.error?.includes("stepped in")) log("browser_snapshot", await browse(agentId, "browser_snapshot"));
+    if (result?.error === "Use browser_open first") return;
+  }
+};
+
 Bun.serve({
   port,
-  fetch: (req, server) => (server.upgrade(req) ? undefined : new Response("fixture")),
+  fetch: (req, server) => (server.upgrade(req) ? undefined : demoPage(new URL(req.url).pathname)),
   websocket: {
     message(ws, raw) {
       const f = JSON.parse(raw.toString());
-      // What the desktop sent, for checks that a click or key reached pocketd.
-      if (process.env.FIXTURE_LOG) appendFileSync(process.env.FIXTURE_LOG, raw + "\n");
+      // What the desktop sent, for checks that a click or key reached pocketd. A connector's secrets are logged by
+      // name only: their values never land in a capture file (task 64).
+      const logged = f.secrets ? JSON.stringify({ ...f, secrets: Object.fromEntries(Object.keys(f.secrets).map((k) => [k, "[redacted]"])) }) : raw;
+      if (process.env.FIXTURE_LOG) appendFileSync(process.env.FIXTURE_LOG, logged + "\n");
+      if (f.type === "browser.result") {
+        browserWaits.get(f.id)?.(f.result);
+        return;
+      }
       if (f.type === "hello") {
+        if (f.caps?.includes("browser.v1")) browserWs = ws;
+        if (f.caps?.includes("session-move.v1") && SCOPES.includes("owner")) moveClients.add(ws);
         const remoteState = f.caps?.includes("remote-control-state.v1") ? ["remote-control-state.v1"] : [];
+        if (f.caps?.includes("machine-policy.v1") && SCOPES.includes("owner")) {
+          remoteState.push("machine-policy.v1");
+          machineClients.add(ws);
+        }
+        if(f.caps?.includes("share-work.v1") && SCOPES.includes("owner")) {taskClients.add(ws);remoteState.push("share-work.v1");}
+        if (f.caps?.includes("host-links.v1") && SCOPES.includes("owner")) {hostLinkClients.add(ws);remoteState.push("host-links.v1");}
+        if (moveClients.has(ws)) remoteState.push("session-move.v1");
         if (f.caps?.includes("board-run.v1")) remoteState.push("board-run.v1");
         if (f.caps?.includes("board-comments.v1")) remoteState.push("board-comments.v1");
-        ws.send(JSON.stringify({ type: "hello.ok", id: f.id, serverId: "fixture", hostname: "fixture", protocolVersion: 3, caps: ["pair.v1", "scopes.v1", "summary.v2", "host.v1", "automations.v1", "board.v1", "locals.v1", "settings.v1", "access.v1", "workspace.v1", "worktrees.v1", ...(process.env.FIXTURE_RETITLE ? ["names.v1", "retitle.v1"] : []), ...(process.env.FIXTURE_REGISTRY ? ["registry.v2"] : []), ...(process.env.FIXTURE_NO_ORCHESTRATOR ? [] : ["orchestrator.v1"]), ...(process.env.FIXTURE_NO_HOSTS ? [] : ["hosts.v1"]), ...(process.env.FIXTURE_DELIVERY ? ["delivery.v1"] : []), ...(BOTS ? ["bots.v1"] : []), ...(f.caps?.includes("cloud.v1") ? ["cloud.v1"] : []), ...remoteState], protocol: { min: 3, max: 3 }, scopes: SCOPES, host: { tailnet: false, keepingAwake: true } }));
+        ws.send(JSON.stringify({ type: "hello.ok", id: f.id, serverId: "fixture", hostname: "fixture", protocolVersion: 3, caps: ["pair.v1", "scopes.v1", "summary.v2", "host.v1", "suggest.v1", "automations.v1", "board.v1", "locals.v1", "settings.v1", "access.v1", "workspace.v1", "worktrees.v1", ...(process.env.FIXTURE_IGNORED ? ["project-ignored.v1", "session-move-options.v1"] : []), ...(process.env.FIXTURE_RETITLE ? ["names.v1", "retitle.v1"] : []), ...(process.env.FIXTURE_REGISTRY ? ["registry.v2"] : []), ...(process.env.FIXTURE_NO_ORCHESTRATOR ? [] : ["orchestrator.v1"]), ...(process.env.FIXTURE_NO_HOSTS ? [] : ["hosts.v1"]), ...(process.env.FIXTURE_DELIVERY ? ["delivery.v1"] : []), ...(CHECKPOINTS && f.caps?.includes("checkpoint.v1") ? ["checkpoint.v1"] : []), ...(BOTS_V2 ? ["bots.v2"] : []), ...(f.caps?.includes("cloud.v1") ? ["cloud.v1"] : []), ...(process.env.FIXTURE_BOAT && f.caps?.includes("boat.v1") ? ["boat.v1"] : []), ...remoteState], protocol: { min: 3, max: 3 }, scopes: SCOPES, host: { tailnet: false, keepingAwake: true } }));
         if (f.caps?.includes("cloud.v1")) ws.send(JSON.stringify({ type: "cloud.status", ...cloud }));
-        ws.send(JSON.stringify({ type: "agent.list", agents: summaries.map(withRemote) }));
+        ws.send(JSON.stringify({ type: "agent.list", agents: [...summaries.map(withRemote), ...(ONE_SIDEBAR ? [{ ...summaries[0], id: "10-0-4-12/holder", terminalId: "10-0-4-12/holder", title: "Holder survives a pocketd crash", cwd: "//10-0-4-12/home/dev/code/app-android-holder", status: "idle", chatOnly: true, attached: true }] : [])] }));
         if (process.env.FIXTURE_REGISTRY) ws.send(registryList());
         ws.send(projectList());
         const none = process.env.FIXTURE_NO_AUTOMATIONS === "1";
         ws.send(JSON.stringify({ type: "automations", automations: none ? [] : AUTOMATIONS, runs: none ? [] : RUNS }));
-        if (BOTS) ws.send(JSON.stringify({ type: "team.list", teams: TEAMS }));
+        if (BOTS_V2) {
+          botLists(ws);
+          if (process.env.FIXTURE_BOTS) u4Lists(ws);
+          if (BOT_P6) for (const request of P6_ASKS) ws.send(JSON.stringify({ type: "permission.request", request }));
+          if (FIRST_RUN_ASKS) ws.send(JSON.stringify({ type: "permission.request", request: { requestId: "question-first-run", agentId: "scout-home", toolName: "AskUserQuestion", detail: { kind: "other", name: "AskUserQuestion", input: FIRST_RUN_QUESTION } } }));
+          if (BOT_PROTO) ws.send(JSON.stringify({ type: "permission.request", request: { requestId: "question-scout", agentId: "scout-home", toolName: "AskUserQuestion", detail: { kind: "other", name: "AskUserQuestion", input: { questions: [{ question: "The fix changes title regen for everyone. Ship it behind the `title_regen` flag first, or to everyone?", header: "Ship", options: [{ label: "Behind a flag", description: "" }, { label: "To everyone", description: "" }], multiSelect: false }] } } } }));
+          else if (!process.env.FIXTURE_BOTS) ws.send(JSON.stringify({ type: "draft.list", drafts: [] }));
+        }
         if (boardMode === "loading") setTimeout(() => ws.send(boardSnapshot()), 8000);
         else ws.send(boardSnapshot());
         if (!process.env.FIXTURE_NO_HOSTS) ws.send(JSON.stringify({ type: "host.list", hosts }));
+        if (machineClients.has(ws)) ws.send(machinePolicyList());
+        if (taskClients.has(ws)) ws.send(taskSettingsList());
+        if (hostLinkClients.has(ws)) ws.send(hostLinksList());
+        if (moveClients.has(ws)) ws.send(moveList());
         hostsWs = ws;
         // FIXTURE_SUBAGENT_CLOSE_MS=<ms>: the FIXTURE_SUBAGENT session and its subagent close after that long.
         if (process.env.FIXTURE_SUBAGENT && process.env.FIXTURE_SUBAGENT_CLOSE_MS) {
@@ -1675,13 +2868,29 @@ Bun.serve({
           else ws.send(JSON.stringify({ type: "permission.request", request: { requestId: `ask-${a.id}`, agentId: a.id, toolName: "Bash", detail: { kind: "shell", command: a.waiting } } }));
         }
       }
-      if (f.type.startsWith("host.")) hostVerb(ws, f);
+      if (moveVerb(ws,f)) return;
+      if (f.type === "agent.prompt") {
+        const m=[...moveStates.values()].find(m=>m.agentId===f.agentId && ["waiting","packing","sending","opening"].includes(m.state));
+        if (m) {if (!moveClients.has(ws) || m.state!=="waiting") {ws.send(JSON.stringify({type:"error",id:f.id,message:"Prompts wait until the move finishes"}));return;}
+          if (!m.held.some((h:any)=>h.id===f.id)) m.held.push({id:f.id,text:f.text});ws.send(JSON.stringify({type:"ack",id:f.id}));moveUpdate(ws,m);return;
+        }
+      }
+      if (process.env.FIXTURE_BOAT && (f.type.startsWith("boat.") || f.type === "host.wake" || f.type === "host.sleep")) boatVerb(ws, f);
+      else if (f.type.startsWith("host.")) hostVerb(ws, f);
       if (f.type.startsWith("board.")) boardVerb(ws, f);
-      if (f.type.startsWith("team.")) ws.send(JSON.stringify({ type: "ack", id: f.id }));
+      if (p5Verb(ws, f)) return;
+      if (p7Verb(ws, f)) return;
+      if (p6Verb(ws, f)) return;
+      if (BOTS_V2 && !botFile(ws, f) && !botSkillVerb(ws, f) && !botMemoryVerb(ws, f) && !botActivityVerb(ws, f) && !((BOT_P4 || process.env.FIXTURE_BOT_HOST) && botChatVerb(ws, f)) && /^(bot|group|draft|template)\./.test(f.type)) botVerb(ws, f);
       if (process.env.FIXTURE_REGISTRY && registryVerb(f)) {
         ws.send(JSON.stringify({ type: "ack", id: f.id }));
         ws.send(registryList());
         ws.send(projectList());
+      }
+      if (process.env.FIXTURE_IGNORED && f.type === "project.ignored.list") {
+        const files = [{ path: ".env", size: 120 }, ...Array.from({ length: Number(process.env.FIXTURE_IGNORED) }, (_, i) => ({ path: `output/run/file-${String(i + 1).padStart(2, "0")}.log`, size: 1024 * (i + 1) }))];
+        ws.send(JSON.stringify({ type: "project.ignored", id: f.id, files }));
+        return;
       }
       if (f.type === "worktree.inspect" || f.type === "worktree.delete") {
         try {
@@ -1707,6 +2916,11 @@ Bun.serve({
         cloud = CLOUD_OUT;
         ws.send(JSON.stringify({ type: "cloud.status", id: f.id, ...cloud }));
       }
+      if (CLOUD_SESSIONS && f.type === "cloud.token") {
+        ws.send(JSON.stringify(f.hostId === "cloud-runner"
+          ? { type: "cloud.token", id: f.id, token: cloudToken, expiresAt: Date.now() + 3_600_000 }
+          : { type: "error", id: f.id, message: "Unknown fixture machine" }));
+      }
       if (f.type === "cloud.machines") ws.send(machinesFrame(f.id));
       if (f.type === "cloud.devices") ws.send(JSON.stringify({ type: "cloud.devices", id: f.id, devices: cloudDevices }));
       if (f.type === "cloud.revoke") {
@@ -1723,18 +2937,40 @@ Bun.serve({
       if (f.type === "agent.delegations") ws.send(JSON.stringify({ type: "agent.delegations", id: f.id, agentId: f.agentId, items: tasks.get(f.agentId) ?? hostOnly(f.agentId) }));
       if (f.type === "agent.timeline" && childTimelines.has(f.agentId)) ws.send(JSON.stringify({ type: "agent.timeline", agentId: f.agentId, items: childTimelines.get(f.agentId) }));
       if (f.type === "agent.timeline" && f.beforeSeq != null) ws.send(JSON.stringify({ type: "agent.timeline", id: f.id, agentId: f.agentId, ...paged((held.get(f.agentId) ?? []).filter((i) => i.seq < f.beforeSeq), f.limit) }));
+      else if (FIRST_RUN_SEEDED && f.type === "agent.timeline" && f.agentId === "scout-home") ws.send(JSON.stringify({ type: "agent.timeline", id: f.id, agentId: f.agentId, ...paged(FIRST_RUN_TIMELINE, f.limit) }));
+      else if (BOT_PROTO && f.type === "agent.timeline" && PROTO_TIMELINES.has(f.agentId)) ws.send(JSON.stringify({ type: "agent.timeline", id: f.id, agentId: f.agentId, ...paged(PROTO_TIMELINES.get(f.agentId)!, f.limit) }));
+      else if (BOTS_V2 && process.env.FIXTURE_BOTS && f.type === "agent.timeline" && f.agentId === "ios-pm") ws.send(JSON.stringify({ type: "agent.timeline", id: f.id, agentId: "ios-pm", ...paged(stamp("ios-pm", PLANNER_HOME), f.limit) }));
       else if (f.type === "agent.timeline") {
         const a = scenario.agents.find((a) => a.id === f.agentId);
         if (a) {
-          const items = timeline(a);
+          // Kept once numbered, so a reload after a rewind finds the same seqs the turns name.
+          const all = a.id === CHAT_AGENT && held.has(a.id) ? held.get(a.id)! : process.env.FIXTURE_BOT_MEMORY && a.id === "fix" ? LESSON_CHAT() : timeline(a);
+          const items = all.filter((i: any) => i.seq < (cutFrom.get(a.id) ?? Infinity));
           held.set(a.id, items);
           ws.send(JSON.stringify({ type: "agent.timeline", id: f.id, agentId: a.id, ...paged(items, f.limit) }));
         } else if (summaries.some((s) => s.id === f.agentId)) {
           // As pocketd: a session just created answers with what it has so far, nothing until its prompt echoes.
           ws.send(JSON.stringify({ type: "agent.timeline", id: f.id, agentId: f.agentId, ...paged([], f.limit) }));
         }
+        if (a?.id === CHAT_AGENT && CHECKPOINTS) for (const turn of checkpointTurns(a.id)) ws.send(JSON.stringify({ type: "checkpoint.update", agentId: a.id, turn }));
         if (a?.id === CHAT_AGENT && firstChat.at(-1)?.kind === "user") reply(ws, a.id);
         if (a?.id === CHAT_AGENT && process.env.FIXTURE_CHAT === "permissions") ask(ws, a.id, "permission");
+      }
+      if (f.type === "checkpoint.list") ws.send(JSON.stringify({ type: "checkpoint.list", id: f.id, agentId: f.agentId, turns: checkpointTurns(f.agentId) }));
+      if (f.type === "checkpoint.preview") {
+        const later = checkpointTurns(f.agentId).filter((t) => t.itemSeq >= f.itemSeq);
+        const paths = [...new Set(later.flatMap((t, n) => ["src/fold.rs", `src/turn_${checkpointTurns(f.agentId).length - later.length + n + 1}.rs`]))].sort();
+        ws.send(JSON.stringify({ type: "checkpoint.preview", id: f.id, agentId: f.agentId, itemSeq: f.itemSeq, paths, edited: ["src/fold.rs"], others: [], skipped: [], commits: 1, files: true }));
+      }
+      if (f.type === "checkpoint.rewind") {
+        const prompt = (held.get(f.agentId) ?? []).find((i: any) => i.seq === f.itemSeq) as { text?: string } | undefined;
+        setTimeout(() => {
+          cutFrom.set(f.agentId, f.itemSeq);
+          const s = summaries.find((s) => s.id === f.agentId);
+          if (s) s.resets += 1;
+          update(ws, f.agentId, "idle");
+          ws.send(JSON.stringify({ type: "checkpoint.rewind", id: f.id, agentId: f.agentId, prompt: prompt?.text ?? "", restored: f.files ? ["src/fold.rs"] : [], removed: [] }));
+        }, 1200);
       }
       if (f.type === "agent.prompt" && f.queue && streams.has(f.agentId)) enqueue(ws, f.agentId, f.text);
       else if (f.type === "agent.prompt" && process.env.FIXTURE_DROP_FIRST_PROMPT && !droppedPrompt) {
@@ -1753,6 +2989,7 @@ Bun.serve({
           if (!failure && !replay) prompted(ws, f);
         }, Number(process.env.FIXTURE_DELIVERED_MS) || 0);
       }
+      else if (f.type === "agent.prompt" && p5Prompt(ws, f)) {}
       else if (f.type === "agent.prompt") prompted(ws, f);
       if (f.type === "queue.list") publish(ws, f.agentId, { type: "queue.list", id: f.id });
       if (process.env.FIXTURE_REFUSE_QUEUE && /^queue\.(edit|cancel|reorder|send_now)$/.test(f.type)) return ws.send(JSON.stringify({ type: "error", id: f.id, message: "That queued message was sent or removed" }));
@@ -1820,6 +3057,10 @@ Bun.serve({
           ws.send(JSON.stringify({ type: "agent.mcp", id: f.id, agentId: f.agentId, servers }));
         }
       }
+      if (f.type === "agent.suggest") {
+        const text = process.env.FIXTURE_SUGGEST ?? "Commit it and open a PR.";
+        setTimeout(() => ws.send(JSON.stringify({ type: "agent.suggestion", id: f.id, agentId: f.agentId, text })), Number(process.env.FIXTURE_SUGGEST_MS ?? 0));
+      }
       if (f.type === "agent.remote_control") {
         const s = summaries.find((s) => s.id === f.agentId);
         if (s) {
@@ -1834,12 +3075,12 @@ Bun.serve({
         const create = () => {
           const { project, checkout, provider, prompt } = f.spec;
           const id = `new-${f.requestId}`;
-          const tree = checkout?.new?.name ? join(`${project}.worktrees`, checkout.new.name) : project;
+          const tree = checkout?.worktree ?? (checkout?.new?.name ? join(`${project}.worktrees`, checkout.new.name) : project);
           mkdirSync(tree, { recursive: true });
           const terminal = { id, cmd: provider, args: [], cwd: tree, local: checkout?.local ?? "" };
           if (process.env.FIXTURE_LIST_MS) setTimeout(() => sessions.push(terminal), Number(process.env.FIXTURE_LIST_MS));
           else sessions.push(terminal);
-          summaries.push({ ...summaries[0], id, terminalId: id, title: prompt ?? "New session", cwd: tree, provider, status: "working", pinned: false, chatOnly: !!f.spec.chat, createdAt: Date.now(), updatedAt: Date.now() });
+          summaries.push({ ...summaries[0], id, terminalId: id, title: prompt ?? "New session", cwd: tree, provider, status: prompt ? "working" : "idle", pinned: false, chatOnly: !!f.spec.chat, createdAt: Date.now(), updatedAt: Date.now() });
           ws.send(JSON.stringify({ type: "agent.creating", id: f.id, requestId: f.requestId, terminalId: id, cwd: tree, setup: false }));
           ws.send(JSON.stringify({ type: "agent.list", agents: summaries.map(withRemote) }));
           ws.send(JSON.stringify({ type: "agent.created", id: f.id, requestId: f.requestId, agentId: id }));
@@ -1874,7 +3115,11 @@ Bun.serve({
           hold(ws, f.agentId);
         }, Number(process.env.FIXTURE_STOP_MS) || 0);
       }
-      if (f.type === "agent.providers" && (process.env.FIXTURE_SEND_NOW || name.startsWith("agents"))) {
+      if (f.type === "agent.providers" && BOTS_V2) {
+        const guard: Record<string, string> = { claude: "hook", codex: "ask" };
+        const providers = PROVIDER_IDS.map((id) => ({ ...provider(id), efforts: id === "claude" ? ["low", "medium", "high", "xhigh", "max"] : EFFORTS[id] ?? [], bots: guard[id] }));
+        ws.send(JSON.stringify({ type: "agent.providers", id: f.id, providers, maxAccess: "full", phoneMaxAccess: "ask" }));
+      } else if (f.type === "agent.providers" && (process.env.FIXTURE_SEND_NOW || name.startsWith("agents"))) {
         const chat = { interrupt: true, compact: true, sendWhileWorking: true, subAgents: true, sendNow: !!process.env.FIXTURE_SEND_NOW };
         const claude = { id: "claude", available: true, efforts: ["low", "medium", "high", "xhigh", "max"], plan: true, chat };
         const providers = name.startsWith("agents") ? [claude, ...PROVIDER_IDS.slice(1).map(provider)] : [claude];
@@ -1894,7 +3139,56 @@ Bun.serve({
           takeSteers(ws, f.agentId);
         }
       }
-      if (f.type === "permission.resolve") ws.send(JSON.stringify({ type: "permission.resolved", requestId: f.requestId, decision: f.decision }));
+      if (f.type.startsWith("host.links.")) {
+        if (!hostLinkClients.has(ws) || !["host.links.list","host.links.set"].includes(f.type) || f.type === "host.links.set" &&
+            (typeof f.enabled !== "boolean" || f.sourceId === f.targetId || !hosts.some(h => h.id === f.sourceId) || !hosts.some(h => h.id === f.targetId))) {
+          ws.send(JSON.stringify({type:"error",id:f.id,message:"Invalid host link or missing owner capability"}));
+        } else {
+          if (f.type === "host.links.set") {
+            const pair = `${f.sourceId}/${f.targetId}`;
+            hostLinks.set(pair,{id:`link-${f.sourceId}-${f.targetId}`,sourceId:f.sourceId,targetId:f.targetId,enabled:f.enabled,lastUsed:Date.now()});
+            ws.send(JSON.stringify({type:"ack",id:f.id}));
+          }
+          ws.send(hostLinksList());
+        }
+        return;
+      }
+      if(f.type.startsWith("machine.tasks.")) {
+        const p=f.settings;
+        if(!taskClients.has(ws) || f.type==="machine.tasks.set" && (!p || !taskSettings.has(p.machineId) || !Number.isInteger(p.limit) || p.limit<1 || p.limit>32 || typeof p.throughMac!=="boolean" || !p.machineId && p.throughMac)) {
+          ws.send(JSON.stringify({type:"error",id:f.id,message:"Invalid task settings or missing owner capability"}));
+        } else {
+          if(f.type==="machine.tasks.set") {taskSettings.set(p.machineId,p);ws.send(JSON.stringify({type:"ack",id:f.id}));}
+          ws.send(taskSettingsList());
+        }
+      }
+      if (f.type.startsWith("machine.policy.") && !machineClients.has(ws)) {
+        ws.send(JSON.stringify({type:"error",id:f.id,message:"Machine policies need a capable owner client"}));
+        return;
+      }
+      if (f.type === "machine.policy.list") ws.send(machinePolicyList());
+      if (f.type === "machine.policy.set") {
+        const p = f.policy;
+        if (!p || !machinePolicies.has(p.machineId) || !["ask","run","nothing"].includes(p.agentsFromOthers) || !["ask","edits","auto","full"].includes(p.highestAccess)) {
+          ws.send(JSON.stringify({type:"error",id:f.id,message:"Invalid machine policy"}));
+        } else {
+          machinePolicies.set(p.machineId,p);
+          ws.send(JSON.stringify({type:"ack",id:f.id}));
+        }
+        ws.send(machinePolicyList());
+      }
+      if (f.type === "permission.resolve") {
+        const request = machineAsks.get(f.requestId);
+        if (request && (!machineClients.has(ws) || !["allow","deny"].includes(f.decision) || (f.option && f.option !== "always"))) {
+          ws.send(JSON.stringify({type:"error",id:f.id,message:"Invalid machine approval"}));
+          return;
+        }
+        ws.send(JSON.stringify({ type: "permission.resolved", requestId: f.requestId, decision: f.decision }));
+        if (request && f.decision === "allow" && f.option === "always") {
+          item(ws,request.agentId,{id:`grant-${Date.now()}`,kind:"notice",origin:`machine-grant:${request.machine.machineId}`,text:`Claude can use ${request.machine.machineName} for zoes`});
+        }
+        machineAsks.delete(f.requestId);
+      }
     },
   },
 });

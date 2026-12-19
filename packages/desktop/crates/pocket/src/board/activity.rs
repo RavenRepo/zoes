@@ -8,7 +8,7 @@ use crate::composer::file_card::{attachment_strip, file_card, image_card, remove
 use crate::composer::{copied_files, is_image, pasted_image};
 use crate::desktop::Desktop;
 use crate::desktop::chrome::Screen;
-use crate::lightbox::{Gallery, Lightbox, Loaded, Picture};
+use crate::lightbox::{Gallery, Lightbox, Loaded, Picture, sizes_of};
 use crate::util::{ago_long, now_ms};
 use agents::Outbox;
 use agents::tickets::{Comment, CommentFileUpload, MAX_COMMENT, Status, Ticket, TicketEvent};
@@ -42,20 +42,20 @@ struct Draft {
 }
 
 #[derive(Clone, PartialEq)]
-enum DraftFile {
+pub(crate) enum DraftFile {
     Path(PathBuf),
     Image(Arc<Image>),
 }
 
 impl DraftFile {
-    fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         match self {
             Self::Path(path) => path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             Self::Image(image) => format!("Pasted image.{}", image.format.extension()),
         }
     }
 
-    fn preview(&self) -> Option<ImageSource> {
+    pub(crate) fn preview(&self) -> Option<ImageSource> {
         match self {
             Self::Path(path) if is_image(path) => Some(path.clone().into()),
             Self::Image(image) => Some(image.clone().into()),
@@ -188,17 +188,7 @@ impl Board {
             return;
         }
         cx.spawn(async move |this, cx| {
-            let sizes = cx
-                .background_spawn(async move {
-                    unread
-                        .into_iter()
-                        .map(|path| {
-                            let size = image::image_dimensions(&path).ok().map(|(w, h)| (w as f32, h as f32));
-                            (path, size)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
+            let sizes = cx.background_spawn(async move { sizes_of(unread) }).await;
             this.update(cx, |board, cx| {
                 board.form.activity.sizes.extend(sizes);
                 cx.notify();
@@ -321,6 +311,7 @@ impl Board {
         let attach = activity.files_offered.then(|| {
             attach_button(
                 "board-comment-attach",
+                "plus",
                 cx.listener(|_, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     cx.emit(BoardEvent::AttachCommentFiles);

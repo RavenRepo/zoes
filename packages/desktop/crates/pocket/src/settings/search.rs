@@ -338,10 +338,19 @@ impl Reach {
         self.pending
     }
 
-    /// Fills the row it's in, to record where the row is.
+    /// Fills the row it's in, to record where the row is; the first record asks for the frame that settles on it.
     pub(super) fn measure(&self) -> impl IntoElement + use<> {
         let spot = self.spot.clone();
-        canvas(move |bounds, _, _| spot.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()
+        canvas(
+            move |bounds, window, _| {
+                if spot.replace(Some(bounds)).is_none() {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// Scrolls to the measured row, once it is known.

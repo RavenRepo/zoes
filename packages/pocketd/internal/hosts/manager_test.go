@@ -297,3 +297,154 @@ func TestAHostWaitingOutABackoffRetriesWhenTheClockJumpsPastASleep(t *testing.T)
 		t.Fatalf("a failed host retried %d times", n)
 	}
 }
+
+func TestAHostThatRefusedTheKeyRetriesOnceItsWaitIsOverAndNotBefore(t *testing.T) {
+	t0 := time.Now()
+	m := &Manager{
+		links: map[string]Link{
+			"refused": {State: StateFailed, Failure: FailAuth},
+			"unknown": {State: StateFailed, Failure: FailUnknownKey},
+			"down":    {State: StateRetrying, Failure: FailAuth},
+		},
+		sups: map[string]*supervisor{
+			"refused": {events: make(chan event, 16)},
+			"unknown": {events: make(chan event, 16)},
+			"down":    {events: make(chan event, 16)},
+		},
+		refusals: map[string]*refusal{"refused": {at: t0, n: 1}, "unknown": {at: t0, n: 1}, "down": {at: t0, n: 1}},
+	}
+	m.retryRefused(t0.Add(time.Second))
+	if n := len(m.sups["refused"].events); n != 0 {
+		t.Fatalf("a host retried %d times right after it refused the key", n)
+	}
+	later := m.refusals["refused"].later
+	if later == nil {
+		t.Fatal("a hello too soon after the refusal left nothing to retry it later")
+	}
+	later.Stop()
+	m.refusals["refused"].later = nil
+	m.retryRefused(t0.Add(10 * time.Second))
+	if n := len(m.sups["refused"].events); n != 1 {
+		t.Errorf("a host retried %d times once its wait was over, not once", n)
+	}
+	if n := len(m.sups["unknown"].events) + len(m.sups["down"].events); n != 0 {
+		t.Errorf("hosts that didn't refuse the key retried %d times", n)
+	}
+}
+
+func TestAHelloTooSoonRetriesEachHostOnceWhenItsOwnWaitEnds(t *testing.T) {
+	now := time.Now()
+	m := &Manager{
+		links: map[string]Link{"a": {State: StateFailed, Failure: FailAuth}, "b": {State: StateFailed, Failure: FailAuth}},
+		sups:  map[string]*supervisor{"a": {events: make(chan event, 16)}, "b": {events: make(chan event, 16)}},
+		refusals: map[string]*refusal{
+			"a": {at: now.Add(-10*time.Second + 50*time.Millisecond), n: 1},
+			"b": {at: now.Add(-10*time.Second + 100*time.Millisecond), n: 1},
+		},
+	}
+	m.retryRefused(now)
+	for deadline := time.Now().Add(5 * time.Second); len(m.sups["a"].events) == 0 || len(m.sups["b"].events) == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("a hello too soon never retried")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, s := range m.sups {
+		if n := len(s.events); n != 1 {
+			t.Errorf("%s retried %d times after one hello, not once", id, n)
+		}
+		if m.refusals[id].later != nil {
+			t.Errorf("%s still waits to retry with no hello since", id)
+		}
+	}
+}
+
+func TestTwoHellosTogetherRetryAHostOnce(t *testing.T) {
+	t0 := time.Now()
+	m := &Manager{
+		links:    map[string]Link{"refused": {State: StateFailed, Failure: FailAuth}},
+		sups:     map[string]*supervisor{"refused": {events: make(chan event, 16)}},
+		refusals: map[string]*refusal{"refused": {at: t0, n: 1}},
+	}
+	m.retryRefused(t0.Add(time.Minute))
+	m.retryRefused(t0.Add(time.Minute + time.Millisecond))
+	if later := m.refusals["refused"].later; later != nil {
+		later.Stop()
+	}
+	if n := len(m.sups["refused"].events); n != 1 {
+		t.Errorf("two hellos together retried %d times, not once", n)
+	}
+}
+
+func TestEachRefusalInARowWaitsLongerSoTenMinutesHoldAtMostFour(t *testing.T) {
+	var at time.Duration
+	var times []time.Duration
+	for r := (refusal{n: 1}); r.n <= 12; r.n++ {
+		times = append(times, at)
+		at += r.wait()
+	}
+	for i, start := range times {
+		in := 0
+		for _, next := range times[i:] {
+			if next-start < 10*time.Minute {
+				in++
+			}
+		}
+		if in > 4 {
+			t.Fatalf("%d refusals within 10 minutes of %v: %v", in, start, times)
+		}
+	}
+}
+
+func TestAnSSHCommandThatNeverEndsIsStoppedAtTheBound(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in ssh is a shell script")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\n/bin/sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m, err := openManager(t, Paths{Home: t.TempDir(), RemoteDir: ".cp"}, func() []string { return []string{"PATH=" + bin} }, "1.2.0", "Mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	devbox, err := m.Add(alias("devbox"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func(was time.Duration) { sshWithin = was }(sshWithin)
+	sshWithin = 200 * time.Millisecond
+	start := time.Now()
+	_, _, code, err := m.run(context.Background(), devbox.Host, "uname -s", nil)
+	if err == nil || code != -1 || time.Since(start) > 5*time.Second {
+		t.Fatalf("%d %v after %s", code, err, time.Since(start))
+	}
+}
+
+func TestAnInstallWhoseScriptNeverEndsIsStoppedAtTheBound(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in ssh is a shell script")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\nexec /bin/sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m, err := openManager(t, Paths{Home: t.TempDir(), RemoteDir: ".cp"}, func() []string { return []string{"PATH=" + bin} }, "1.2.0", "Mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	devbox, err := m.Add(alias("devbox"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func(was time.Duration) { sshWithin = was }(sshWithin)
+	sshWithin = 200 * time.Millisecond
+	start := time.Now()
+	err = m.bootstrap(context.Background(), devbox.Host, Source{Version: "1.2.0", URL: "http://127.0.0.1:1/pocketd"}, false, func(Progress) {})
+	if err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("%v after %s", err, time.Since(start))
+	}
+}

@@ -113,7 +113,7 @@ impl Quote {
         match &self.body {
             Body::Diff { .. } => "diff-multiple",
             Body::Code { .. } | Body::Prose { .. } => "file",
-            Body::Chat { .. } => "comment",
+            Body::Chat { .. } => "quote",
         }
     }
 
@@ -153,14 +153,60 @@ pub(crate) fn split_quote(prompt: &str) -> Option<(Quote, &str)> {
     Some((quote, rest.trim_start_matches('\n')))
 }
 
-/// Every quote a sent prompt opens with, in order, and what was typed after them.
-pub(crate) fn split_quotes(prompt: &str) -> (Vec<Quote>, &str) {
-    let (mut quotes, mut rest) = (Vec::new(), prompt);
-    while let Some((quote, after)) = split_quote(rest) {
-        quotes.push(quote);
-        rest = after;
+/// A part of a sent prompt: a quote, or the words typed around one.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Part<'a> {
+    Quote(Quote),
+    Words(&'a str),
+}
+
+/// A sent prompt's quotes and words, in the order they were typed. A quote opens a paragraph, as `payload` sets it apart.
+pub(crate) fn parts(prompt: &str) -> Vec<Part<'_>> {
+    let mut parts = Vec::new();
+    let (mut at, mut words) = (0, 0);
+    while at < prompt.len() {
+        if let Some((quote, rest)) = split_quote(&prompt[at..]).filter(|_| !in_fence(&prompt[words..at])) {
+            push_words(&mut parts, &prompt[words..at]);
+            parts.push(Part::Quote(quote));
+            (at, words) = (prompt.len() - rest.len(), prompt.len() - rest.len());
+            continue;
+        }
+        let Some(gap) = prompt[at..].find("\n\n") else { break };
+        at += gap + 2;
+        at += prompt[at..].len() - prompt[at..].trim_start_matches('\n').len();
     }
-    (quotes, rest)
+    push_words(&mut parts, &prompt[words..]);
+    parts
+}
+
+/// Whether `words` end inside a code fence they open, where a `> ` line is code, not a quote.
+fn in_fence(words: &str) -> bool {
+    let mut open: Option<(char, usize)> = None;
+    for line in words.lines().map(str::trim_start) {
+        let Some(mark) = line.chars().next().filter(|c| matches!(c, '`' | '~')) else { continue };
+        let run = line.len() - line.trim_start_matches(mark).len();
+        if run < 3 {
+            continue;
+        }
+        open = match open {
+            None => Some((mark, run)),
+            Some((c, n)) if c == mark && run >= n && line[run..].trim().is_empty() => None,
+            fence => fence,
+        };
+    }
+    open.is_some()
+}
+
+fn push_words<'a>(parts: &mut Vec<Part<'a>>, words: &'a str) {
+    let words = words.trim_matches('\n');
+    if !words.trim().is_empty() {
+        parts.push(Part::Words(words));
+    }
+}
+
+/// A sent prompt's quotes, in order.
+pub(crate) fn quotes_in(prompt: &str) -> Vec<Quote> {
+    parts(prompt).into_iter().filter_map(|p| if let Part::Quote(q) = p { Some(q) } else { None }).collect()
 }
 
 fn prose_quote<'a>(lead: &str, after: &'a str) -> Option<(Quote, &'a str)> {
@@ -468,6 +514,9 @@ impl ChatComposer {
 
 impl Desktop {
     pub(crate) fn add_to_chat(&mut self, _: &AddToChat, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen == crate::desktop::chrome::Screen::Bots {
+            return self.add_bot_selection(window, cx);
+        }
         let pane = self.focused_pane(cx);
         match self.pane_tab(pane, cx) {
             Some(Tab::Doc(Doc::Diff(_) | Doc::CompareFile { .. })) => {
@@ -530,10 +579,7 @@ impl Desktop {
         match self.route(&terminal, cx) {
             Route::Chat if self.store.agents.send_now => self.chat_command(&target, chat::Command::Send(quote.prompt(&question)), cx),
             Route::Chat => {
-                let text = self.chat_draft_edit(&target, cx, |d| d.add_quote(&quote, &question));
-                if !text.is_empty() {
-                    self.chat_add_text(&target, &text, window, cx);
-                }
+                self.chats.composer.update(cx, |c, cx| c.add_quote(&target, &quote, &question, window, cx));
                 cx.notify();
             }
             Route::Paste => {
@@ -576,19 +622,20 @@ impl Desktop {
             return;
         }
         // After `new_session`, which clears a draft it doesn't keep.
-        self.new_session(Some(question.trim().to_string()), false, window, cx);
+        self.new_session(Some(String::new()), false, window, cx);
         self.new_form.update(cx, |f, cx| {
-            f.composer.update(cx, |c, cx| {
-                c.draft.add_quote(&quote, "");
+            let token = f.composer.update(cx, |c, cx| {
                 cx.notify();
-            })
+                c.draft.add_quote(&quote)
+            });
+            crate::composer::quotes::type_quote(&f.prompt, token, &question, window, cx);
         });
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, Choice, Quote, choices, default_target, input_bytes, split_quote, split_quotes, target_for};
+    use super::{Body, Choice, Part, Quote, choices, default_target, input_bytes, parts, quotes_in, split_quote, target_for};
     use crate::status::{Card, Kind, Status};
 
     fn diff(lines: (usize, usize), removed: bool, text: &str) -> Quote {
@@ -769,7 +816,7 @@ mod tests {
     #[test]
     fn a_prompt_that_doesnt_open_with_a_quote_has_none() {
         assert_eq!(split_quote("Fix CI"), None);
-        assert_eq!(split_quotes("Fix CI"), (vec![], "Fix CI"));
+        assert_eq!(parts("Fix CI"), [Part::Words("Fix CI")]);
         assert_eq!(split_quote("Note:\n> keep this"), None);
         assert_eq!(split_quote("see src/a.rs:12\nthen fix it"), None);
         assert_eq!(split_quote("src/a.rs:12\n```rust\nlet a = 1;"), None);
@@ -803,6 +850,31 @@ mod tests {
         let b = Quote::prose("docs/b.md", "# Why\n\nBecause.", "Because.").unwrap();
         let c = Quote::chat("builds, running fmt").unwrap();
         let prompt = format!("{}\n\n{}\n\n{}\n\nwhich one?", a.payload(), c.payload(), b.payload());
-        assert_eq!(split_quotes(&prompt), (vec![a, c, b], "which one?"));
+        assert_eq!(parts(&prompt), [Part::Quote(a), Part::Quote(c), Part::Quote(b), Part::Words("which one?")]);
+    }
+
+    #[test]
+    fn quotes_read_back_between_the_words_typed_around_them() {
+        let (a, b) = (Quote::chat("Xong bro").unwrap(), Quote::code("src/a.rs", "let a = 1;\n", 0..10).unwrap());
+        let prompt = format!("look\n\n{}\n\ntesting\n\n\n{}\n\ntesting 2\nmore", a.payload(), b.payload());
+        assert_eq!(parts(&prompt), [Part::Words("look"), Part::Quote(a), Part::Words("testing"), Part::Quote(b.clone()), Part::Words("testing 2\nmore")]);
+        assert_eq!(quotes_in(&prompt).len(), 2);
+    }
+
+    #[test]
+    fn a_blockquote_inside_the_words_is_a_quote_but_a_marked_line_mid_paragraph_is_not() {
+        assert_eq!(parts("Note:\n> keep this"), [Part::Words("Note:\n> keep this")]);
+        assert_eq!(parts("why\n\n> this"), [Part::Words("why"), Part::Quote(Quote::chat("this").unwrap())]);
+    }
+
+    #[test]
+    fn a_blockquote_inside_a_code_fence_stays_in_the_words() {
+        let typed = "see\n```md\nintro\n\n> not a quote\n\nmore\n```";
+        assert_eq!(parts(typed), [Part::Words(typed)]);
+        let tilde = "~~~\nintro\n\n> code\n\nmore\n~~~";
+        assert_eq!(parts(tilde), [Part::Words(tilde)]);
+        let nested = "````md\n```\n\n> code\n\nmore\n````";
+        assert_eq!(parts(nested), [Part::Words(nested)]);
+        assert_eq!(parts("```\nx\n```\n\n> this"), [Part::Words("```\nx\n```"), Part::Quote(Quote::chat("this").unwrap())]);
     }
 }

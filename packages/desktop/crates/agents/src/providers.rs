@@ -17,6 +17,8 @@ pub struct ProviderInfo {
     pub chat: Option<ChatCaps>,
     /// `None` when pocketd doesn't say: it leaves out a false, and one older than the field says nothing.
     pub never_asks: Option<bool>,
+    /// How a bot on it is guarded: "hook" in full, "ask" at most at Ask; empty when it runs no bots yet.
+    pub bots: String,
 }
 
 impl ProviderInfo {
@@ -132,7 +134,7 @@ pub struct Builtin {
     /// Every pocketd runs it, so it counts as installed until pocketd says what is. The others wait for that word: a
     /// pocketd older than them never gives it.
     pub assumed_installed: bool,
-    /// Anywhere reads its status from a chat alone, so a session started with a prompt is always a chat.
+    /// Zoes reads its status from a chat alone, so a session started with a prompt is always a chat.
     pub chat_only_status: bool,
     /// It runs every tool without asking, so it only runs with full access; `ProviderInfo::never_asks` has pocketd's word.
     pub never_asks: bool,
@@ -151,15 +153,15 @@ pub(crate) const THINKING: &[&str] = &["off", "minimal", "low", "medium", "high"
 pub(crate) const GROK_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 
 /// Opens an ACP agent and a session in `CWD`, whose reply lists its models.
-const ACP_INPUT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"session":{"configOptions":{"boolean":{}}}},"clientInfo":{"name":"anywhere","version":"0"}}}
+const ACP_INPUT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"session":{"configOptions":{"boolean":{}}}},"clientInfo":{"name":"zoes","version":"0"}}}
 {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":{cwd},"mcpServers":[]}}"#;
 
 /// Asks Cursor's ACP server for its models, each with its own settings; `catalogs::acp_answered` is its reply. It
 /// declares the model picker pocketd's Cursor session does, so it lists the models and settings a session takes.
-const CURSOR_INPUT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"_meta":{"parameterizedModelPicker":true}},"clientInfo":{"name":"anywhere","version":"0"}}}
+const CURSOR_INPUT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"_meta":{"parameterizedModelPicker":true}},"clientInfo":{"name":"zoes","version":"0"}}}
 {"jsonrpc":"2.0","id":2,"method":"cursor/list_available_models","params":{}}"#;
 
-/// What the agents after Claude and Codex share: Anywhere reads no hooks or session files of theirs, so only a chat reports status.
+/// What the agents after Claude and Codex share: Zoes reads no hooks or session files of theirs, so only a chat reports status.
 const CHAT_ONLY_DEFAULTS: Builtin = Builtin {
     id: "",
     command: "",
@@ -305,7 +307,7 @@ const HERMES_TUI_ONLY: &[&str] = &[
     "exit",
 ];
 
-pub const ALL: [Builtin; 10] = [
+pub const ALL: [Builtin; 14] = [
     Builtin {
         id: "claude",
         command: "claude",
@@ -477,6 +479,42 @@ pub const ALL: [Builtin; 10] = [
         install: Install { command: "curl -fsSL https://antigravity.google/cli/install.sh | bash", then: "run agy once to sign in" },
         ..CHAT_ONLY_DEFAULTS
     },
+    // Its ACP server lists no models, so only its default is offered.
+    Builtin {
+        id: "copilot",
+        command: "copilot",
+        plan: true,
+        prompt_args: "-i",
+        resume_args: "--resume",
+        install: Install { command: "npm i -g @github/copilot", then: "run copilot login" },
+        ..CHAT_ONLY_DEFAULTS
+    },
+    Builtin {
+        id: "kimi",
+        command: "kimi",
+        plan: true,
+        models: Catalog { args: &["acp"], ..ACP_MODELS },
+        resume_args: "-S",
+        install: Install { command: "npm i -g @moonshot-ai/kimi-code", then: "run kimi login" },
+        ..CHAT_ONLY_DEFAULTS
+    },
+    Builtin {
+        id: "cline",
+        command: "cline",
+        plan: true,
+        models: Catalog { args: &["--acp"], ..ACP_MODELS },
+        resume_args: "--id",
+        install: Install { command: "npm i -g cline", then: "run cline auth" },
+        ..CHAT_ONLY_DEFAULTS
+    },
+    Builtin {
+        id: "vibe",
+        command: "vibe",
+        plan: true,
+        resume_args: "--resume",
+        install: Install { command: "uv tool install mistral-vibe", then: "run vibe once to sign in" },
+        ..CHAT_ONLY_DEFAULTS
+    },
 ];
 
 const PI_MODELS: Catalog = Catalog { input: r#"{"type":"get_available_models"}"#, answer: Some(catalogs::pi_answered), parse: catalogs::pi, ..Catalog::NONE };
@@ -517,6 +555,7 @@ static BUILTIN: LazyLock<Vec<ProviderInfo>> = LazyLock::new(|| {
             plan: b.plan,
             chat: None,
             never_asks: None,
+            bots: String::new(),
         })
         .collect()
 });
@@ -534,7 +573,7 @@ mod tests {
     #[test]
     fn each_agent_takes_the_efforts_and_plan_mode_pocketd_lists_for_it() {
         let thinking: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-        let expected: [(&str, &[&str], bool); 11] = [
+        let expected: [(&str, &[&str], bool); 15] = [
             ("claude", &["low", "medium", "high", "xhigh", "max"], true),
             ("codex", &[], false),
             ("cursor", &[], true),
@@ -545,6 +584,10 @@ mod tests {
             ("fx", &[], true),
             ("hermes", &[], true),
             ("antigravity", &[], true),
+            ("copilot", &[], true),
+            ("kimi", &[], true),
+            ("cline", &[], true),
+            ("vibe", &[], true),
             ("gemini", &[], false),
         ];
         for (id, efforts, plan) in expected {
@@ -577,7 +620,7 @@ mod tests {
     #[test]
     fn claude_comes_first_so_an_unknown_pick_starts_it() {
         assert_eq!(known("gemini").id, "claude");
-        assert_eq!(IDS, ["claude", "codex", "cursor", "grok", "opencode", "pi", "omp", "fx", "hermes", "antigravity"]);
+        assert_eq!(IDS, ["claude", "codex", "cursor", "grok", "opencode", "pi", "omp", "fx", "hermes", "antigravity", "copilot", "kimi", "cline", "vibe"]);
     }
 
     #[test]
@@ -590,6 +633,10 @@ mod tests {
         assert_eq!(args("pi"), ("--", "--session", "--fork {sessionId}"));
         assert_eq!(args("omp"), ("", "--resume", ""));
         assert_eq!(args("hermes"), ("-q", "chat --resume", ""));
+        assert_eq!(args("copilot"), ("-i", "--resume", ""));
+        assert_eq!(args("kimi"), ("", "-S", ""));
+        assert_eq!(args("cline"), ("", "--id", ""));
+        assert_eq!(args("vibe"), ("", "--resume", ""));
         for id in ["grok", "fx", "antigravity"] {
             assert_eq!(args(id), ("", "", ""), "{id}");
         }
@@ -671,7 +718,7 @@ mod tests {
     #[test]
     fn a_server_s_catalog_says_which_line_answers_and_a_cli_that_exits_does_not() {
         let servers: Vec<&str> = ALL.iter().filter(|b| b.models.answer.is_some()).map(|b| b.id).collect();
-        assert_eq!(servers, ["cursor", "opencode", "pi", "omp", "hermes", "antigravity"]);
+        assert_eq!(servers, ["cursor", "opencode", "pi", "omp", "hermes", "antigravity", "kimi", "cline"]);
         let models = &known("pi").models;
         let answer =
             r#"{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"id":"m","name":"M","provider":"p","reasoning":false}]}}"#;

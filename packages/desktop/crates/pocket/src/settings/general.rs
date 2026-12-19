@@ -42,6 +42,8 @@ fn index<T: PartialEq>(options: &[T], value: T, fallback: usize) -> usize {
 pub(super) const ROWS: &[Setting] = &[
     Setting::custom("update", "Software update", "Software update", |d, _, cx| d.update_row(cx)).hint("Check for a new version of Zoes"),
     Setting::custom("star", "Software update", "Star Zoes on GitHub", |d, _, cx| d.star_row(cx)).hint(STAR_HINT),
+    // Windows installs only on "Restart to update", since its setup ends the terminals pocketd hosts.
+    #[cfg(not(windows))]
     Setting::switch("auto-install", "Software update", "Install updates automatically", |s| s.general.auto_install, |s, on| s.general.auto_install = on)
         .hint("Downloads in the background and installs the next time you quit")
         .effect(follow_updates),
@@ -98,16 +100,6 @@ pub(super) const ROWS: &[Setting] = &[
         |s, i| s.general.launch_layout = LAUNCH_LAYOUTS[i],
     )
     .hint("Focus tucks the sidebar away; rest the pointer on the window's left edge to bring it out"),
-    Setting::choice(
-        "panel-at-launch",
-        "Launch layout",
-        "Right panel at launch",
-        &["Open", "Closed"],
-        Look::Segmented,
-        |s| usize::from(!s.general.panel_open),
-        |s, i| s.general.panel_open = i == 0,
-    )
-    .hint("Sessions, Explorer and Changes"),
     Setting::choice(
         "close-window",
         "Quitting & sleep",
@@ -278,9 +270,6 @@ impl Settings {
         let control = match self.side.update {
             Update::Ready { .. } => Some(
                 action("settings-restart-update", "Restart to update")
-                    .bg(TEXT)
-                    .text_color(ON_TEXT)
-                    .hover(|d| d.bg(TEXT))
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::RestartToUpdate))),
             ),
             _ if self.side.updates_available => {
@@ -316,14 +305,13 @@ mod tests {
         let picked: Vec<_> = ROWS
             .iter()
             .filter_map(|r| r.value(&store).map(|v| (r.id, v)))
-            .filter(|(id, _)| ["check-every", "launch-layout", "panel-at-launch", "confirm-quit", "stay-awake"].contains(id))
+            .filter(|(id, _)| ["check-every", "launch-layout", "confirm-quit", "stay-awake"].contains(id))
             .collect();
         assert_eq!(
             picked,
             [
                 ("check-every", "Every 6 hours".into()),
                 ("launch-layout", "Last used".into()),
-                ("panel-at-launch", "Closed".into()),
                 ("confirm-quit", "Always".into()),
                 ("stay-awake", "2 minutes".into())
             ]

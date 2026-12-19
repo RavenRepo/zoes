@@ -106,7 +106,7 @@ func TestScoresMatchThePhonesCopy(t *testing.T) {
 
 // fiftyThousand is a repo-sized list of paths.
 func fiftyThousand() Index {
-	dirs := []string{"packages/desktop/crates/pocket/src/chat", "packages/desktop/crates/git/src", "packages/ios/Packages/AnywhereKit/Sources/Stores",
+	dirs := []string{"packages/desktop/crates/pocket/src/chat", "packages/desktop/crates/git/src", "packages/ios/Packages/ZoesKit/Sources/Stores",
 		"packages/pocketd/internal/wsserver", "node_modules/.pnpm/react@19/node_modules/react/cjs", "docs/mobile", "scripts"}
 	names := []string{"view", "model", "store", "row", "lanes", "status", "golden", "explorer", "preview", "markdown"}
 	exts := []string{"rs", "swift", "go", "json", "md", "ts", "toml"}
@@ -125,5 +125,16 @@ func BenchmarkSearchFiftyThousandPaths(b *testing.B) {
 				ix.Search(q, 50, nil)
 			}
 		})
+	}
+}
+
+func TestEmptySearchStopsOnceChangedFilesFillThePage(t *testing.T) {
+	var checked []string
+	got := index("a", "b", "c", "d").Search("  ", 2, func(p string) bool {
+		checked = append(checked, p)
+		return p != "a"
+	})
+	if !slices.Equal(got, []string{"b", "c"}) || !slices.Equal(checked, []string{"a", "b", "c"}) {
+		t.Fatalf("got %v after checking %v", got, checked)
 	}
 }

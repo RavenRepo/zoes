@@ -119,13 +119,13 @@ fn ask_line(p: &Permission) -> Div {
 }
 
 impl Activity {
-    pub(super) fn activity_row(&self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn activity_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.grouped.items.get(i) else {
             return div().into_any_element();
         };
         let Some(extra) = self.side.extras.get(&item.id) else {
-            // Scrolled past what was asked for last frame; the next one asks again.
-            window.request_animation_frame();
+            // Scrolled past what was asked for last frame; `Desktop` gathers extras, so it must draw again.
+            cx.emit(ActivityEvent::WantsExtras);
             return div().h(px(ROW_HEIGHT)).into_any_element();
         };
         let (motion, id) = (self.motion.clone(), item.id.clone());

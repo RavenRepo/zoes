@@ -29,7 +29,10 @@ import (
 //	agent <d>    start a sub-agent in the background, then go on as slow
 //	workflow <label>  launch a Workflow in the background, then go on as slow
 //	/compact     compact
-//	mcp <tool> <json>  call an Anywhere tool through --mcp-config, then reply its result
+//	mcp <tool> <json>  call a Zoes tool through --mcp-config, then reply its result
+//	mcp-hang <tool> <json>  call a Zoes tool, then stay in the turn until interrupted
+//	put-file <path> <text>  write text to path under its cwd, as an Edit would, then reply "wrote <path>"
+//	history      reply the prompts the conversation holds before this one, as "echo: a | b"
 //
 // Like claude, a bogus model fails each turn rather than the start.
 type chatter struct {
@@ -167,6 +170,12 @@ func (c *chatter) turn(text string) {
 		c.s.write(user("<local-command-stdout>Set model to `" + m + "`</local-command-stdout>"))
 	}
 	c.s.write(user(text))
+	// A note pocketd put before the prompt is context, as a model reads it: the command is what follows it.
+	if _, prompt, ok := strings.Cut(text, "</zoes-note>\n\n"); ok && strings.HasPrefix(text, "<zoes-note>") {
+		text = prompt
+	}
+	history := c.s.history
+	c.s.history = append(c.s.history, text)
 	c.next++
 	id := fmt.Sprintf("toolu_%d", c.next)
 	failed, quiet := false, false
@@ -199,8 +208,38 @@ func (c *chatter) turn(text string) {
 		failed = c.slow(model, "done")
 	case text == "resume workflow":
 		c.resumeWorkflow(model, id)
+	case strings.HasPrefix(text, "copy-file "):
+		source, target, _ := strings.Cut(strings.TrimPrefix(text, "copy-file "), " ")
+		data, err := os.ReadFile(filepath.Join(c.s.cwd, source))
+		if err != nil {
+			c.reply(model, err.Error())
+			break
+		}
+		if err = os.WriteFile(filepath.Join(c.s.cwd, target), data, 0600); err != nil {
+			c.reply(model, err.Error())
+			break
+		}
+		c.reply(model, "copied "+string(data))
+	case strings.HasPrefix(text, "mcp-ten "):
+		tool := strings.TrimPrefix(text, "mcp-ten ")
+		var wg sync.WaitGroup
+		for range 10 {
+			wg.Go(func() { callMCP(tool) })
+		}
+		wg.Wait()
+		c.reply(model, "ten tasks sent")
+	case strings.HasPrefix(text, "put-file "):
+		path, body, _ := strings.Cut(strings.TrimPrefix(text, "put-file "), " ")
+		os.MkdirAll(filepath.Dir(filepath.Join(c.s.cwd, path)), 0o755)
+		os.WriteFile(filepath.Join(c.s.cwd, path), []byte(body+"\n"), 0o644)
+		c.reply(model, "wrote "+path)
+	case text == "history":
+		c.reply(model, strings.Join(history, " | "))
 	case strings.HasPrefix(text, "mcp "):
 		c.reply(model, callMCP(strings.TrimPrefix(text, "mcp ")))
+	case strings.Contains(text, "\nmcp "):
+		// A bot's turn can open with rules Zoes puts before the owner's words.
+		c.reply(model, callMCP(text[strings.LastIndex(text, "\nmcp ")+len("\nmcp "):]))
 	case strings.HasPrefix(text, "env "):
 		c.reply(model, os.Getenv(strings.TrimPrefix(text, "env ")))
 	case strings.HasPrefix(text, "narrate "):
@@ -221,9 +260,10 @@ func (c *chatter) turn(text string) {
 		c.s.write(map[string]any{"type": "attachment", "attachment": map[string]any{"type": "unknown_command_fallback", "commandName": strings.Fields(text)[0][1:]}})
 		c.reply(model, text)
 	case text == "hang":
-		<-c.stop
-		c.s.write(user("[Request interrupted by user]"))
-		failed = true
+		failed = c.hang()
+	case strings.HasPrefix(text, "mcp-hang "):
+		callMCP(strings.TrimPrefix(text, "mcp-hang "))
+		failed = c.hang()
 	default:
 		c.reply(model, text)
 	}
@@ -267,6 +307,13 @@ func (c *chatter) narrate(model, note string) {
 	a["thinkingDisplay"] = "updates"
 	c.s.write(a)
 	c.reply(model, "done")
+}
+
+// hang stays in the turn until interrupted.
+func (c *chatter) hang() (failed bool) {
+	<-c.stop
+	c.s.write(user("[Request interrupted by user]"))
+	return true
 }
 
 // slow replies text after 3s, unless interrupted first.

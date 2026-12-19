@@ -57,14 +57,25 @@ struct MarkdownImage: View {
     let link: String?
     @Environment(\.openURL) private var openURL
     @Environment(\.repoImages) private var repo
+    @Environment(\.imageViewing) private var viewing
     @State private var fetched: PlatformImage?
 
     var body: some View {
         content
             .accessibilityLabel(image.alt.isEmpty ? "Image" : image.alt)
+            .viewedFrom(image.source, viewing)
             .onTapGesture {
-                if let link, let url = LinkURL.url(for: link) { openURL(url) }
+                if let link, let url = LinkURL.url(for: link) {
+                    openURL(url)
+                } else if let viewing, let shown = shown?.cgImage {
+                    viewing.show(ViewedImage(id: image.source, image: shown, name: image.alt.isEmpty ? image.source : image.alt))
+                }
             }
+    }
+
+    /// The image as drawn, once it is: a web image has none, as `AsyncImage` keeps it.
+    private var shown: PlatformImage? {
+        DataImages.image(image.source) ?? fetched ?? repo.flatMap { RepoImageCache.image($0, image.source) }
     }
 
     @ViewBuilder
@@ -134,6 +145,9 @@ struct MarkdownImage: View {
     typealias PlatformImage = NSImage
     extension Image {
         init(platformImage: NSImage) { self.init(nsImage: platformImage) }
+    }
+    extension NSImage {
+        var cgImage: CGImage? { cgImage(forProposedRect: nil, context: nil, hints: nil) }
     }
 #endif
 

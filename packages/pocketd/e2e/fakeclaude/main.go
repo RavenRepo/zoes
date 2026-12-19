@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -38,6 +39,10 @@ type session struct {
 	entrypoint string
 	f          *os.File
 	hooks      map[string]string
+	// history is the prompts the conversation holds, as the model would see them.
+	history []string
+	// leaf is the message the next line follows, as claude chains its transcript by parentUuid.
+	leaf string
 }
 
 func start() *session {
@@ -50,15 +55,65 @@ func start() *session {
 			s.id = os.Args[i+1]
 		}
 	}
+	if id := argAfter("--session-id"); id != "" {
+		s.id = id
+		fmt.Fprintf(os.Stderr, "new session: %s\n", id)
+	}
 	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" && !slices.Contains(os.Args, "--no-session-persistence") {
 		slug := regexp.MustCompile(`[^a-zA-Z0-9]`).ReplaceAllString(cwd, "-")
 		s.transcript = filepath.Join(dir, "projects", slug, s.id+".jsonl")
 		os.MkdirAll(filepath.Dir(s.transcript), 0o700)
 		if s.parent == "" {
+			s.history = s.prompts(argAfter("--resume-session-at"))
 			s.open(nil)
 		}
 	}
 	return s
+}
+
+func argAfter(flag string) string {
+	if i := slices.Index(os.Args, flag); i > 0 && i+1 < len(os.Args) {
+		return os.Args[i+1]
+	}
+	return ""
+}
+
+// prompts are the user's prompts in the transcript, up to the message at, as --resume-session-at keeps them;
+// all of them without at. Like claude, a message it can't find fails the start.
+func (s *session) prompts(at string) []string {
+	raw, _ := os.ReadFile(s.transcript)
+	var out []string
+	found := false
+	for l := range bytes.SplitSeq(raw, []byte("\n")) {
+		var line struct {
+			UUID    string `json:"uuid"`
+			Type    string `json:"type"`
+			Message struct {
+				Content any `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(l, &line) != nil {
+			continue
+		}
+		if text, ok := line.Message.Content.(string); ok && line.Type == "user" && !strings.HasPrefix(text, "<") {
+			out = append(out, text)
+		}
+		if line.UUID != "" {
+			s.leaf = line.UUID
+		}
+		if at != "" && line.UUID == at {
+			found = true
+			break
+		}
+	}
+	if at != "" {
+		if !found {
+			fmt.Fprintf(os.Stderr, "No message found with message.uuid of: %s\n", at)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "resumed at: %s\n", at)
+	}
+	return out
 }
 
 func (s *session) open(history []byte) {
@@ -131,7 +186,12 @@ func (s *session) write(line map[string]any) {
 	if s.f == nil {
 		return
 	}
-	line["uuid"] = uuid()
+	id := uuid()
+	line["uuid"], line["parentUuid"] = id, s.leaf
+	if s.leaf == "" {
+		line["parentUuid"] = nil
+	}
+	s.leaf = id
 	line["sessionId"] = s.id
 	if s.entrypoint != "" {
 		line["entrypoint"] = s.entrypoint
@@ -197,6 +257,22 @@ func plan(s *session, id string) {
 	fmt.Println("planned")
 }
 
+// nextMessage answers a request to guess the user's next message, read on stdin, with one built from the session's last reply.
+func nextMessage() (string, bool) {
+	in, _ := io.ReadAll(os.Stdin)
+	_, session, ok := strings.Cut(string(in), "<session>")
+	if !ok {
+		return "", false
+	}
+	i := strings.LastIndex(session, "Agent: ")
+	if i < 0 {
+		return `{"message": null}`, true
+	}
+	reply, _, _ := strings.Cut(session[i+len("Agent: "):], "\n")
+	b, _ := json.Marshal(map[string]string{"message": "Ship " + reply})
+	return string(b), true
+}
+
 func main() {
 	if slices.Contains(os.Args, "--input-format") {
 		chat()
@@ -210,6 +286,10 @@ func main() {
 		if _, err := os.Stat(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "limited")); err == nil {
 			fmt.Println("You've hit your weekly limit · resets Nov 19 at 3pm (Asia/Saigon)")
 			os.Exit(1)
+		}
+		if guess, ok := nextMessage(); ok {
+			fmt.Println(guess)
+			return
 		}
 		fmt.Println(`{"title":"Say hello","branchName":"say-hello","vague":false}`)
 		return

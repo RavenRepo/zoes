@@ -41,8 +41,10 @@ pub fn overlay(view: Option<Entity<TerminalPane>>, at: (u16, u16), rows: u16, c:
         move |bounds, cell, window, cx| {
             let Some(cell) = cell else { return };
             let origin = point(bounds.origin.x + px(at.0 as f32 * cell), surface::grid_top(bounds, rows, line) + px(at.1 as f32 * line));
-            if let Some(view) = view {
-                view.update(cx, |p, _| p.set_caret(Bounds::new(origin, size(px(cell), px(line)))));
+            let caret = Bounds::new(origin, size(px(cell), px(line)));
+            // Written only when it moved: an update while the window draws would redraw the pane next frame.
+            if let Some(view) = view.filter(|v| v.read(cx).caret != Some(caret)) {
+                view.update(cx, |p, _| p.set_caret(caret));
             }
             if let Some(text) = preedit {
                 let run = TextRun {

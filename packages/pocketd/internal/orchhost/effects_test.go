@@ -143,7 +143,7 @@ func TestArchivingASessionRevokesItsTokenAndRemovesItsConfigThroughTheCloseHook(
 		t.Fatal(err)
 	}
 	json.Unmarshal(raw, &cfg)
-	token, _ := strings.CutPrefix(cfg.McpServers["anywhere"].Headers["Authorization"], "Bearer ")
+	token, _ := strings.CutPrefix(cfg.McpServers["zoes"].Headers["Authorization"], "Bearer ")
 	if _, err := tokens.Resolve(token); err != nil {
 		t.Fatalf("a fresh token: %v", err)
 	}
@@ -311,5 +311,17 @@ func TestAMessageSentAfterAPromptThatStartsNoTurnGoesOutWithoutWaiting(t *testin
 	r, err := e.Dispatch(orch.NewCommand("", orch.CmdMessageSend, "s1", orch.SendPayload{Text: "second"}))
 	if err != nil || !strings.Contains(string(r.Result), `"queued":false`) {
 		t.Fatalf("the second after a prompt that starts no turn: %s, %v", r.Result, err)
+	}
+}
+
+func TestACommandSentAsAReplyReachesTheAgentWithoutTheQuote(t *testing.T) {
+	d := &turnlessRecorder{}
+	a, _ := promptRig(t, d)
+	note := orch.Note{ReplyTo: &proto.ReplyTo{AgentID: "s1", ItemID: "i1", Snippet: "the plan"}}
+	if _, err := (&Host{}).prompt(t.Context(), a, orch.TurnPayload{Text: "/goal pause", Origin: orch.OriginUser, Refs: note.Refs()}); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.prompts(); !slices.Equal(got, []string{"/goal pause"}) {
+		t.Fatalf("the agent got %q", got)
 	}
 }

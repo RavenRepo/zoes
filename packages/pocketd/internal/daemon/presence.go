@@ -25,6 +25,9 @@ import (
 
 // presence is the agent that process pid is, for as long as pid stays in t's foreground.
 type presence struct {
+	previous     map[string]state.PreviousChat
+	handoffEpoch int64
+
 	t         *terminal.Terminal
 	a         *agent.Agent
 	pid       int
@@ -94,6 +97,11 @@ func (d *Daemon) startAgent(t *terminal.Terminal, provider string, p proc.Proc) 
 	h := d.adopt(pr, driver)
 	if h != nil {
 		pr.a = h.a
+		pr.previous = h.saved.Previous
+		pr.handoffEpoch = pr.a.Timeline.HandoffEpoch()
+		if pr.a.Provider() != provider {
+			pr.a.ChangeProvider(provider, h.saved.Launch.Model, h.saved.Account)
+		}
 	} else {
 		pr.a = d.Agents.AddFunc(terminal.NewID(), info.Cwd, provider, driver)
 	}
@@ -103,7 +111,7 @@ func (d *Daemon) startAgent(t *terminal.Terminal, provider string, p proc.Proc) 
 		pr.launch = l
 	}
 	// A handed-down agent never restarted, so a switch since its launch outlives the argv.
-	if h != nil && h.carried && h.saved.Launch != nil {
+	if h != nil && (h.carried || h.saved.SwitchingProvider) && h.saved.Launch != nil {
 		pr.launch = *h.saved.Launch
 	}
 	pr.a.SetTerminal(info.ID)
@@ -201,7 +209,11 @@ func (d *Daemon) cleared(pr *presence) {
 	}()
 }
 
+// turnEnded tells OnTurnEnded before it reports the agent idle, so whoever sees it idle finds the turn already noted.
 func (d *Daemon) turnEnded(pr *presence, failed bool) {
+	if d.OnTurnEnded != nil {
+		d.OnTurnEnded(pr.t.Info().ID, pr.a)
+	}
 	pr.a.TurnEnded(failed)
 	d.place(pr)
 	go d.switchPending(pr)
@@ -433,6 +445,7 @@ func (pr *presence) save(e *state.Terminal) {
 	launch := pr.launch
 	e.TranscriptPath = pr.transcript
 	pr.mu.Unlock()
+	e.Previous = pr.previousChats()
 	e.Provider, e.ConversationID, e.Launch = pr.provider, s.ProviderSessionID, &launch
 	e.AgentID, e.CreatedAt, e.Status, e.Failed, e.Origin, e.Pinned = s.ID, s.CreatedAt, pr.a.Turn(), s.Failed, s.Origin, s.Pinned
 	e.Account, e.Typed, e.Chat = s.Account, pr.typed, pr.stream != nil
@@ -610,4 +623,17 @@ func (pr *presence) setOptions(options map[string]string) {
 func (c termDriver) inForeground() bool {
 	_, procs, _ := foreground(c.t)
 	return slices.ContainsFunc(procs, func(p proc.Proc) bool { return p.Pid == c.pid })
+}
+
+// Commanding reports whether a terminal runs a command other than an agent, as a build or a dev server does.
+func (d *Daemon) Commanding() bool {
+	var running []string
+	for _, t := range d.Terminals.All() {
+		if info := t.Info(); info.Foreground != "" {
+			running = append(running, info.ID)
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.ContainsFunc(running, func(id string) bool { return d.present[id] == nil })
 }

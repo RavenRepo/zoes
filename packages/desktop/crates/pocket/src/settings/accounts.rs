@@ -4,7 +4,7 @@ use super::side::MachineSide;
 use super::{AccountsAct, Settings, SettingsEvent, action, card, dropdown, focus_ring, row};
 use crate::accounts::{self, BUILT_IN, FLASH_FOR, Key, Tone};
 use crate::desktop::chrome::Confirm;
-use crate::spaces::header::tile;
+use crate::machines::tile;
 use crate::util::now_ms;
 use chrono::Local;
 use daemon::Account;
@@ -166,9 +166,9 @@ impl Settings {
         let machines = self.account_machines();
         let scope = self.accounts_view.scope.held(&machines);
         let mut menu = ui::pop(div()).min_w(px(250.)).p(px(4.)).flex().flex_col().occlude();
-        for (i, (n, m)) in self.side.accounts.machines.iter().enumerate().filter(|(_, m)| scope.includes(&m.host)).enumerate() {
+        for (i, m) in self.side.accounts.machines.iter().filter(|m| scope.includes(&m.host)).enumerate() {
             let label = div().px(px(8.)).pt(px(6.)).pb(px(4.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(TEXT_3);
-            menu = menu.when(n > 0, |d| d.child(ui::menu_divider())).child(label.child(format!("Add account on {}", m.title)));
+            menu = menu.when(i > 0, |d| d.child(ui::menu_divider())).child(label.child(format!("Add account on {}", m.title)));
             for provider in LaunchPick::PROVIDERS.into_iter().filter(|p| adds_accounts(p)) {
                 let signing = m.signins.iter().any(|s| s.provider == provider);
                 let key = Key { host: m.host.clone(), provider: provider.into(), id: String::new() };

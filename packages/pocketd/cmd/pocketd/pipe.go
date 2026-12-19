@@ -25,14 +25,21 @@ func pipeCmd(sock string, argv []string) (int, error) {
 	if id == "" {
 		return 0, errors.New("pipe runs only in a Pocket terminal")
 	}
-	if argv, _, _ = state.Cut(argv); len(argv) == 0 {
+	argv, l, _ := state.Cut(argv)
+	if len(argv) == 0 {
 		return 0, errors.New("pipe needs a command to run")
 	}
 	if onPath(argv[0]) {
 		argv = launch.InShell(shellenv.LoginShell(), argv)
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Env = agentEnv(os.Environ())
+	if dir := os.Getenv(launch.ACPBotDir); l.Bot != nil && dir != "" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return 0, err
+		}
+		cmd.Dir = dir
+	}
+	cmd.Env = agentEnv(cmd.Environ())
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -72,7 +79,7 @@ func onPath(name string) bool { return !strings.Contains(filepath.ToSlash(name),
 // agentDefaults is the env a chat agent gets unless the user sets it.
 // CLAUDE_CODE_MCP_STARTUP_WAIT_MS caps, in ms, how long claude -p given
 // --mcp-config holds its first turn for MCP servers still connecting. Left
-// alone it waits out each one: 13s for a server awaiting a login. Anywhere's
+// alone it waits out each one: 13s for a server awaiting a login. Zoes's
 // own server is local and connects well inside the cap.
 // CLAUDE_CODE_ENABLE_TODO_TOOLS gives claude -p TaskCreate and TaskUpdate,
 // which only the interactive claude has by default; the Tasks card draws them.

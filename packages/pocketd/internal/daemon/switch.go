@@ -182,8 +182,22 @@ func (d *Daemon) restart(pr *presence, edit func(*state.Terminal), ok func(proto
 		return false
 	}
 	edit(&e)
+	return d.restartSaved(pr, e, ok, resend, false)
+}
+
+// restartSaved also lets a handoff restore the source after a failed
+// destination launch, when the outgoing process is no longer present.
+func (d *Daemon) restartSaved(pr *presence, e state.Terminal, ok func(proto.AgentSummary) bool, resend string, recovering bool) bool {
+	info := pr.t.Info()
 	e.KeepAccess = true
-	cmd, args, reason := d.Resume(e)
+	resume := d.Resume
+	if resume == nil {
+		resume = d.Relaunch
+	}
+	if resume == nil {
+		return false
+	}
+	cmd, args, reason := resume(e)
 	if reason != "" {
 		log.Printf("switch %s: %s", e.AgentID, reason)
 		return false
@@ -194,7 +208,9 @@ func (d *Daemon) restart(pr *presence, edit func(*state.Terminal), ok func(proto
 	}
 	h := &hint{a: pr.a, saved: e, started: time.Now(), moved: true, resend: resend}
 	d.mu.Lock()
-	if d.present[info.ID] != pr || d.restoring[info.ID] != nil {
+	current, old := d.present[info.ID], d.restoring[info.ID]
+	failed := recovering && old != nil && old.over && old.a == pr.a && (current == nil || current.a == pr.a)
+	if !failed && (current != pr || old != nil) {
 		d.mu.Unlock()
 		return false
 	}
@@ -205,7 +221,7 @@ func (d *Daemon) restart(pr *presence, edit func(*state.Terminal), ok func(proto
 	h.timer = time.AfterFunc(RestoreWait, func() { d.finish(h, "resume_timeout") })
 	d.mu.Unlock()
 	finishReplacement := pr.a.BeginDriverReplacement(d.waiting(h))
-	spec := terminal.Spec{ID: info.ID, Cwd: info.Cwd, Local: info.Local}
+	spec := terminal.Spec{ID: info.ID, Cwd: info.Cwd, Env: d.agentEnv(e.Provider), Local: info.Local}
 	if err := pr.t.Replace(cmd, args, d.terminalEnv(spec), pr.a.Summary().Origin); err != nil {
 		log.Printf("switch %s: %v", e.AgentID, err)
 		d.mu.Lock()

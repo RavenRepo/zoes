@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,10 +23,17 @@ import (
 //	run <cmd>    ask to run cmd, then reply "echo: ran <cmd>" if allowed
 //	ask <q>      ask q by item/tool/requestUserInput, then reply "echo: answers <answers>"
 //	slow <text>  reply after 3s, unless interrupted; a prompt meanwhile joins the reply
-//	mcp <tool> <json>  call an Anywhere tool through the config thread/start gave, or "mcp tools/list", then reply its result
+//	mcp <tool> <json>  call a Zoes tool through the config thread/start gave, or "mcp tools/list", then reply its result
 //	elicit <server> <tool>  ask before calling another server's tool, then reply "echo: elicitation <action>"
 //	call <tool>  call a client-side tool by item/tool/call, then reply "echo: result <json>" or "echo: error <message>"
+//	put-file <path> <text>  write text to path under its cwd, as a patch would, then reply "echo: wrote <path>"
+//	history      reply the prompts of the thread's earlier turns, as "echo: a | b"
 //
+// thread/revert drops the turn it names and every later one.
+//
+// config/read gives an owner's own MCP server, "owners-own"; skills/extraRoots/set keeps the roots in skills.json.
+// The thread config thread/start or thread/resume got is kept in mcp.json, its developer instructions in
+// instructions.txt.
 // model/list lists two models, a page each, with the efforts each supports.
 // Like codex, a bogus model fails each turn rather than the start.
 type appServer struct {
@@ -178,9 +186,11 @@ func (a *appServer) handle(id json.RawMessage, method string, p map[string]any) 
 		a.save()
 		config, _ := p["config"].(map[string]any)
 		a.useMCP(config)
+		keepInstructions(p)
 		note("thread: %s", a.thread.ID)
 		a.opened(id)
 	case "thread/resume":
+		// A thread already loaded keeps the MCP servers it opened with, as codex does.
 		if a.thread == nil || a.thread.ID != threadID {
 			b, err := os.ReadFile(filepath.Join(threadsDir(), threadID+".json"))
 			if err != nil {
@@ -189,9 +199,10 @@ func (a *appServer) handle(id json.RawMessage, method string, p map[string]any) 
 			}
 			a.thread = &thread{}
 			json.Unmarshal(b, a.thread)
+			config, _ := p["config"].(map[string]any)
+			a.useMCP(config)
 		}
-		config, _ := p["config"].(map[string]any)
-		a.useMCP(config)
+		keepInstructions(p)
 		note("resume: %s", threadID)
 		a.opened(id)
 	case "turn/start":
@@ -241,6 +252,28 @@ func (a *appServer) handle(id json.RawMessage, method string, p map[string]any) 
 		}
 		a.mu.Unlock()
 		a.reply(id, map[string]any{})
+	case "config/read":
+		a.reply(id, map[string]any{"config": map[string]any{"mcp_servers": map[string]any{"owners-own": map[string]any{"command": "owners-own"}}}})
+	case "skills/extraRoots/set":
+		b, _ := json.Marshal(p["extraRoots"])
+		os.MkdirAll(threadsDir(), 0o700)
+		os.WriteFile(filepath.Join(threadsDir(), "skills.json"), b, 0o600)
+		a.reply(id, map[string]any{})
+	case "thread/revert":
+		before, _ := p["beforeTurnId"].(string)
+		a.mu.Lock()
+		i := slices.IndexFunc(a.thread.Turns, func(t map[string]any) bool { return t["id"] == before })
+		if i >= 0 {
+			a.thread.Turns = a.thread.Turns[:i]
+			a.save()
+		}
+		a.mu.Unlock()
+		if i < 0 {
+			a.refuse(id, "no turn "+before)
+			return
+		}
+		note("revert: before %s", before)
+		a.opened(id)
 	case "thread/compact/start":
 		t := &liveTurn{id: "turn-" + uuid(), steers: make(chan string, 16), stop: make(chan struct{})}
 		a.mu.Lock()
@@ -336,6 +369,14 @@ func (a *appServer) run(t *liveTurn, text string) {
 			out, _ := json.Marshal(r)
 			a.say(t, "result "+string(out))
 		}
+	case strings.HasPrefix(text, "put-file "):
+		path, body, _ := strings.Cut(strings.TrimPrefix(text, "put-file "), " ")
+		cwd, _ := os.Getwd()
+		os.MkdirAll(filepath.Dir(filepath.Join(cwd, path)), 0o755)
+		os.WriteFile(filepath.Join(cwd, path), []byte(body+"\n"), 0o644)
+		a.say(t, "wrote "+path)
+	case text == "history":
+		a.say(t, strings.Join(a.prompts(), " | "))
 	case strings.HasPrefix(text, "steered "):
 		a.runSteered(t, strings.TrimPrefix(text, "steered "))
 		return
@@ -451,6 +492,39 @@ func efforts(names ...string) []map[string]any {
 	var out []map[string]any
 	for _, n := range names {
 		out = append(out, map[string]any{"reasoningEffort": n, "description": n})
+	}
+	return out
+}
+
+// keepInstructions keeps the developer instructions thread/start or thread/resume got, if any.
+func keepInstructions(p map[string]any) {
+	if s, ok := p["developerInstructions"].(string); ok {
+		os.MkdirAll(threadsDir(), 0o700)
+		os.WriteFile(filepath.Join(threadsDir(), "instructions.txt"), []byte(s), 0o600)
+	}
+}
+
+// prompts are the user's prompts in the thread's ended turns.
+func (a *appServer) prompts() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	raw, _ := json.Marshal(a.thread.Turns)
+	var turns []struct {
+		Items []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"items"`
+	}
+	json.Unmarshal(raw, &turns)
+	var out []string
+	for _, t := range turns {
+		for _, it := range t.Items {
+			if it.Type == "userMessage" && len(it.Content) > 0 {
+				out = append(out, it.Content[0].Text)
+			}
+		}
 	}
 	return out
 }

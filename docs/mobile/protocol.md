@@ -12,6 +12,18 @@ A **tree** is an absolute path that `worktree.Containing` (or the Locals store) 
 - `agent.timeline {id, agentId, beforeSeq?, sinceSeq?, limit?}`. With `beforeSeq`, the reply holds the newest `limit` items with `seq < beforeSeq`, and `hasOlder` is exact: true only when an item older than the oldest returned exists. `beforeSeq` and `sinceSeq` together are malformed. No cap: an old pocketd ignores the field and the phone sees `hasOlder` as before.
 - `AgentSummary.error?`: with `failed`, the first line of the failed turn's error (its `result` item's), as the desktop inbox shows it; omitted when the turn's result carried none. No cap: an old pocketd leaves it out and the row falls back to the agent's activity.
 
+## browser.v1
+
+Local desktop only. A connection identifies itself as `desktop` and authenticates as the owner by PID or by the Windows owner token on the local Unix socket. Phones and forwarded hosts do not negotiate this capability.
+
+```
+← {type:"browser.request", id, agentId, tool, args, deadline}
+→ {type:"browser.result", id, result:{value?:object, error?:string}}
+← {type:"ack", id}
+```
+
+The host takes the session ID from the caller's MCP grant. Only the selected connection can answer that request. IDs are single-use. The deadline is Unix time in milliseconds. Requests are transient, one at a time per chat. When a caller gives up, the host sends `tool:"browser_cancel"` with the same `id`. The desktop stops that work, lets a step the page already has finish, and then sends its one `browser.result`; the chat's next request is refused until then. The caller is told that the request may still have taken effect. Results carry local file paths for screenshots and recordings. See [agent browser](../plans/2026-12-15-agent-browser.md) for the tool contract.
+
 ## terminal.v1
 
 | Verb | Scope |
@@ -214,6 +226,8 @@ Usage = {pct, resetsAt?}                 // pct 0..100, resetsAt unix seconds
    // against...HEAD: from where HEAD left against (merge-base), or against itself with no shared history, to HEAD.
    //   Nothing uncommitted. Files sorted by path. A page past the first comes from the read that served cursor 0, for up to 30 s.
    // a ref that names no commit is error{code:"unknown_ref"}; the phone opens a row with git.diff at {kind:"base", rev:against}
+   // against = from..to (two commits, as a chat turn's checkpoints) compares them straight, no merge-base; so does git.diff's
+   //   base rev. Served by a pocketd that agrees to checkpoint.v1.
 ```
 
 ## gh.v1
@@ -282,7 +296,10 @@ PR = {number, title, url, state:"OPEN"|"CLOSED"|"MERGED", draft, base, head,
    //   folder's changes share, else M (explorer.rs folder_status); everything in an untracked folder is ?
    // mtime = unix ms here and in fs.read, as hostop.List
 
-→ {type:"fs.read", id, tree, path, max?:int}                    // max default 524288 for text
+→ {type:"fs.read", id, tree, path, max?:int, agentId?}          // max default 524288 for text
+   // With agentId, path must be absolute and match an image embedded as ![alt](path) in that session
+   //   or the exact .html/.htm path returned by a successful Zoes html_render call in that session.
+   //   This grants no access to sibling files. Other paths return outside_tree.
 ← {type:"fs.read", id, tree, path, kind:"text"|"image"|"binary"|"tooLarge"|"unreadable", size, mtime,
    text?, truncated?:bool, language?, mime?, data?}             // data = base64 image bytes (≤20 MB)
    // decided from stat first (preview.rs classify). text: the first max bytes, cut back to a whole character,
@@ -304,6 +321,26 @@ PR = {number, title, url, state:"OPEN"|"CLOSED"|"MERGED", draft, base, head,
    //   mode 0600 in a 0700 folder. A socket that closes mid-upload leaves nothing, nor does an upload
    //   that gets no chunk for 60 s (a later chunk is attach_invalid); ≤4 uploads open per socket.
 ```
+
+## checkpoint.v1
+
+A chat's turn checkpoints and Edit from here (`packages/protocol/src/checkpoint.ts`, `docs/plans/2026-12-08-turn-checkpoints.md`). `checkpoint.list` and `checkpoint.preview` are observe, `checkpoint.rewind` is drive. The phone asks for a chat's turns once a connection while the chat is on screen, and offers Edit from here only on a prompt that started a listed turn.
+
+```
+→ {type:"checkpoint.list", id, agentId}
+← {type:"checkpoint.list", id, agentId, turns:[{itemSeq, top, start, end, files, added, removed, status:"captured"|"partial", at}]}
+← {type:"checkpoint.update", agentId, turn}                     // push: a turn's start or end went in
+   // itemSeq = the seq of the user item that started the turn; end "" while it runs or when it couldn't be captured
+
+→ {type:"checkpoint.preview", id, agentId, itemSeq}
+← {type:"checkpoint.preview", id, agentId, itemSeq, paths, edited, others, skipped, commits, files:bool, reason?}
+
+→ {type:"checkpoint.rewind", id, agentId, itemSeq, files?:bool}  // files: put back the files its turns changed too
+← {type:"checkpoint.rewind", id, agentId, prompt, restored, removed}   // prompt goes back to the composer
+   // failures: error{id, message}. The timeline's epoch moves, so the chat reloads from the cut.
+```
+
+The phone shows what a turn changed under its answer, and the chip opens it: `git.compare` with `against` = the turn's `start..end`, and `git.diff` at `{kind:"base", rev:"start..end"}` for a file.
 
 ## push.v1
 
@@ -352,6 +389,18 @@ With `front.v1`, `agent.view {id, agentIds, front?:bool}` says so outright, so l
 ### Live Activity
 
 `ActivityAttributes` type name `MacActivity`: `{mac, macName}`; `ContentState = {working, needsYou, unseen, top?:{slot, status, sinceUnix, verb?, subject?, answerable, request?}}`. `slot` = agent id; `sinceUnix` = Unix seconds as a Double (ActivityKit decodes `Date` from 2001). pocketd sends `update` priority 5 coalesced to ≤1 per 15 s, priority 10 on entering or leaving Needs you or on Failed, a heartbeat every 4 min for as long as the activity lives (a long Needs you or the idle minutes before `end` would otherwise pass the stale date and read as offline), `stale-date = now+300`, and `end` with `dismissal-date = now+900` ten minutes after nothing works or needs you. With a `start` handle and no live activity, entering Needs you sends `event:"start"` with `input-push-token:1`.
+
+## bots.v2 and board.v1 on the phone
+
+The phone offers `bots.v2` and `board.v1` in its hello. pocketd then sends an owner's phone `bot.list` on hello and on each change, and `board` whole on each change; no new verb is added. The phone reads `bot.list` for the Bots screen (the face is `avatar` as `face:<eyes>:<tone>`), asks `bot.memory {botId}` for a bot's facts and `bot.memory.undo {botId, entryId}` to take back its latest change; pocketd pushes `bot.memory` again after each change to a connection that asked, so the phone asks again after every hello. It sends `bot.open {botId}` for a bot with no home chat yet. From `board` it keeps only `agentId → filedByName`, so a session whose ticket a bot filed reads "via <bot>" in Up next. `bot.memory.undo` is final (the change and, for a fact just saved, the fact are gone), so the phone holds each Undo for 5 s behind a toast and only then sends it.
+
+### A new bot's first run
+
+pocketd opens a new bot's Home chat itself on `bot.create` and sends it the hidden kickoff turn `Zoes: you were just created. Start your first-run setup.`. Its timeline shows that turn as `{kind:"notice", text:"Bot created", created:true}`, never as the owner's message. `BotInfo` carries `firstRun` (true until the turn answering the owner's first message ends), `kickoff` (`starting` | `running` | `replied` | `start_failed` | `no_reply`; absent for none) and `kickoffError` (why a `start_failed` or `no_reply` one failed). The first `bot.open` after a failed kickoff retries it once; `bot.kickoff.retry {id, botId}` retries it in a new Home chat and answers with an ack or a coded error (`unknown_bot`).
+
+### The Zoes bot design's data
+
+`BotInfo` also carries `projects` (paths in order; `project` is the first), `pinned` and `pinnedAt` (unix ms; the strip is oldest first), `job` (SOUL.md's first paragraph), `newWork` (`now` | `ask`), `folders` (globs it keeps to; an edit outside is flagged, never blocked) and `allow` (commands it runs without asking). `bot.update`'s patch takes each of them; `job` rewrites only that paragraph. `bot.create` takes `projects`. `bot.read` takes `unread: true` (Mark as unread), which moves the mark back to just before the bot's latest message. pocketd sends `bot.marks {botId, marks: [{agentId, itemId, reactions, pinned}]}` on `bot.open`. The owner's item in a bot's chat may carry `replyTo {agentId, itemId, snippet}`. All are absent from an older pocketd.
 
 ## Deep links
 

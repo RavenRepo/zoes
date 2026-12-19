@@ -17,9 +17,9 @@ impl Render for Activity {
         self.fit = row_fit(width);
         let rows = list(
             self.list.clone(),
-            cx.processor(|this, ix, window, cx| match this.entries.get(ix).copied() {
+            cx.processor(|this, ix, _, cx| match this.entries.get(ix).copied() {
                 Some(Entry::Head(col)) => this.activity_head(col, cx),
-                Some(Entry::Row(i)) => this.activity_row(i, window, cx),
+                Some(Entry::Row(i)) => this.activity_row(i, cx),
                 None => div().into_any_element(),
             }),
         )
@@ -84,6 +84,6 @@ impl Desktop {
             .child(div().flex_none().text_size(px(13.)).line_height(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(TEXT).child("Activity"))
             .child(div().min_w_0().truncate().text_size(px(12.)).line_height(px(16.)).text_color(TEXT_2).child(summary));
         let bar = self.detail_bar(title, filters, cx).h(px(48.)).border_color(HAIRLINE);
-        self.page_corners(div().relative().flex_1().min_w_0().min_h_0().flex().flex_col().bg(CANVAS), cx).child(bar).child(self.activity.clone())
+        div().relative().flex_1().min_w_0().min_h_0().flex().flex_col().bg(CANVAS).child(bar).child(self.activity.clone())
     }
 }

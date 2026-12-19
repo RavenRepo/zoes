@@ -1,4 +1,7 @@
 mod cursor;
+mod escape;
+pub(super) mod filter;
+mod halo;
 mod press;
 mod snapshot;
 
@@ -6,9 +9,10 @@ pub(super) use snapshot::snapshot;
 
 use super::{Edit, Rect};
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly, sel};
+use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{NSApplication, NSAutoresizingMaskOptions, NSView};
 use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString};
+use objc2_quartz_core::{CACornerMask, CALayer};
 use std::ptr::NonNull;
 use std::sync::OnceLock;
 use wry::raw_window_handle::{AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
@@ -25,6 +29,15 @@ impl Frame {
         let host = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
         let frame = Self(NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO));
         frame.0.setHidden(true);
+        frame.0.setWantsLayer(true);
+        // SAFETY: on the main thread; a view that wants a layer has one.
+        let layer: Option<Retained<CALayer>> = unsafe { msg_send![&*frame.0, layer] };
+        if let Some(layer) = layer {
+            layer.setCornerRadius(f64::from(crate::PAGE_RADIUS));
+            layer.setMasksToBounds(true);
+            // The bar sits above the page, and the halo rounds the pane.
+            layer.setMaskedCorners(CACornerMask::LayerMinXMinYCorner | CACornerMask::LayerMaxXMinYCorner);
+        }
         // As wry pins a child page: GPUI's view isn't flipped, so without it the frame drifts from the top as the window's height changes.
         frame.0.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
         host.addSubview(&frame.0);
@@ -50,6 +63,14 @@ impl Frame {
     pub(super) fn set_visible(&self, visible: bool) {
         self.0.setHidden(!visible);
     }
+
+    pub(super) fn round_bottom(&self, radius: f64) {
+        // SAFETY: on the main thread; the frame wants a layer, so it has one.
+        let layer: Option<Retained<CALayer>> = unsafe { msg_send![&*self.0, layer] };
+        if let Some(layer) = layer {
+            layer.setCornerRadius(radius);
+        }
+    }
 }
 
 impl HasWindowHandle for Frame {
@@ -70,16 +91,28 @@ impl Drop for Frame {
 pub(super) struct Glue {
     cursor: cursor::Watch,
     _press: Option<press::Monitor>,
+    _escape: Option<escape::Monitor>,
+    halo: halo::Halo,
     pub(super) frame: Frame,
 }
 
 impl Glue {
-    pub(super) fn new(frame: Frame, pressed: impl Fn() + 'static) -> Self {
-        Self { cursor: cursor::Watch::new(&frame.0), _press: press::Monitor::new(&frame.0, pressed), frame }
+    pub(super) fn new(frame: Frame, pressed: impl Fn() + 'static, escaped: impl Fn() + 'static) -> Self {
+        let (_press, _escape) = (press::Monitor::new(&frame.0, pressed), escape::Monitor::new(&frame.0, escaped));
+        Self { cursor: cursor::Watch::new(&frame.0), _press, _escape, halo: halo::Halo::new(&frame), frame }
     }
 
     pub(super) fn parked(&self) {
         self.cursor.release();
+        self.halo.hide();
+    }
+
+    /// Lights the glow over `pane`, which holds the page and its bar, or puts it out with `None`.
+    pub(super) fn halo(&self, pane: Option<Rect>, moving: bool, rgb: u32) {
+        match pane {
+            Some(rect) => self.halo.show(rect, moving, rgb),
+            None => self.halo.hide(),
+        }
     }
 
     pub(super) fn holds_keys(&self) -> bool {

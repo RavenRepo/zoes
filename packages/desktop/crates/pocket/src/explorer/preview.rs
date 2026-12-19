@@ -6,6 +6,7 @@ use crate::desktop::Desktop;
 use crate::desktop::chrome::empty;
 use crate::explorer::mermaid::Diagrams;
 use crate::fs::fs_for;
+use crate::git_ui::diff::detail::is_preview;
 use crate::syntax::language_for;
 use crate::util::basename;
 use code::{Mark, code_pane, gutter};
@@ -66,6 +67,14 @@ fn classify(path: &str, len: u64, remote: bool) -> Option<Preview> {
         return Some(Preview::TooLarge(len));
     }
     image_format(path).map(|_| Preview::Image(None))
+}
+
+/// Off: an HTML file shows its source, as a page drawn in the preview slows the whole window.
+const PAGES: bool = false;
+
+/// HTML on this machine; a page opens its file by path.
+fn draws_as_page(path: &str) -> bool {
+    hosts::split(path).0.is_none() && language_for(path) == "html"
 }
 
 fn is_video(path: &str) -> bool {
@@ -174,6 +183,8 @@ pub enum Body {
     Code,
     Image(Option<Arc<Image>>),
     Video,
+    /// An HTML file drawn by a web page.
+    Page,
     Note(String),
     Blank,
 }
@@ -198,6 +209,7 @@ pub struct FilePane<V = Views> {
     pub(crate) code_text: SharedString,
     /// What git changed in the text the editor holds.
     pub(crate) marks: Rc<[(usize, Mark)]>,
+    /// Markdown or HTML shown as its source.
     pub(crate) md_source: bool,
     /// Built on the pane's first render, since editors need the window.
     pub(crate) views: Option<V>,
@@ -257,6 +269,11 @@ impl<V> FilePane<V> {
     /// Whether the file is markdown text, which renders unless its source is asked for.
     pub fn markdown(&self) -> bool {
         self.text().is_some() && language_for(self.file.as_deref().unwrap_or_default()) == "markdown"
+    }
+
+    /// Whether the file is HTML a web page draws, unless its source is asked for.
+    pub fn html(&self) -> bool {
+        PAGES && cfg!(not(target_os = "linux")) && self.text().is_some() && draws_as_page(self.file.as_deref().unwrap_or_default())
     }
 
     /// Judged on the file as read, so typing past the limit doesn't lock the editor mid-edit.
@@ -328,6 +345,7 @@ impl<V> PreviewState<V> {
         let Some(f) = self.pane(pane) else { return Body::Blank };
         match &f.preview {
             Some(Preview::Text(_)) if f.markdown() && !f.md_source => Body::Markdown,
+            Some(Preview::Text(_)) if f.html() && !f.md_source => Body::Page,
             Some(Preview::Text(_)) => Body::Code,
             _ if f.file.as_deref().is_some_and(|p| self.dirty(p)) => Body::Code,
             Some(Preview::Image(bytes)) => Body::Image(bytes.clone()),
@@ -412,7 +430,7 @@ impl<V> PreviewState<V> {
 
     /// Forgets the files of panes that closed; their unsaved edits stay.
     pub fn retain_panes(&mut self, panes: &[PaneId]) {
-        self.panes.retain(|p, _| panes.contains(p));
+        self.panes.retain(|p, _| panes.contains(p) || is_preview(*p));
     }
 }
 
@@ -445,13 +463,22 @@ impl Previews {
         Self { state: PreviewState::default(), look: look(&Files::default()), code_size: 0, views: HashMap::new(), videos: Videos::default() }
     }
 
-    fn show_videos(&mut self, shown: &[(PaneId, String)], covered: bool) {
-        self.videos.show(shown, covered);
+    /// Parks the pages under a cover, `picture`-ing each as the cover begins. Returns the pictures to free.
+    fn show_videos(&mut self, shown: &[(PaneId, String)], covered: bool, mut picture: impl FnMut(PaneId, &crate::browser::Surface)) -> Vec<Arc<RenderImage>> {
+        // A pane flipped to source drops its page, which would otherwise stay drawn over the editor.
+        let shown: Vec<_> = shown.iter().filter(|(pane, _)| matches!(self.body(*pane), Body::Video | Body::Page)).cloned().collect();
+        let began = covered && !self.videos.parked;
+        let freed = self.videos.show(&shown, covered);
         if covered {
-            for page in self.videos.pages() {
+            for (pane, page) in self.videos.paned() {
+                // Before it parks: a parked page has nothing on screen to picture.
+                if began {
+                    picture(pane, page);
+                }
                 page.park();
             }
         }
+        freed
     }
 
     pub(crate) fn style(&mut self, files: &Files, code_size: u32) {
@@ -465,7 +492,7 @@ impl Previews {
 
     pub(crate) fn retain_panes(&mut self, panes: &[PaneId]) {
         self.state.retain_panes(panes);
-        self.views.retain(|p, _| panes.contains(p));
+        self.views.retain(|p, _| panes.contains(p) || is_preview(*p));
     }
 
     pub(crate) fn set_autosave(&mut self, task: Task<()>) {
@@ -561,20 +588,41 @@ impl FileView {
         }))
     }
 
-    /// The pane's video page, parked under menus and sheets.
-    fn video(model: &Entity<Previews>, pane: PaneId, path: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (wants, parked) = model.update(cx, |m, _| (m.videos.wants(pane, path), m.videos.parked));
+    /// The pane's web page, playing its video or drawing its HTML, parked under menus and sheets.
+    fn page(model: &Entity<Previews>, pane: PaneId, path: &str, failed: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (wants, parked, shot) = model.update(cx, |m, _| (m.videos.wants(pane, path), m.videos.parked, m.videos.shot(pane).cloned()));
         if wants {
             let (weak, path, parent) = (model.downgrade(), path.to_string(), web::Parent::of(&*window));
             // Opening a page runs the platform's message loop, which polls the app's queued tasks, so it must not happen while render holds the app.
-            cx.spawn(async move |_, cx| {
+            cx.spawn(async move |this, cx| {
                 if !weak.read_with(cx, |m, _| m.videos.opening(pane, &path)).unwrap_or(false) {
                     return;
                 }
+                // A page the app draws needs a redraw for each new frame.
+                let (painted, mut frames) = futures::channel::mpsc::unbounded::<()>();
+                let sink = move |ev| {
+                    if matches!(ev, web::Event::Painted) {
+                        let _ = painted.unbounded_send(());
+                    }
+                };
                 let page = match parent {
-                    Some(parent) => web::Page::new(&web::file_url(&path), &parent, |_| {}).map(Rc::new).map_err(|e| e.to_string()),
+                    Some(parent) => web::Page::new(&web::file_url(&path), &parent, None, false, sink)
+                        .map(|p| Rc::new(crate::browser::Surface::new(p)))
+                        .map_err(|e| e.to_string()),
                     None => Err("the window has no handle".into()),
                 };
+                if web::OFFSCREEN {
+                    let this = this.clone();
+                    cx.spawn(async move |cx| {
+                        while futures::StreamExt::next(&mut frames).await.is_some() {
+                            while frames.try_recv().is_ok() {}
+                            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                }
                 _ = weak.update(cx, |m, cx| {
                     m.videos.opened(pane, &path, page);
                     cx.notify();
@@ -583,10 +631,14 @@ impl FileView {
             .detach();
         }
         let page = match model.read(cx).videos.page(pane, path) {
-            None => return frame().bg(SURFACE_SUNKEN).into_any_element(),
-            Some(Err(e)) => return empty(format!("This video can't play: {e}")).into_any_element(),
+            None => return frame().bg(crate::panels::pane_fill()).into_any_element(),
+            Some(Err(e)) => return empty(format!("{failed}: {e}")).into_any_element(),
             Some(Ok(page)) => Rc::downgrade(page),
         };
+        if web::OFFSCREEN {
+            let place = crate::browser::surface::canvas(page, None, |_, _, _| {});
+            return frame().relative().bg(crate::panels::pane_fill()).child(place).into_any_element();
+        }
         let place = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
@@ -600,7 +652,7 @@ impl FileView {
         )
         .absolute()
         .size_full();
-        frame().relative().bg(SURFACE_SUNKEN).child(place).into_any_element()
+        frame().relative().bg(crate::panels::pane_fill()).child(place).children(shot.map(|shot| img(shot).absolute().inset_0().size_full())).into_any_element()
     }
 }
 
@@ -613,8 +665,9 @@ impl Render for FileView {
         let Some(path) = m.file(pane).map(str::to_string) else { return div() };
         let Some(file @ FilePane { views: Some(views), marks, .. }) = m.pane(pane) else { return div() };
         let (code, md, diagrams, marks) = (views.code.clone(), views.md.clone(), views.diagrams.clone(), marks.clone());
-        let (markdown, md_source, body, code_size, editable) = (file.markdown(), file.md_source, m.body(pane), m.code_size, file.editable());
-        let switch = markdown.then(|| {
+        let (renders, md_source, body, code_size, editable) = (file.markdown() || file.html(), file.md_source, m.body(pane), m.code_size, file.editable());
+        let page = matches!(body, Body::Page);
+        let switch = renders.then(|| {
             div().absolute().top(px(8.)).right(px(16.)).child(div().id("md-mode").child(ui::segmented(
                 vec![
                     Segment { icon: None, value: false, label: "Preview".into(), badge: None },
@@ -640,7 +693,7 @@ impl Render for FileView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(SURFACE_SUNKEN)
+                .bg(crate::panels::pane_fill())
                 .child(
                     img(bytes.map_or_else(|| ImageSource::from(PathBuf::from(&path)), ImageSource::from))
                         .max_w_full()
@@ -648,11 +701,17 @@ impl Render for FileView {
                         .object_fit(ObjectFit::Contain),
                 )
                 .into_any_element(),
-            Body::Video => Self::video(&model, pane, &path, window, cx),
+            Body::Video => Self::page(&model, pane, &path, "This video can't play", window, cx),
+            Body::Page => Self::page(&model, pane, &path, "This page can't show", window, cx),
             Body::Note(note) => empty(note).into_any_element(),
             Body::Blank => div().flex_1().into_any_element(),
         };
-        div().relative().flex_1().min_h_0().flex().flex_col().child(body).children(switch)
+        let root = div().relative().flex_1().min_h_0().flex().flex_col();
+        match page {
+            // A web page draws over GPUI, so its switch sits in a bar above it rather than over it.
+            true => root.child(div().flex_none().h(px(44.)).relative().bg(crate::panels::pane_fill()).children(switch)).child(body),
+            false => root.child(body).children(switch),
+        }
     }
 }
 
@@ -743,7 +802,7 @@ impl Desktop {
     }
 
     /// Parks video pages under overlays, and drops those no longer shown.
-    pub(crate) fn sync_videos(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let covered = self.covers_pages(cx);
         let shown: Vec<(PaneId, String)> = match self.session_tree(cx).and_then(|t| self.workspaces.read(cx).get(&t)) {
             Some(w) if !self.preview.read(cx).videos.is_empty() => w
@@ -756,7 +815,30 @@ impl Desktop {
                 .collect(),
             _ => Vec::new(),
         };
-        self.preview.update(cx, |p, _| p.show_videos(&shown, covered));
+        let mut asked = Vec::new();
+        let freed = self.preview.update(cx, |p, _| {
+            p.show_videos(&shown, covered, |pane, page| {
+                let (tx, rx) = futures::channel::oneshot::channel();
+                page.snapshot(move |tiff| _ = tx.send(tiff));
+                asked.push((pane, rx));
+            })
+        });
+        for old in freed {
+            window.drop_image(old).ok();
+        }
+        for (pane, rx) in asked {
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Some(tiff)) = rx.await else { return };
+                let Some(image) = cx.background_spawn(async move { crate::browser::shot(&tiff) }).await else { return };
+                _ = this.update_in(cx, |d, window, cx| {
+                    if let Some(old) = d.preview.update(cx, |p, _| p.videos.pictured(pane, image)) {
+                        window.drop_image(old).ok();
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     pub fn file_view(&mut self, pane: PaneId, cx: &mut Context<Self>) -> Div {
@@ -771,7 +853,9 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, FilePane, MAX_BYTES, MAX_EDIT_BYTES, Mark, Preview, PreviewState, classify, decode, load, preview, relative, size};
+    use super::{
+        Body, FilePane, MAX_BYTES, MAX_EDIT_BYTES, Mark, PAGES, Preview, PreviewState, classify, decode, draws_as_page, load, preview, relative, size,
+    };
     use crate::desktop::MAIN;
     use git::{Kind, Line};
     use workspace::tree::PaneId;
@@ -953,6 +1037,21 @@ mod tests {
         assert_eq!(state.body(MAIN), Body::Code);
         assert_eq!(body_of("/r/a.rs", text("fn a() {}")), Body::Code);
         assert_eq!(body_of("/r/x.md", Preview::Binary(4)), Body::Note("Binary file · 4 B".into()));
+    }
+
+    #[test]
+    fn html_here_draws_as_a_page_unless_its_source_is_asked_for_and_a_hosts_shows_its_source() {
+        let mut state = opened("/r/site/index.HTML");
+        state.apply(MAIN, ("/r/site/index.HTML".into(), Some(text("<h1>hi</h1>")), None, Vec::new()));
+        let page = if cfg!(target_os = "linux") || !PAGES { Body::Code } else { Body::Page };
+        assert_eq!(state.body(MAIN), page, "Linux has no web pages yet, and they're off elsewhere");
+        main(&mut state).md_source = true;
+        assert_eq!(state.body(MAIN), Body::Code);
+        assert_eq!(body_of(&hosts::place("box", "/r/index.html"), text("<p>")), Body::Code);
+        assert_eq!(body_of("/r/page.html", Preview::Binary(4)), Body::Note("Binary file · 4 B".into()));
+        assert!(draws_as_page("/r/a.htm"));
+        assert!(!draws_as_page(&hosts::place("box", "/r/index.html")), "a host's file has no path a page here opens");
+        assert!(!draws_as_page("/r/a.md"));
     }
 
     #[test]

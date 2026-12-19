@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,6 +18,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -26,7 +28,10 @@ import (
 	"pocketd/internal/automation"
 	"pocketd/internal/awake"
 	"pocketd/internal/board"
+	"pocketd/internal/boat"
 	"pocketd/internal/bots"
+	"pocketd/internal/botstore"
+	"pocketd/internal/botwake"
 	"pocketd/internal/broker"
 	"pocketd/internal/cliskill"
 	"pocketd/internal/cloud"
@@ -42,6 +47,7 @@ import (
 	"pocketd/internal/handoff"
 	"pocketd/internal/holder"
 	"pocketd/internal/host"
+	"pocketd/internal/hostlink"
 	"pocketd/internal/hostop"
 	"pocketd/internal/hub"
 	"pocketd/internal/launch"
@@ -49,24 +55,33 @@ import (
 	"pocketd/internal/locals"
 	"pocketd/internal/lock"
 	"pocketd/internal/logfile"
+	"pocketd/internal/machinepolicy"
+	sessionmove "pocketd/internal/move"
 	"pocketd/internal/names"
 	"pocketd/internal/ops"
+	"pocketd/internal/orch"
 	"pocketd/internal/owners"
 	"pocketd/internal/pairing"
 	"pocketd/internal/peer"
+	"pocketd/internal/ports"
 	"pocketd/internal/proc"
+	"pocketd/internal/projectsetup"
 	"pocketd/internal/proto"
 	"pocketd/internal/providers"
 	"pocketd/internal/push"
 	"pocketd/internal/reach"
 	"pocketd/internal/registry"
+	"pocketd/internal/secrets"
 	"pocketd/internal/service"
+	"pocketd/internal/sharework"
 	"pocketd/internal/shellenv"
+	"pocketd/internal/sim"
 	"pocketd/internal/skills"
 	"pocketd/internal/state"
 	"pocketd/internal/statedb"
-	"pocketd/internal/teams"
 	"pocketd/internal/terminal"
+	"pocketd/internal/tidyup"
+	"pocketd/internal/voice"
 	"pocketd/internal/workspace"
 	"pocketd/internal/worktree"
 	"pocketd/internal/wsserver"
@@ -196,6 +211,15 @@ func serve(sock, handed string) error {
 	if err != nil {
 		return err
 	}
+	// The bot store holds the bots, groups and runs; a deleted one's folder goes to the Trash.
+	botStore := botstore.Open(db, filepath.Join(home, "state"), func(path string) error {
+		_, err := hostop.Trash(path, filepath.Join(home, "trash"))
+		return err
+	})
+	// One secret store per process: the file fallback keeps one lock, and the Linux probe runs once.
+	secretStore := secrets.Open(filepath.Join(home, "state"))
+	// An open proposal closes as expired after 14 days; clients hear of it with the next draft.list.
+	go botStore.ExpireDraftsEvery(ctx, time.Hour, func() int64 { return time.Now().UnixMilli() })
 	h := hub.New()
 	d := &daemon.Daemon{
 		Terminals: terminal.NewManager(),
@@ -233,14 +257,36 @@ func serve(sock, handed string) error {
 	if err != nil {
 		return fmt.Errorf("orchestrator.db: %w", err)
 	}
+	keepBotChats(botStore, o.store, o.sink, o.engine)
+	d.Broker.Bot = botAsking(botStore)
+	if err := o.store.DropAsks(); err != nil {
+		log.Printf("orch: asks left open: %v", err)
+	}
 	d.Broker.OnAsk = func(req proto.PermissionRequest) {
 		notifier.Ask(req)
-		o.ask(req)
+		// A member's request shows on its chain root, but the orchestrator tracks it on the member that asked.
+		asked := req
+		asked.AgentID = broker.Asker(req)
+		o.ask(asked)
+		o.host.RecordAsk(req, "")
+		botStore.Touch()
 	}
-	d.Broker.OnClose = o.asked
+	d.Broker.OnClose = func(req proto.PermissionRequest, answer string, choices map[string]string) {
+		asked := req
+		asked.AgentID = broker.Asker(req)
+		o.engine.AskClosed(asked.AgentID, asked.RequestID, answer, choices)
+		o.host.RecordAsk(req, answer)
+		botStore.Touch()
+	}
+	// A bot run's permission request shows on its chain root, for the person it answers to.
+	d.Route = daemon.BotRoute(botStore)
+	d.Wake = daemon.WakeVia(o.engine)
 	d.Agents.OnStatus = func(id, provider, from, to string) {
 		evs.Emit(events.Event{Kind: "status", Agent: id, Provider: provider, From: from, To: to})
 		notifier.Kick(id, from, to)
+		if run, err := botStore.RunOfAgent(id); err == nil && run.BotID != "" {
+			botStore.Touch()
+		}
 		select {
 		case kick <- struct{}{}:
 		default:
@@ -255,12 +301,22 @@ func serve(sock, handed string) error {
 	if err := d.WritePlugin(); err != nil {
 		return err
 	}
-	d.Terminals.OnInput = d.Input
+	used := watchIdle(ctx, home, func() bool { return d.Agents.Busy() || d.Commanding() }, d.LoginEnv)
+	d.Terminals.OnInput = func(id string, b []byte) {
+		used()
+		d.Input(id, b)
+	}
 	d.Terminals.OnReport = d.Report
 	hostID, err := state.HostID(db)
 	if err != nil {
 		return err
 	}
+	// Bots set to run on a linked host run there; the connector secrets another computer lends its bots here stay in memory.
+	lent := &secrets.Lent{Base: secretStore}
+	remote := &remoteBots{bots: botStore, secrets: secretStore, reg: reg, chats: o.store, from: hostID,
+		failed: map[string]string{}, busy: map[string]bool{}}
+	asleep := o.engine.Asleep
+	o.engine.Asleep = func(session string) bool { return asleep(session) || remote.Waiting(session) }
 	userHome, _ := os.UserHomeDir()
 	d.Accounts = &accounts.Store{Root: config.AccountsDir(), Home: userHome}
 	if runtime.GOOS == "darwin" {
@@ -305,8 +361,8 @@ func serve(sock, handed string) error {
 		return exe, env, ok && filepath.IsAbs(exe)
 	}
 	l.Names = worktreeNames
-	o.host.Broker, o.host.Launcher, o.host.LoginEnv, o.host.Projects, o.host.Planning = d.Broker, l, d.LoginEnv, reg, d.Planning
-	l.MCPFlags = o.host.ClaudeFlags
+	o.host.Broker, o.host.Launcher, o.host.LoginEnv, o.host.Projects, o.host.Planning, o.host.Bots, o.host.NeedsYou = d.Broker, l, d.LoginEnv, reg, d.Planning, botStore, d.NeedsYou
+	l.MCPFlags = o.host.ClaudeFlagsWith
 	o.host.CloseTerminal = func(id string) {
 		if t := d.Terminals.Get(id); t != nil {
 			t.Close()
@@ -319,32 +375,31 @@ func serve(sock, handed string) error {
 		return err
 	}
 	l.Locals = localStore
-	teamsDir := filepath.Join(home, "state", bots.TeamsDir)
 	apps := botsGitHub(home, exe, settings, d)
 	go apps.Run(ctx, func() bool {
 		return slices.ContainsFunc(d.Agents.List(), func(a proto.AgentSummary) bool { return a.Bot != nil })
 	})
 	// The guard's command names this binary, so a pocketd at another path extracts a plugin of its own.
-	if plugin, err := bots.Extract(filepath.Join(home, "state", "bots"), daemon.ShellQuote(exe)+" guard "+daemon.ShellQuote(teamsDir)); err != nil {
+	if plugin, err := bots.Extract(filepath.Join(home, "state", "bots"), daemon.ShellQuote(exe)+" guard "+daemon.ShellQuote(home)); err != nil {
 		log.Printf("bots: %v", err)
 	} else {
-		l.Bots = launch.Bots{Plugin: plugin, Teams: teamsDir, GitHub: func(cwd, role string) ghapp.Env {
+		l.Bots = launch.Bots{Plugin: plugin, State: filepath.Join(home, "state"), Store: botStore, Secrets: lent, GitHub: func(cwd, bot string) ghapp.Env {
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			return apps.Env(ctx, cwd, role)
-		}}
-	}
-	teamStore, err := teams.Open(db, reg.Load, teamsDir, func(path string) error {
-		_, err := hostop.Trash(path, filepath.Join(home, "trash"))
-		return err
-	})
-	if err != nil {
-		return err
+			return apps.Env(ctx, cwd, bot)
+		}, Repo: originRepo(apps)}
+		d.TurnPrefix = l.Bots.TurnPrefixFor
+		d.OnTurnEnded = l.TurnEnded
+		d.BotCodex = l.BotCodex
+		d.BotACP = l.Bots.ACP
+		state.RunBot = l.Bots.RunBot
 	}
 	d.OnPrompt = l.Prompted
 	if settings.ResumeAgents() {
 		d.Resume = l.ResumeCmd
+		d.AgentEnv = func(provider string, env []string) []string { return launch.BoatEnv(env, provider) }
 	}
+	d.Relaunch = l.ResumeCmd
 	d.AgentTab = l.AgentTab
 	d.OnRestore = func(id string, ok bool, ms int64, outcome, reason string) {
 		evs.Emit(events.Event{Kind: "restore", Agent: id, OK: &ok, MS: ms, Outcome: outcome, Reason: reason})
@@ -364,17 +419,58 @@ func serve(sock, handed string) error {
 	}
 	autos.Grace, autos.History = settings.AutomationGrace, settings.AutomationHistory
 	scheduler := &automation.Scheduler{Store: autos, Now: time.Now, Watch: automation.AgentWatcher(d.Agents),
-		Post: postBound(d.Agents, o.engine),
+		Post:   postBound(d.Agents, o.engine),
+		Paused: func(bot string) bool { b, err := botStore.Bot(bot); return err == nil && b.Paused },
+		Home: func(runID string, a proto.Automation) (launch.Result, int64, string, bool) {
+			b, err := botStore.Bot(a.BotID)
+			if err != nil {
+				return launch.Result{}, 0, "", false
+			}
+			var live *botstore.Run
+			if run, err := botStore.RunOfTerminal(b.Terminal); b.Terminal != "" && err == nil {
+				live = &run
+			}
+			if !homeKeepsWithin(a.Access, b, live) {
+				return launch.Result{}, 0, "", false
+			}
+			sent, err := o.host.WakeBot(a.BotID, "automation_"+runID, automation.Prompt(a))
+			if err != nil {
+				log.Printf("automations: run %s in the Home chat of %s: %v", runID, a.BotID, err)
+				return launch.Result{}, 0, "", false
+			}
+			var terminalID string
+			if home, err := d.Agents.Get(sent.Agent); err == nil {
+				terminalID = home.Summary().TerminalID
+			}
+			return launch.Result{AgentID: sent.Agent, TerminalID: terminalID}, sent.After, sent.Entry, true
+		},
+		Moved: o.store.Moved,
 		Turn: func(after int64, prompt, entry string) automation.Watcher {
 			return automation.TurnWatcher(d.Agents, after, prompt, entry, queuedEntry(o.store))
 		},
 		Start: func(runID string, a proto.Automation) launch.Result {
-			return l.Create(launch.Who{Owner: true, Key: "automation:" + a.ID}, runID, automation.Spec(a, runID), func(string, string) {}, func(launch.Creating) {})
+			spec := automation.Spec(a, runID)
+			if spec.Bot != nil {
+				b, err := botStore.Bot(a.BotID)
+				if err != nil {
+					return launch.Result{Err: &launch.Failure{Code: "unknown_bot", Message: "This automation's bot no longer exists"}}
+				}
+				spec = automation.AsBot(spec, a, b)
+			}
+			return l.Create(launch.Who{Owner: true, Key: "automation:" + a.ID}, runID, spec, func(string, string) {}, func(launch.Creating) {})
 		},
 		OnFinish: func(r proto.Run) {
+			if r.Quiet {
+				return
+			}
 			a, _ := autos.Automation(r.AutomationID)
 			notifier.Automation(r, a.Name)
 		}}
+	// An automation run's question also wakes the bot that created the automation, while they share a group.
+	d.QuestionTo = daemon.QuestionToCreator(botStore, func(id string) string {
+		a, _ := autos.Automation(id)
+		return a.CreatedByBot
+	}, d.AgentIn)
 	tickets, err := board.Open(db, reg.Load)
 	if err != nil {
 		return err
@@ -382,7 +478,8 @@ func serve(sock, handed string) error {
 	if err := tickets.OpenCommentFiles(filepath.Join(home, "attachments", "board")); err != nil {
 		return err
 	}
-	reloadOnRemove(reg, localStore, tickets, autos, teamStore)
+	o.host.Tickets = tickets
+	reloadOnRemove(reg, localStore, tickets, autos)
 	boardScheduler := &board.Scheduler{Store: tickets, Now: time.Now, Watch: board.AgentWatcher(d.Agents),
 		Start: func(requestID string, t proto.Ticket, created func(string)) launch.Result {
 			spec := board.Spec(t, requestID)
@@ -402,19 +499,97 @@ func serve(sock, handed string) error {
 	}
 	o.host.Sched = schedules{store: autos, scheduler: scheduler}
 	o.server.Hooks = hooks(schedules{store: autos, scheduler: scheduler})
-	ws := &wsserver.Server{Orch: o.engine, Owners: ownerTokens, Devices: devs, Pairing: pairs, Host: pairHost, MacName: computerName(hostname), Hostname: hostname, HostID: hostID, Agents: d.Agents, Broker: d.Broker, Hub: h, Monitor: mon, Events: evs, AskOpen: d.AskOpen, Projects: func() []proto.Project { return worktree.Projects(reg.Load()) }, Launch: l, Names: worktreeNames, Version: versionString(), Automations: autos, Scheduler: scheduler, Board: tickets, Locals: localStore, Teams: teamStore, Scratches: filepath.Join(config.SharedHome(), "sessions"), Registry: reg, Terminals: d.Terminals, Retitle: d.Retitle, Settings: settings, TerminalHost: d, Git: gitview.New(d.LoginEnv), Skills: skillStore, Cloud: cloudSvc, Tokens: &cloud.Verifier{Store: cloudStore, HTTP: push.NewHTTP(), HostID: hostID}}
+	statePath := state.Path(d.Home)
+	writer := state.NewWriter(statePath, d.Snapshot)
+	writer.Saved = o.saved
+	ws := &wsserver.Server{Browser: o.tools.Browser, Orch: o.engine, Checkpoints: o.checkpoints, Owners: ownerTokens, Devices: devs, Pairing: pairs, Host: pairHost, MacName: computerName(hostname), Hostname: hostname, HostID: hostID, Agents: d.Agents, Broker: d.Broker, Hub: h, Monitor: mon, Events: evs, AskOpen: d.AskOpen, Projects: func() []proto.Project { return worktree.Projects(reg.Load()) }, Launch: l, Names: worktreeNames, Version: versionString(), Automations: autos, Scheduler: scheduler, Board: tickets, Locals: localStore, Bots: botStore, WakeBot: func(bot, key, text string) error { _, err := o.host.WakeBot(bot, key, text); return err }, Secrets: secretStore, Registry: reg, Terminals: d.Terminals, Retitle: d.Retitle, Settings: settings, TerminalHost: d, Git: gitview.New(d.LoginEnv), Skills: skillStore, Cloud: cloudSvc, Tokens: &cloud.Verifier{Store: cloudStore, HTTP: push.NewHTTP(), HostID: hostID}}
+	ws.Switched = o.host.SwitchHarness
+	ws.StopBot, ws.StopTask, ws.Proof, ws.CloseGoal = o.host.StopBot, o.host.StopTask, o.host.Proof, o.host.CloseGoal
+	tasksChanged := ws.OrchChanged
+	o.tasksChanged.Store(&tasksChanged)
+	ws.Moved, ws.HostError, ws.Lent = o.host.MoveHome, remote.HostError, lent
+	l.Remote = remote
+	ws.Wake = func(bot string) {
+		o.host.Release(bot)
+		scheduler.Release(bot)
+	}
+	policy := machinepolicy.New(db, d.Broker)
+	ws.MachinePolicy, o.host.Policy = policy, policy
+	policy.OnAlways = o.host.MachineGranted
+	o.engine.AuthorizeAgent = o.host.AuthorizeAgent
+	ws.Ports = ports.NewMonitor(d.Terminals.Roots)
+	ws.Setup = projectsetup.New(reg, d.LoginEnv)
+	ws.Setup.Shared = config.SharedHome()
+	ws.Ignored = func(tree string) ([]proto.IgnoredFile, error) {
+		user, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		return sessionmove.Ignored(sessionmove.Local(user, config.SharedHome(), d.LoginEnv), tree)
+	}
+	if runtime.GOOS == "darwin" {
+		ws.Sim, ws.SimPort = sim.New(d.LoginEnv, filepath.Join(home, "sim")), func() int { return live.Load().Port() }
+	}
+	go ws.Ports.Run(ctx)
 	direct.Handler = ws.DirectHandler()
 	lan.Handler = ws
 	ws.LAN = lan.Bound
 	ws.Pin = lanPin
-	if hm := openHosts(ctx, db, home, d.LoginEnv, ws.MacName, mirror{o}); hm != nil {
+	ws.Boat = wsserver.NewBoat(boat.NewStore(db), boatAPI(), boatOAuth())
+	ws.Tasks = sharework.New(db)
+	if err := ws.Tasks.ReconcileRelays(); err != nil {
+		return err
+	}
+	o.host.Tasks = ws.Tasks
+	ws.HostLinks = hostlink.New(db, home, filepath.Join(userHome, ".ssh"))
+	ws.HostLinks.Task, ws.HostLinks.SetPolicy = o.host.LinkTask, policy.Set
+	o.host.Links = ws.HostLinks
+	o.host.TaskRuntime = taskRuntime{moveRuntime: moveRuntime{ws: ws, o: o, env: d.LoginEnv, checkpoint: writer.Checkpoint}, accounts: d.Accounts}
+	o.engine.FinishTask = o.host.FinishTask
+	o.engine.RecoverLaunch = ws.Tasks.Waiting
+	if hm := openHosts(db, home, d.LoginEnv, ws.MacName, mirror{o, remote}, ws.Boat.Client); hm != nil {
 		ws.Hosts = &wsserver.Hosts{Manager: hm}
-		o.host.Hosts, o.host.Envs = hm, environments{hm, o.host.Registry}
+		remote.hosts = hm
+		hm.DirectLinks = ws.HostLinks.Merge
+		o.host.Hosts, o.host.Envs = hm, environments{hm, o.host.Registry, policy, ws.HostLinks}
+		hm.TaskRequest = o.host.HostTask
+		hm.TaskLinked = func(ctx context.Context, id string) {
+			if settings, err := ws.Tasks.Get(id, 0); err == nil {
+				_ = hm.Send(ctx, id, map[string]any{"type": "task.bridge", "enabled": settings.ThroughMac})
+				if ws.Tasks.Configured(id) {
+					_ = hm.Send(ctx, id, map[string]any{"type": "machine.tasks.set", "settings": proto.MachineTasks{MachineID: "", Limit: settings.Limit}})
+				}
+			}
+		}
+		ws.Tasks.OnSet = func(p proto.MachineTasks) {
+			if p.MachineID == "" {
+				return
+			}
+			call, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			hm.TaskLinked(call, p.MachineID)
+		}
+		ws.BotWork, ws.AskingBot, hm.BotsWork = hm.BotWork, hm.AskingBot, botStore.Touch
+		hm.Start(ctx)
+		go remote.watch(ctx)
+	}
+	sessionMoves, err := sessionmove.Open(db, moveRuntime{ws: ws, o: o, env: d.LoginEnv, checkpoint: writer.Checkpoint})
+	if err != nil {
+		return err
+	}
+	ws.Moves = sessionMoves
+	o.host.Moves = sessionMoves
+	o.engine.Route = func(cmd orch.Command) (*orch.Receipt, error) {
+		if err := o.host.CheckTaskFollowUp(cmd); err != nil {
+			return nil, err
+		}
+		return moveCommand(sessionMoves, cmd)
 	}
 	ws.OpenSessions = o.openSessions
 	closed := o.engine.OnClosed
 	o.engine.OnClosed = func(id string) {
 		closed(id)
+		ws.DropLent(id)
 		if row, _ := o.store.Session(id); row != nil {
 			go ws.AgentClosed(id, row.Cwd, row.Terminal)
 		}
@@ -430,7 +605,10 @@ func serve(sock, handed string) error {
 		ws.Workspace.HostDelete, ws.Workspace.HostInspect = ws.Hosts.Manager.DeleteWorktree, ws.Hosts.Manager.InspectWorktree
 	}
 	gh := github.New(func(dir string) []string { return d.GhEnv(d.LoginEnv(), dir) }, reg)
-	ws.GitHub, o.host.PRs = gh, gh.Cached
+	ws.GitHub, o.host.PRs, o.host.ReadProof = gh, gh.Cached, gh.Proof
+	o.engine.PR = func(session string) proto.PRRef { return workerPR(o.store, gh, session) }
+	git := gitview.New(d.LoginEnv)
+	o.engine.Diff = func(session string) proto.WorkDiff { return workerDiff(o.store, git, session) }
 	boardScheduler.Merged = func(ctx context.Context, tree string) bool {
 		pr, _ := ws.GitHub.PR(ctx, tree)
 		return pr != nil && pr.State == "MERGED"
@@ -446,7 +624,7 @@ func serve(sock, handed string) error {
 	if err := endGrace(devs, unpair); err != nil {
 		return err
 	}
-	statePath := state.Path(d.Home)
+
 	// Found before Adopt starts holders of its own.
 	var clients []*holder.Client
 	if d.Terminals.Holder != nil {
@@ -478,6 +656,11 @@ func serve(sock, handed string) error {
 	})
 	saved.Terminals = d.Reattach(clients, inherited.Terminals, saved.Terminals)
 	d.Restore(saved, cmp.Or(os.Getenv("POCKETD_RESTORE_SHELL"), shellenv.LoginShell()))
+	go func() {
+		if d.WaitRestored(ctx) == nil {
+			sessionMoves.Run(ctx)
+		}
+	}()
 	o.host.Rehold(len(ptys)+len(clients) > 0)
 	// The awake assertion died with the pocketd before.
 	select {
@@ -504,6 +687,14 @@ func serve(sock, handed string) error {
 	go scheduler.Run(ctx)
 	go o.run(ctx)
 	go boardScheduler.Run(ctx)
+	wakeRuns := &botwake.Runs{Bots: botStore, Now: time.Now, Watch: func(after int64, prompt, entry string) automation.Watcher {
+		return automation.TurnWatcher(d.Agents, after, prompt, entry, queuedEntry(o.store))
+	}, Moved: o.store.Moved}
+	go (&botwake.Watcher{Tickets: tickets, Bots: botStore, Wake: o.host.WakeBot, Runs: wakeRuns}).Run(ctx)
+	go (&tidyup.Tidier{Bots: botStore, Now: time.Now, Wake: func(botID, key, text string) error {
+		_, err := o.host.WakeBot(botID, key, text)
+		return err
+	}}).Run(ctx)
 	phones, err := reach.Listen(cfg.Port, cfg.Listen, ws)
 	if err != nil {
 		return err
@@ -542,8 +733,6 @@ func serve(sock, handed string) error {
 			ownerLn.Close()
 		}
 	}()
-	writer := state.NewWriter(statePath, d.Snapshot)
-	writer.Saved = o.saved
 	go writer.Run(ctx)
 	fmt.Println("pocketd listening on", sock)
 	if ownerLn != nil {
@@ -571,13 +760,61 @@ func serve(sock, handed string) error {
 		if st, err := cloudSvc.Status(); err == nil {
 			cloudInfo = statusCloud(st)
 		}
-		return ops.Status{Cloud: cloudInfo, PID: os.Getpid(), Version: versionString(), Home: home, Sock: sock, Log: logPath,
+		return ops.Status{Cloud: cloudInfo, PID: os.Getpid(), Version: versionString(), Home: home, SharedHome: config.SharedHome(), Sock: sock, Log: logPath,
 			Uptime: int64(time.Since(started).Seconds()), Listen: addrs(live.Load().Addrs()), Terminals: len(d.Terminals.List()),
 			Agents: agents, KeepingAwake: h.KeepingAwake, Tailnet: h.Tailnet, ShellEnv: d.ShellEnv(), Service: service,
 			Config: settings.Values(), Providers: l.Paths(),
 			HostID: hostID, OS: runtime.GOOS, Arch: runtime.GOARCH, UserHome: userHome, Shell: shellenv.LoginShell(), Name: ws.MacName, Caps: ops.HostCaps}
 	}
+	dictation := voice.New(voice.Config{Dir: filepath.Join(home, "state", "voice"), Find: func() (string, []string, error) {
+		env := d.LoginEnv()
+		exe, ok := l.Find(providers.Claude.ID, env)
+		if !ok || !filepath.IsAbs(exe) {
+			return "", nil, voice.ErrNotInstalled
+		}
+		return exe, env, nil
+	}})
 	srv := &ops.Server{
+		Voice: dictation,
+		LinkTask: func(ctx context.Context, id string, data []byte) ([]byte, error) {
+			if len(data) > hostlink.MaxFrame {
+				return nil, errors.New("link request is too large")
+			}
+			var request hostlink.Request
+			if err := json.Unmarshal(data, &request); err != nil {
+				return nil, err
+			}
+			reply, err := ws.HostLinks.Handle(ctx, id, request)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(reply)
+		},
+		MoveGuard: sessionMoves.Guard,
+		MoveMetadata: func(id, title string, pinned bool) error {
+			a, err := d.Agents.Get(id)
+			if err != nil {
+				return err
+			}
+			a.Rename(title)
+			a.SetPinned(pinned)
+			return nil
+		},
+		MoveCheckpoint: func(ctx context.Context) error {
+			if err := d.WaitRestored(ctx); err != nil {
+				return err
+			}
+			o.sink.Flush()
+			return writer.Checkpoint()
+		},
+		MoveBusy: func(ctx context.Context, id string) (bool, error) {
+			if err := d.WaitRestored(ctx); err != nil {
+				return false, err
+			}
+			return sessionMoves.Busy(ctx, id)
+		},
+		MoveStop:  sessionMoves.Interrupt,
+		MoveClose: (moveRuntime{ws: ws, o: o, env: d.LoginEnv, checkpoint: writer.Checkpoint}).Close,
 		Terminals: d.Terminals, Spawn: d.Spawn, Hook: d.Hook, Pipe: d.Pipe,
 		Devices: devs, Kick: unpair,
 		Pairing: pairs, Host: pairHost, MacName: ws.MacName,
@@ -587,8 +824,9 @@ func serve(sock, handed string) error {
 		LaunchExit:  l.Exited,
 		GitHubToken: apps.Token,
 		BotSession: func(terminalID string) peer.BotSession {
-			return botSession(d.Agents.List(), terminalID, originRepo(apps))
+			return botSession(d.Agents.List(), terminalID, runOfTerminal(botStore))
 		},
+		GuardMismatch: guardMismatch(botStore, d.NeedsYou),
 		ConfigSet: tellCrashes(consent, networkSetter(&live, settings, func() {
 			mon.Set(func(s *proto.HostState) { s.Tailnet = live.Load().Tailnet() })
 			direct.Refresh()
@@ -606,6 +844,17 @@ func serve(sock, handed string) error {
 		Accounts: l.Accounts,
 		// A desktop that deletes a worktree here itself asks which its subagents left too.
 		SubagentWorktrees: ws.SubagentWorktrees,
+		Ports:             ws.Ports,
+		Own: func() []int {
+			own := []int{phonePort(), listenPort(ownerLn), listenPort(o.ln)}
+			for _, addr := range slices.Concat(direct.Bound(), lan.Bound()) {
+				if _, port, err := net.SplitHostPort(addr); err == nil {
+					n, _ := strconv.Atoi(port)
+					own = append(own, n)
+				}
+			}
+			return own
+		},
 	}
 	if ownerLn != nil {
 		go srv.Serve(ownerLn)
@@ -614,6 +863,7 @@ func serve(sock, handed string) error {
 	if ctx.Err() != nil {
 		writer.Freeze()
 		defer o.close()
+		dictation.Close()
 		if d.Terminals.Holder == nil {
 			d.Terminals.CloseAll(terminal.CloseGrace)
 			return nil
@@ -628,6 +878,17 @@ func serve(sock, handed string) error {
 		return nil
 	}
 	return err
+}
+
+// listenPort is the TCP port ln listens on, or 0 for none.
+func listenPort(ln net.Listener) int {
+	if ln == nil {
+		return 0
+	}
+	if a, ok := ln.Addr().(*net.TCPAddr); ok {
+		return a.Port
+	}
+	return 0
 }
 
 // acquire waits out a just-retired host service, which holds home's lock until it stops.
@@ -810,4 +1071,15 @@ func capLaunchdLog(home string) {
 	if err := crashreport.Cap(home, 5<<20); err != nil {
 		log.Printf("launchd.log: %v", err)
 	}
+}
+
+// homeKeepsWithin is whether a wake of access may be sent to bot b's Home chat: the chat runs at the bot's access, and
+// a live one at the mode its run started with, which a change to the bot leaves as it was. The wake must allow both:
+// it must not run at a wider mode than it asked for.
+func homeKeepsWithin(access string, b botstore.Bot, live *botstore.Run) bool {
+	modes := []string{b.Access}
+	if live != nil {
+		modes = append(modes, live.EffectiveMode)
+	}
+	return !slices.ContainsFunc(modes, func(m string) bool { return botstore.Strictest(access, m) != botstore.Strictest(m) })
 }

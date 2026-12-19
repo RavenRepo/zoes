@@ -127,7 +127,7 @@ fn updating_page(update: Update, stale: &str, tip: Vec<AnyElement>, window: &mut
             div().flex().flex_col().gap(px(9.)).children(steps.into_iter().enumerate().map(|(i, s)| rising(s, (STEP_IN.0 + STAGGER * i as f32, STEP_IN.1)))),
         );
     let face = rising(div().mt(px(-4.)).child(face), MASCOT_IN);
-    if moving {
+    if moving || matches!(update, Update::Back(_)) {
         window.request_animation_frame();
     }
     div().flex_1().flex().items_center().justify_center().pb(px(40.)).opacity(opacity).child(div().flex().items_start().gap(px(22.)).child(face).child(text))

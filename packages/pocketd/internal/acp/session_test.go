@@ -58,7 +58,7 @@ func TestAHermesTurnShowsItsCallItsReplyAndEnds(t *testing.T) {
 		"ended:false",
 	})
 	equal(t, a.called("initialize", 1), []string{
-		`{"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"anywhere","title":"Anywhere","version":"0"},"protocolVersion":1}`})
+		`{"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"zoes","title":"Zoes","version":"0"},"protocolVersion":1}`})
 	equal(t, a.called("session/new", 1), []string{`{"cwd":"/work","mcpServers":[]}`})
 	equal(t, a.called("session/set_mode", 1), []string{`{"modeId":"default","sessionId":"s1"}`})
 	equal(t, a.called("session/prompt", 1), []string{`{"prompt":[{"text":"run echo ok","type":"text"}],"sessionId":"s1"}`})
@@ -468,7 +468,7 @@ func TestCursorsModelSettingsAreSetOnTheModelOnceItIsPickedAndOnlyThoseItTookAre
 			}
 			return `{}`
 		}})
-	sk.wait(t, "notice:Cursor CLI couldn't set fast to true: Invalid value for fast: true")
+	sk.wait(t, "notice:Cursor CLI (Grok Build) couldn't set fast to true: Invalid value for fast: true")
 	equal(t, a.called("session/set_config_option", 3), []string{
 		`{"configId":"model","sessionId":"s1","value":"gpt-5.4"}`,
 		`{"configId":"fast","sessionId":"s1","value":"true"}`,
@@ -542,7 +542,7 @@ func TestAModelSettingSwitchesMidChatAndOnlyOneTheSessionLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	equal(t, a.called("session/set_config_option", 1), []string{`{"configId":"fast","sessionId":"s1","value":"true"}`})
-	if err := s.SetOptions(map[string]string{"context": "1m"}); err == nil || err.Error() != "Cursor CLI has no setting context" {
+	if err := s.SetOptions(map[string]string{"context": "1m"}); err == nil || err.Error() != "Cursor CLI (Grok Build) has no setting context" {
 		t.Fatalf("a setting it doesn't list: %v", err)
 	}
 }
@@ -647,7 +647,7 @@ func TestEachAgentOpensItsSessionItsOwnWay(t *testing.T) {
 		calls    map[string]string
 	}{
 		{"cursor", state.Launch{Access: "ask"}, `{}`, map[string]string{
-			"initialize":  `{"clientCapabilities":{"_meta":{"parameterizedModelPicker":true,"subagents":true},"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"anywhere","title":"Anywhere","version":"0"},"protocolVersion":1}`,
+			"initialize":  `{"clientCapabilities":{"_meta":{"parameterizedModelPicker":true,"subagents":true},"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"zoes","title":"Zoes","version":"0"},"protocolVersion":1}`,
 			"session/new": `{"cwd":"/work","mcpServers":[]}`,
 		}},
 		{"grok", state.Launch{Access: "full", Effort: "high"}, grokInit, map[string]string{
@@ -665,7 +665,7 @@ func TestEachAgentOpensItsSessionItsOwnWay(t *testing.T) {
 			"session/set_mode": `{"modeId":"full-access","sessionId":"s1"}`,
 		}},
 		{"antigravity", state.Launch{Access: "edits"}, `{}`, map[string]string{
-			"initialize":       `{"clientCapabilities":{"elicitation":{"form":{}},"fs":{"readTextFile":false,"writeTextFile":false},"session":{"configOptions":{"boolean":{}}},"terminal":false},"clientInfo":{"name":"anywhere","title":"Anywhere","version":"0"},"protocolVersion":1}`,
+			"initialize":       `{"clientCapabilities":{"elicitation":{"form":{}},"fs":{"readTextFile":false,"writeTextFile":false},"session":{"configOptions":{"boolean":{}}},"terminal":false},"clientInfo":{"name":"zoes","title":"Zoes","version":"0"},"protocolVersion":1}`,
 			"session/set_mode": `{"modeId":"accept-edits","sessionId":"s1"}`,
 		}},
 		{"antigravity", state.Launch{Access: "full"}, `{}`, map[string]string{
@@ -2269,6 +2269,27 @@ func TestAHistoryShowsTheTurnThatHandedHermesBackItsSubAgentsWorkWithoutItsPromp
 	})
 }
 
+func TestAHistoryHidesAHandoffPromptMadeBeforeTheRename(t *testing.T) {
+	_, _, sk, _ := start(t, opts{provider: "hermes", saved: "s1", answer: func(a *agent, method string, _ json.RawMessage) string {
+		if method != "session/load" {
+			return `{}`
+		}
+		a.update(`{"content":{"text":"Delegate","type":"text"},"sessionUpdate":"user_message_chunk"}`)
+		a.update(`{"content":{"text":"On it.","type":"text"},"sessionUpdate":"agent_message_chunk"}`)
+		a.update(`{"content":{"text":"[Anywhere internal background handoff]\n\n[]","type":"text"},"sessionUpdate":"user_message_chunk"}`)
+		a.update(`{"content":{"text":"Took it.","type":"text"},"sessionUpdate":"agent_message_chunk"}`)
+		return hermesNew
+	}})
+	equal(t, sk.wait(t, "bound:s1")[:6], []string{
+		"loaded",
+		"user:Delegate",
+		"assistant_text:On it.",
+		"result:true:",
+		"assistant_text:Took it.",
+		"result:true:",
+	})
+}
+
 // A delegation Hermes runs in the call, as when its pool is full, ends the call with its results.
 func TestAHermesDelegationRunInItsCallEndsItWithItsResults(t *testing.T) {
 	results := "Delegation results: 1 task in 3.2s\n\n✅ Task 1: completed (gpt-6, 3.1s)\nFound a.txt\nTools: terminal"
@@ -3116,5 +3137,30 @@ func TestAnAntigravityThatGoesAwayMidSteerEndsTheTurnOnceAndRunsNothingMore(t *t
 	results := slices.DeleteFunc(slices.Clone(got), func(l string) bool { return !strings.HasPrefix(l, "result:") })
 	if len(results) != 1 || slices.Contains(got, "user:two") {
 		t.Fatalf("got\n%s", strings.Join(got, "\n"))
+	}
+}
+
+func TestHandoffRejectingAccessNeverSendsTheQueuedPrompt(t *testing.T) {
+	a := &agent{t: t, in: make(chan []byte, 64), out: make(chan []byte, 64), closed: make(chan struct{}), replies: map[string]string{},
+		answer: func(_ *agent, method string, _ json.RawMessage) string {
+			switch method {
+			case "session/load":
+				return hermesNew
+			case "session/set_mode":
+				return `!{"code":-32602,"message":"mode rejected"}`
+			}
+			return `{}`
+		}}
+	go a.serve()
+	s := NewSession("a1", "hermes", &sink{}, nil)
+	t.Cleanup(s.Close)
+	s.Handoff = true
+	s.Prompt("queued")
+	unsent, err := s.Open(a, "/work", "s1", state.Launch{Access: "ask"}, Ended)
+	if err == nil || !strings.Contains(err.Error(), "mode rejected") || !slices.Equal(unsent, []string{"queued"}) {
+		t.Fatalf("open: %v, unsent: %v", err, unsent)
+	}
+	if s.Prompt("another") == nil || len(a.called("session/prompt", 0)) != 0 {
+		t.Fatal("accepted a prompt despite the rejected access mode")
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"pocketd/internal/fsview"
 	"pocketd/internal/proto"
+	"pocketd/internal/timeline"
 )
 
 // FileService serves the fs.v1 verbs; fsview.Service is the real one.
@@ -139,10 +140,45 @@ func (c *conn) fsList(m proto.ClientMessage) error {
 
 func (c *conn) fsRead(m proto.ClientMessage) error {
 	return c.background(m, func() (any, error) {
-		r, err := c.s.Files.Read(m.Tree, m.Path, m.Max)
+		var r proto.FsRead
+		var err error
+		if m.AgentID == "" {
+			r, err = c.s.Files.Read(m.Tree, m.Path, m.Max)
+		} else {
+			r, err = c.chatFile(m.AgentID, m.Path, m.Max)
+			r.Tree = m.Tree
+		}
 		r.ID = m.ID
 		return proto.NewFsRead(r), err
 	})
+}
+
+// A chat can show files outside the project. Only html_render can authorize
+// a page; Markdown image syntax must never authorize a text read.
+func (c *conn) chatFile(agentID, path string, max int) (proto.FsRead, error) {
+	page := fsview.Language(path) == "html"
+	var shown bool
+	if a, err := c.s.Agents.Get(agentID); err == nil {
+		if page {
+			shown = a.Timeline.RenderedPage(path)
+		} else {
+			shown = a.Timeline.EmbedsImage(path)
+		}
+	} else if c.s.Orch != nil {
+		items, _ := c.s.Orch.Store().Items(agentID)
+		if page {
+			shown = timeline.RenderedPage(items, path)
+		} else {
+			shown = timeline.EmbedsImage(items, path)
+		}
+	}
+	if !shown {
+		return proto.FsRead{}, fsview.ErrNotShown
+	}
+	if page {
+		return fsview.ReadPage(path, max)
+	}
+	return fsview.ReadImage(path)
 }
 
 func (c *conn) fsSearch(m proto.ClientMessage) error {
@@ -182,7 +218,7 @@ func (c *conn) putChunk(m proto.ClientMessage) (string, error) {
 	if m.Index == 0 {
 		f.drop(id, false)
 		if len(f.uploads) >= fsUploads {
-			return "", &fsview.Refusal{Code: proto.CodeAttachInvalid, Message: "Too many images uploading at once"}
+			return "", &fsview.Refusal{Code: proto.CodeAttachInvalid, Message: "Too many files uploading at once"}
 		}
 		started, err := c.s.Files.StartUpload(id, m.Name)
 		if err != nil {

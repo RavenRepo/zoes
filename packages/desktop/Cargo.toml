@@ -33,15 +33,28 @@ telemetry = { path = "crates/telemetry" }
 term = { path = "crates/term" }
 theme = { path = "crates/theme" }
 ui = { path = "crates/ui" }
+updater = { path = "crates/updater" }
 web = { path = "crates/web" }
 workspace = { path = "crates/workspace" }
 
+async-io = "2.6"
 base64 = "0.22"
 block2 = "0.6"
 cc = "1"
+# Chromium for the in-app browser where the platform has no webview of its own (Linux); the version pins the CEF build it downloads.
+cef = { version = "=158.1.0", default-features = false }
+# GPUI's renderer's, for textures the app hands it.
+wgpu = { version = "31.0.1", default-features = false }
+gpui-fast-wgpu = "0.1.23"
+# wgpu-hal's, for importing Chromium's DMA-BUF frames.
+ash = "=0.38.0"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 futures = "0.3"
-gpui-kit = { version = "0.9.0", features = [
+# Default features would also build official GPUI (`gpui-pre`), which nothing here uses.
+gpui-kit = { version = "=1.0.0", default-features = false, features = [
+    "assets",
+    "component",
+    "gpui-fast",
     "tree-sitter-astro",
     "tree-sitter-bash",
     "tree-sitter-c",
@@ -68,21 +81,28 @@ gpui-kit = { version = "0.9.0", features = [
     "tree-sitter-tsx",
     "tree-sitter-typescript",
     "tree-sitter-yaml",
+    "x11",
 ] }
 ignore = "0.4"
 image = { version = "0.25", default-features = false }
 imara-diff = "0.2"
+# The same on Linux, asking only for changes: notify's own watch also reports every file opened.
+inotify = { version = "0.11", default-features = false }
 libc = "0.2"
 noise = { version = "0.9", default-features = false }
+# What changed on disk, so git refresh reads a tree when it changes rather than on a timer (macOS, Windows).
+notify = "8"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSDockTile", "NSResponder", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std"] }
+percent-encoding = "2.3"
 petname = { version = "3.2", default-features = false, features = ["default-words"] }
 qrcode = { version = "0.14", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 regex = "1"
+ring = "0.17"
 resvg = "0.46"
 rquickjs = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
@@ -97,60 +117,76 @@ tree-sitter-vue-next = "0.1.0"
 ttf-parser = "0.25"
 tungstenite = "0.26"
 uds_windows = "1.2"
+url = "2.5"
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std"] }
 which = "8"
+windows = "0.62"
 wry = { version = "0.57", default-features = false, features = ["devtools"] }
 zstd = "0.13"
 
-# gpui-pre 0.3.11 with `List` keeping item heights as hints on a width change instead of re-measuring every item; drop once upstream does.
+[patch.crates-io]
+# gpui-fast 0.1.23 with `List` keeping item heights as hints on a width change instead of re-measuring every item; drop once upstream does.
 # It also gives `img` its picture's ratio only when a side is auto, so a portrait picture stays inside a sized box; drop once upstream does.
 # It also adds `Window::set_zoom`, drawing the whole window larger as a browser zooms; upstream has no equivalent.
+# It also skips never-measured subtrees in `ListState::laid_out_height_from`, keeping the original order for fractional pixel sums.
 # It also adds `ListState::height_from`, so the chat can size the room under a sent prompt; upstream has no equivalent.
 # It also asks for a frame when a `List`'s height changes, since its view rendered against the old height; upstream has no equivalent.
 # It also moves a `with_max_fps` animation in whole steps, waking at the start of each, where it drifted by however late each frame came.
-# It also redraws a cached view when an entity it read is notified, where only notifying the view itself did; upstream has no equivalent.
+# It also stamps a view changed when it asks for an animation frame, so a cached view that read it is drawn again, where a bare notify left it; upstream has no equivalent.
 # It also has an animation's next step redraw only its view, where notifying the view redrew every cached view that read it; upstream has no equivalent.
 # It also scrolls a `List` by every wheel delta since its last paint, where a zero or reversed one dropped the rest and snapped it back; drop once upstream does.
 # It also keeps the rows a `List` showed still when ones scrolled into above them turn out a different height than cached; drop once upstream does.
-# It also logs what the frames around a scroll hitch did (`hitch.rs`), as pocket writes to `logs/chat-scroll.log`; upstream has no equivalent.
+# It also logs what the frames around a scroll hitch did (`hitch.rs`), as pocket writes to `logs/chat-scroll.log`: a late, slow-drawing or slow-presenting frame, a run of display ticks that presents nothing, or a long main-thread task, while a wheel scroll is under way, a wheel event counting as late only if it moved its list, and slow views named by the type they render; upstream has no equivalent.
 # It also adds `KeyBinding::load_for_os`, so a keymap built from strings needn't have an `App`; upstream has no equivalent.
-# It also adds `backdrop_blur`, kept in `Scene::backdrops` apart from the primitives so other renderers ignore it; upstream has no equivalent.
+# It also adds `backdrop_blur`, kept in `Scene::backdrops` apart from the primitives so other renderers ignore it, and draws a layer holding one into the frame, since a tile can't blur what lies under it; upstream has no equivalent.
+# Composition overlays (`enable_window_composition`) would blur only their own layer; nothing here turns them on.
 # It also has `ListState::measure_all` measure for a few milliseconds a frame until done, where the first frame measured every item; upstream has no equivalent.
 # It also adds `Window::set_traffic_lights_hidden`, so a collapsed sidebar can take the traffic lights with it; upstream has no equivalent.
-# It also adds `StyledImage::dithered`, using the polychrome sprite's padding word as a flag so other renderers keep the same layout.
-[patch.crates-io]
-gpui-pre = { path = "vendor/gpui-pre" }
-# gpui-pre-macos 0.3.11 giving prompts the app icon explicitly, since macOS 26 sheet alerts drop the default one; drop once upstream does.
+# It also adds `StyledImage::dithered`, using the polychrome sprite's padding word as a flag so other renderers keep the same layout, and hashes it so a toggle redraws its tile.
+# It pins gpui-fast-macros to =0.1.23, which nothing else holds.
+# It also paints a texture the app made for the renderer (`Window::paint_texture`, a `PaintSurface` off Apple), for the in-app browser's frames; upstream has no equivalent.
+# It also draws a scroll layer holding a surface into the frame, since a tile would keep the surface's old pixels.
+# It also adds `Styled::fade_bottom`, which fades each glyph and quad in a band at an element's bottom by its height there, so clipped text fades out over glass, which no overlay colour matches; upstream has no equivalent.
+# It also keeps a frame the platform couldn't present yet and presents it on a later tick (zed-industries/gpui#731); drop once upstream does.
+gpui-fast = { path = "vendor/gpui-fast" }
+# gpui-fast-macos 0.1.23 giving prompts the app icon explicitly, since macOS 26 sheet alerts drop the default one; drop once upstream does.
 # It also asks for the Badge permission, without which macOS hides the Dock badge; upstream has no equivalent.
-# It also keeps an attached CAMetalDisplayLink on window activation (no synchronous draw, no restart when the window turns visible), since invalidating it crashes QuartzCore; drop once upstream fixes zed-industries/zed#66980.
 # It also hides the traffic lights for `set_traffic_lights_hidden`; upstream has no equivalent.
-gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
-# gpui-pre-apple 0.3.11 blurring what lies behind a `backdrop_blur` element, for frosted popovers; upstream has no equivalent.
+# It also acquires each frame's Metal drawable off the main thread (zed-industries/gpui#728), which `nextDrawable` blocked for up to a second while the compositor held all three, stalling scrolls; drop once upstream does.
+gpui-fast-macos = { path = "vendor/gpui-fast-macos" }
+# gpui-fast-apple 0.1.23 blurring what lies behind a `backdrop_blur` element, for frosted popovers, inside rounded clips too; upstream has no equivalent.
 # Reading the drawable back makes every layer `framebufferOnly = false`, where only debug test builds were.
-# It also shapes each font at each size with one CTFont, as a fresh one per line made CoreText rebuild its advances every time; drop once upstream does.
-# It also applies ordered dithering in Metal to sprites marked by `StyledImage::dithered`.
-gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
-# gpui-pre-windows 0.3.11 drawing its frames under the window's child windows rather than over them, or a web page (a video, the browser) laid over the window stays hidden; upstream has no equivalent.
-# It also applies ordered dithering in HLSL to sprites marked by `StyledImage::dithered`.
-gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
-# gpui-base 0.9.0 clipping editor text to the right of the gutter instead of hiding it under an opaque gutter, so the editor can be glass, and painting range highlights rounded with a halo; drop once upstream does.
+# It also applies ordered dithering in Metal to sprites marked by `StyledImage::dithered`, and noise to the blur so its ramps don't band.
+# It also tells gpui-fast's hitch log how long each frame waited in `nextDrawable`, the main-thread block of zed-industries/zed#65472; upstream has no equivalent.
+# It also draws into a drawable handed to it, for gpui-fast-macos's off-thread acquisition; drop once upstream does.
+gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
+# gpui-fast-d3d11 0.1.23 applying ordered dithering in HLSL to sprites marked by `StyledImage::dithered`; upstream has no equivalent.
+gpui-fast-d3d11 = { path = "vendor/gpui-fast-d3d11" }
+# gpui-fast-windows 0.1.23 with longbridge/gpui-fast#268: a frame asked for while the window was hidden or not yet shown
+# no longer stops every later frame, which left the window frozen on Windows 11 (#888); drop once upstream releases it.
+gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
+# gpui-base 1.0.0 painting range highlights rounded with a halo, and the active line under the gutter mask so the gutter isn't tinted twice; drop once upstream does.
 # It also renders markdown like pluk-inc/markdown-preview: its block spacing, code blocks, lists, tables, GitHub alerts and footnotes; upstream has no equivalent.
 # It also keeps the scrollbar of a table too wide to fit showing, so it reads as scrollable; upstream has no equivalent.
 # It also types the paths of files dropped on an editable input, with `on_drop_paths` to take some first and `drop_paths` for a box around it; upstream has no equivalent.
 # It also stops an input's caret blinking while the window is inactive, where it draws no caret but redrew the window twice a second.
 # It also scrolls a textarea to the end of a paste once the pasted text is laid out, where it clamped to the pre-paste height; drop once upstream does.
-# It also selects a table in reading order, cell by cell, when a drag starts outside it; drop once upstream does.
-# It also wraps a long inline code span only once a line is full, where padding counted per word or glyph broke it every few characters; drop once upstream does.
-# It also builds a paragraph's highlights in one pass over its inline children, where combining them per child was quadratic in its marks and a streaming reply paid it every frame; drop once upstream does.
+# It also selects a table in reading order, cell by cell, when a drag starts outside it or leaves the cell it started in; drop once upstream does.
 # It also loads a document's relative and `file:` images from disk once given an `image_base`, where only `data:` images showed; upstream has no equivalent.
 # It also highlights code blocks in the background parser, with `TextViewState::shared_code_block_highlighter` and a public `set_markdown_extensions` to give it what the view will; upstream has no equivalent.
 # It also passes a right-click on a link to `on_link_click` while text is selected, so a link menu can open over a selection; upstream has no equivalent.
 # It also gives assistive technology no value for an input over 512 KB, since copying it out every render froze a 50 MB file; upstream has no equivalent.
+# It also keeps the text-selection scope stacks in a `RefCell` inside their global, since writing the global in every draw marks each view that reads it changed; upstream has no equivalent.
+# It also lets gpui-fast retain Markdown text per layout node, so closing a split restores the original line breaks; drop once upstream does.
 gpui-base = { path = "vendor/gpui-base" }
+# gpui-fast-wgpu 0.1.23 drawing a texture the app hands over (`Window::paint_texture`, a surface on Linux), inside rounded
+# clips too, and sharing its device, so the in-app browser's Chromium frames stay on the GPU; upstream has no equivalent.
+gpui-fast-wgpu = { path = "vendor/gpui-fast-wgpu" }
 
 # macOS's default "unpacked" leaves every build's .o files in target/debug/deps, which Cargo never removes.
+# No debug info: with it, "packed" runs dsymutil after every link, 73s for pocket-desktop alone.
 [profile.dev]
-debug = "line-tables-only"
+debug = false
 split-debuginfo = "packed"
 
 [profile.dev.package."*"]

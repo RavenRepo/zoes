@@ -7,6 +7,7 @@ pub mod handoff;
 mod marks;
 pub mod mcp;
 mod outgoing;
+mod preview;
 pub mod rich;
 mod rows;
 mod session;
@@ -19,6 +20,7 @@ pub use answers::answers;
 pub use commands::{Kind, Local, Slash, menu, skips_queue, slash};
 pub use marks::{Code, marks_outside_code, mention_name};
 pub use outgoing::{Action, Delivery, Outgoing, Pending, action, busy};
+pub use preview::{Preview, is_html, preview};
 pub use rows::{
     Row, Span, at_work, at_work_on, fold_of, folded, in_background, is_work, live_tail, narrates, phase_title, reply, reported, row_of, rows, running_agent,
     settled_tail, splice, step_prompt, top_gap, worked,
@@ -36,6 +38,7 @@ pub struct Transcript {
 /// A prompt and everything the agent did for it, up to its end.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Turn {
+    pub handoff: Option<Box<agents::chat_handoff::Change>>,
     /// The id of the turn's first item.
     pub id: String,
     /// None for a turn the agent began itself (history before the first fetched prompt, an auto compact).
@@ -72,6 +75,10 @@ pub enum Block {
     Notice {
         message: Message,
         error: bool,
+    },
+    MachineGrant {
+        message: Message,
+        machine: String,
     },
     /// What pocketd told the chat of the sessions it delegated to.
     Delivered(Delivered),
@@ -157,6 +164,11 @@ pub enum ToolKind {
     Question(Vec<Question>),
     Agent(SubAgent),
     Workflow(workflow::Workflow),
+    /// An HTML page the agent shows through Zoes's `html_render`: what it's titled, and the file holding it once kept.
+    Page {
+        title: String,
+        path: String,
+    },
     /// Any other tool; `input` is its JSON input, pretty-printed, and `description` what it is about in words, when known.
     Other {
         input: String,
@@ -241,6 +253,7 @@ pub struct Usage {
 /// A pending ask for the user: a tool waiting for permission, or questions to answer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
+    pub machine: Option<Box<agents::machine_policy::Request>>,
     pub request_id: String,
     pub tool: ToolKind,
     pub tool_name: String,
@@ -256,6 +269,7 @@ pub enum Command {
     SendNow,
     Compact,
     Allow(String),
+    Always(String),
     Deny(String),
     Reply {
         request: String,

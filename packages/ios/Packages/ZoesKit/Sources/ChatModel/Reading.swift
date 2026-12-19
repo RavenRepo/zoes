@@ -178,7 +178,7 @@ public func permissionSubject(_ tool: ToolKind, _ toolName: String) -> (glyph: G
     case .search(let query): (.search, "Search", query)
     case .fetch(let url): (.globe, "Fetch", url)
     case .agent(let a): (.bot, "Start agent", a.description)
-    case .question, .other: (.blocks, "Use", toolName)
+    case .question, .other, .page: (.blocks, "Use", toolName)
     }
 }
 
@@ -215,6 +215,7 @@ public func toolLine(_ call: Call) -> (verb: String, arg: Arg) {
     case .other: return ("", .raw(mcpName(call.name) ?? call.name))
     case .agent(let a): return ("", .raw(oneLine(a.description)))
     case .question: return ("", .raw(call.name))
+    case .page(let title, _, _): return ("Show", .text(oneLine(title)))
     }
 }
 

@@ -5,7 +5,9 @@ mod filter;
 pub(crate) mod fold;
 pub(crate) mod header;
 pub(crate) mod host;
-pub(crate) mod panel;
+pub(crate) mod machine_menu;
+pub(crate) mod merged;
+pub(crate) mod open;
 pub(crate) mod rail;
 pub(crate) mod rename;
 mod reorder;
@@ -16,7 +18,7 @@ pub(crate) mod sessions;
 mod tree_card;
 
 use crate::desktop::Desktop;
-use crate::desktop::chrome::{Column, HAS_LIGHTS, Layout, Overlay, RAIL, RowMenu, Screen, Side, id, lights_drawn_in_lead, state};
+use crate::desktop::chrome::{Column, HAS_LIGHTS, HEADER, Layout, Overlay, RAIL, RowMenu, Screen, id, lights_drawn_in_lead, state};
 use crate::desktop::project::Placement;
 use crate::git_ui::pull_requests;
 use crate::glide::Glide;
@@ -26,7 +28,7 @@ use crate::region;
 use crate::renames::{self, Renames, Slot};
 use crate::sidebar::fold::{Closing, Fold};
 use crate::sidebar::header::{HeaderEvent, ProjectsHeader};
-use crate::sidebar::panel::{Panel, PanelRail};
+use crate::sidebar::machine_menu::MachineMenu;
 use crate::sidebar::rail::Rail;
 use crate::sidebar::rename::Rename;
 use crate::sidebar::reorder::Reorder;
@@ -34,13 +36,11 @@ use crate::sidebar::sections::{Kind, Organize, TreeRow};
 use crate::sidebar::sessions::SessionList;
 use crate::sidebar::tree_card::Hover;
 use crate::spaces::Space;
-use crate::spaces::header::SpaceHeader;
-use crate::spaces::switcher::Switcher;
-use crate::spaces::theme_card::ThemeCard;
 use crate::status::{self, Card};
 use crate::util::{ago_long, basename, now_ms};
 use agents::Agents;
-use aside::{AsideFrame, CardFrame, RowMark, SidebarEvent, Tools, TreeFrame};
+use agents::hosts::Link;
+use aside::{AsideFrame, Body, CardFrame, MachineMark, RowMark, SidebarEvent, Tools, TreeFrame};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -49,6 +49,23 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use store::sections::Sort;
 use theme::*;
+
+/// Whether `cards` hold a Bot's session, which marks its checkout's row with the bot icon.
+fn holds_bot(cards: &[Card]) -> bool {
+    cards.iter().any(|c| !c.bot.is_empty())
+}
+
+pub(crate) struct State {
+    pub machines: crate::machines::Machines,
+    pub merges: merged::Merges,
+    pub flashed: open::Flash,
+}
+
+impl State {
+    pub fn new(store: &store::Store) -> Self {
+        Self { machines: crate::machines::Machines::new(store.sidebar.machine.as_deref()), merges: merged::Merges::default(), flashed: open::Flash::default() }
+    }
+}
 
 fn rolled_state(cards: &[Card]) -> Option<ui::State> {
     rolled(cards).map(|(s, _)| s)
@@ -172,18 +189,12 @@ fn done_name(label: AnyElement, state: Option<ui::State>) -> AnyElement {
 pub struct Sidebar {
     pub(crate) search: Entity<InputState>,
     pub(crate) sessions: Entity<SessionList>,
-    pub(crate) space_header: Entity<SpaceHeader>,
-    pub(crate) theme_card: Entity<ThemeCard>,
-    pub(crate) rail_spaces: Entity<Switcher>,
+    pub(crate) machine_menu: Entity<MachineMenu>,
     /// Where a right-click opened the row menu; `None` drops it under its `···` button.
     pub(crate) menu_at: Option<Point<Pixels>>,
     pub(crate) inbox: Entity<Inbox>,
     pub(crate) rail: Entity<Rail>,
-    pub(crate) panel_rail: Entity<PanelRail>,
-    pub(crate) panel_view: Entity<Panel>,
     pub(crate) agent_cli: Entity<crate::agent_cli::AgentCli>,
-    /// The right-hand panel shows; collapsed at launch.
-    panel_open: bool,
     /// The worktree row being renamed.
     pub(crate) rename: Option<Rename>,
     /// Which row's hover card shows.
@@ -196,37 +207,26 @@ pub struct Sidebar {
     frame: Option<AsideFrame>,
     /// The lead column, between its `lead_stop`s.
     pub(crate) lead: Glide,
-    /// How far the right-hand panel is open.
-    pub(crate) panel: Glide,
     reorder: Reorder,
     pub(crate) drawer: drawer::Drawer,
 }
 
 impl Sidebar {
-    pub fn new(panel_open: bool, agent_skips: std::collections::BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(agent_skips: std::collections::BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions…"));
         let sessions = cx.new(|_| SessionList::new(search.clone()));
         let inbox = cx.new(|cx| Inbox::new(window, cx));
         let rail = cx.new(|_| Rail::default());
-        let panel_rail = cx.new(|_| PanelRail::default());
-        let panel_view = cx.new(|_| Panel::default());
         let header = cx.new(|cx| ProjectsHeader::new(window, cx));
-        let theme_card = cx.new(|_| ThemeCard::new());
-        let space_header = cx.new(|cx| SpaceHeader::new(theme_card.clone(), cx));
-        let rail_spaces = cx.new(|_| Switcher::default());
+        let machine_menu = cx.new(|_| MachineMenu::new());
         Self {
             search,
             sessions,
-            space_header,
-            theme_card,
-            rail_spaces,
+            machine_menu,
             menu_at: None,
             inbox,
             rail,
-            panel_rail,
-            panel_view,
             agent_cli: cx.new(|_| crate::agent_cli::AgentCli::new(agent_skips)),
-            panel_open,
             rename: None,
             hover: Hover::default(),
             header,
@@ -235,32 +235,14 @@ impl Sidebar {
             placement: RefCell::default(),
             frame: None,
             lead: Glide::default().response(LEAD_RESPONSE),
-            panel: Glide::default(),
             reorder: Reorder::default(),
             drawer: Default::default(),
         }
     }
 
-    pub(crate) fn list_scrolls(&self) -> [ScrollHandle; 2] {
-        [self.reorder.threads.clone(), self.reorder.projects.clone()]
-    }
-
-    pub(crate) fn panel_open(&self) -> bool {
-        self.panel_open
-    }
-
-    pub(crate) fn set_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        if self.panel_open != open {
-            self.panel_open = open;
-            cx.notify();
-        }
-    }
-
-    /// Steps the lead column toward `layout` and the panel toward open or shut; true while either still moves.
+    /// Steps the lead column toward `layout`; true while it still moves.
     pub(crate) fn tick(&mut self, layout: Layout, now: Instant, reduce_motion: bool) -> bool {
-        let lead = self.lead.tick(lead_stop(layout), now, reduce_motion);
-        let panel = self.panel.tick(f32::from(u8::from(self.panel_open)), now, reduce_motion);
-        lead || panel
+        self.lead.tick(lead_stop(layout), now, reduce_motion)
     }
 
     pub(crate) fn query(&self, cx: &App) -> String {
@@ -280,7 +262,7 @@ impl Sidebar {
     }
 
     pub(crate) fn menu_open(&self, cx: &App) -> bool {
-        self.inbox.read(cx).open || self.header.read(cx).menu_open() || self.space_header.read(cx).menu_open(cx)
+        self.rail.read(cx).update_open || self.inbox.read(cx).open || self.header.read(cx).menu_open() || self.machine_menu.read(cx).is_open()
     }
 
     pub(crate) fn close(&mut self, fold: Fold, cx: &mut Context<Self>) {
@@ -296,28 +278,18 @@ impl Sidebar {
     pub(crate) fn shut_menus(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         self.menu_at = None;
+        self.rail.update(cx, |r, cx| r.shut(cx));
         self.inbox.update(cx, |i, cx| i.shut(cx));
         self.header.update(cx, |h, cx| h.shut(cx));
-        self.space_header.update(cx, |h, cx| h.shut(cx));
+        self.machine_menu.update(cx, |m, cx| m.shut(cx));
     }
 }
 
 impl Desktop {
     pub(crate) fn sidebar_subs(sidebar: &Entity<Sidebar>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Subscription> {
-        let (search, sessions, space_header, theme_card, rail_spaces, inbox, rail, panel_rail, panel_view, header) = {
+        let (search, sessions, machine_menu, inbox, rail, header) = {
             let s = sidebar.read(cx);
-            (
-                s.search.clone(),
-                s.sessions.clone(),
-                s.space_header.clone(),
-                s.theme_card.clone(),
-                s.rail_spaces.clone(),
-                s.inbox.clone(),
-                s.rail.clone(),
-                s.panel_rail.clone(),
-                s.panel_view.clone(),
-                s.header.clone(),
-            )
+            (s.search.clone(), s.sessions.clone(), s.machine_menu.clone(), s.inbox.clone(), s.rail.clone(), s.header.clone())
         };
         vec![
             cx.observe(sidebar, |_, _, cx| cx.notify()),
@@ -328,12 +300,10 @@ impl Desktop {
             cx.observe(&header, |_, _, cx| cx.notify()),
             cx.subscribe_in(&inbox, window, Self::on_inbox_event),
             cx.observe(&inbox, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&space_header, window, Self::on_space_header_event),
-            cx.subscribe_in(&theme_card, window, Self::on_theme_card_event),
-            cx.subscribe_in(&rail_spaces, window, Self::on_switcher_event),
+            cx.subscribe_in(&machine_menu, window, Self::on_machine_menu_event),
+            cx.observe(&machine_menu, |_, _, cx| cx.notify()),
             cx.subscribe_in(&rail, window, Self::on_rail_event),
-            cx.subscribe_in(&panel_rail, window, Self::on_panel_rail_event),
-            cx.subscribe_in(&panel_view, window, Self::on_panel_view_event),
+            cx.observe(&rail, |_, _, cx| cx.notify()),
         ]
     }
 
@@ -353,13 +323,11 @@ impl Desktop {
                 self.store.save();
             }
             HeaderEvent::FoldAll(fold) => {
-                let folds: Vec<Fold> = if *fold {
-                    self.store.projects.iter().filter(|p| !self.store.collapsed.contains(*p)).cloned().map(Fold::Project).collect()
-                } else {
-                    vec![]
-                };
+                let ids: Vec<String> = self.aside.merges.projects().iter().map(|m| m.id.clone()).collect();
+                let folds: Vec<Fold> =
+                    if *fold { ids.iter().filter(|p| !self.store.collapsed.contains(*p)).cloned().map(Fold::Project).collect() } else { vec![] };
                 self.sidebar.update(cx, |s, cx| folds.into_iter().for_each(|f| s.close(f, cx)));
-                self.store.collapsed = if *fold { self.store.projects.iter().cloned().collect() } else { Default::default() };
+                self.store.collapsed = if *fold { ids.into_iter().collect() } else { Default::default() };
                 self.store.save();
             }
             HeaderEvent::OpenFolder => self.open_folder(Opener::Sidebar, window, cx),
@@ -388,7 +356,7 @@ impl Desktop {
                 self.store.save();
                 cx.notify();
             }
-            SidebarEvent::OpenChanges => self.pick_side(Side::Changes, cx),
+            SidebarEvent::OpenChanges => self.show_panel(workspace::Panel::Changes, cx),
             SidebarEvent::Rename(tree) => self.start_rename(tree.clone(), window, cx),
             SidebarEvent::Renamed { tree, title } => self.save_rename(tree, title, cx),
             SidebarEvent::GroupRenamed { group, name } => {
@@ -397,7 +365,7 @@ impl Desktop {
                 cx.notify();
             }
             SidebarEvent::DropTree { project, from, to } => {
-                let keys = self.tree_rows(project, &self.trees_shown(project, cx).unwrap_or_default(), cx).into_iter().map(|r| r.key).collect();
+                let keys = self.row_keys(project, cx);
                 self.store.sections.move_tree(project, keys, from, to);
                 self.store.save();
                 cx.notify();
@@ -448,8 +416,6 @@ impl Desktop {
                 cx.notify();
             }
             SidebarEvent::Menu(ev) => self.on_menu_event(ev.clone(), window, cx),
-            SidebarEvent::Swipe(e) => self.swipe_spaces(e, window, cx),
-            SidebarEvent::RestartToUpdate => self.restart_to_update(cx),
             SidebarEvent::DismissWhatsNew => self.dismiss_whats_new(cx),
             SidebarEvent::OpenFolder => self.open_folder(Opener::Sidebar, window, cx),
             SidebarEvent::CloneProject => self.clone_project(window, cx),
@@ -482,12 +448,27 @@ impl Desktop {
     pub(crate) fn lead(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let (at, wide) = (self.sidebar.read(cx).lead.at(), self.aside_width());
         let out = at > 0.;
+        // Bots on a bots.v2 pocketd swaps the Projects sidebar for the bot list; the rail and the sidebar's stretch of the
+        // title bar stay.
+        let listed = self.bots_listed();
         if out {
             self.sync_rail(cx);
-            self.sync_aside(cx);
+            if listed {
+                self.sync_aside_head(cx);
+                self.sync_bot_list(cx);
+            } else {
+                self.sync_aside(cx);
+            }
         }
         let rail = div().flex_none().h_full().child(region::cached(&self.sidebar.read(cx).rail, region::column(RAIL)));
-        let side = div().flex_none().h_full().child(region::cached(&self.sidebar, region::column(wide)));
+        let column = if listed {
+            let head = region::cached(&self.sidebar, StyleRefinement::default().w(px(wide)).flex_none().h(px(HEADER)));
+            let list = region::cached(&self.bot_screens.list, StyleRefinement::default().w(px(wide)).flex_1().min_h_0());
+            div().w(px(wide)).h_full().flex().flex_col().child(head).child(list).into_any_element()
+        } else {
+            region::cached(&self.sidebar, region::column(wide))
+        };
+        let side = div().flex_none().h_full().child(column);
         div()
             .relative()
             .flex()
@@ -511,30 +492,31 @@ impl Desktop {
     }
 
     pub(crate) fn sync_aside(&self, cx: &mut Context<Self>) {
-        let space = self.space();
-        self.space_header_set(&space, cx);
+        self.machine_menu_set(cx);
         self.projects_header(cx);
-        let frame = self.placed(cx, |cx| self.aside_frame(&space, cx));
+        let frame = self.placed(cx, |cx| self.aside_frame(false, cx));
         self.sidebar.update(cx, |s, cx| s.set_frame(frame, cx));
     }
 
-    fn aside_frame(&self, space: &Space, cx: &mut Context<Self>) -> AsideFrame {
+    /// Hands the sidebar only what its stretch of the title bar shows, drawn over the bot list.
+    fn sync_aside_head(&self, cx: &mut Context<Self>) {
+        self.machine_menu_set(cx);
+        let frame = self.placed(cx, |cx| self.aside_frame(true, cx));
+        self.sidebar.update(cx, |s, cx| s.set_frame(frame, cx));
+    }
+
+    /// `head_only` leaves out the lists, which the title bar's stretch doesn't show.
+    fn aside_frame(&self, head_only: bool, cx: &mut Context<Self>) -> AsideFrame {
         let reduce_motion = cx.reduce_motion();
-        let locked = self.locked_space().is_some();
-        // A locked header hides the filter field, so its query mustn't keep filtering.
-        let query = if locked { String::new() } else { self.sidebar.read(cx).query(cx) };
+        let query = self.sidebar.read(cx).query(cx);
         let sidebar = self.sidebar.read(cx);
         let title = crate::desktop::chrome::aside_title(HAS_LIGHTS, self.layout, sidebar.lead.at(), sidebar.drawer.open);
         AsideFrame {
             width: self.aside_width(),
             seam: self.overlay.is_none(),
-            washed: self.wash().is_some(),
             reduce_motion,
-            scratch: self.scratch_frame(&query, space, cx),
-            locked,
-            body: self.body_frame(&query, space, cx),
-            slide: self.spaces.sliding(Instant::now()).filter(|_| !reduce_motion && !self.capturing),
-            unwashing: self.unwashing(cx),
+            scratch: if head_only { None } else { self.scratch_frame(&query, cx) },
+            body: if head_only { Body::Empty(String::new()) } else { self.body_frame(&query, cx) },
             collapse: title.toggle,
             rule: title.rule,
             head_pad: crate::desktop::chrome::aside_head_pad(HAS_LIGHTS, self.store.appearance.zoom_factor()),
@@ -546,7 +528,20 @@ impl Desktop {
             update: self.updates.update.clone(),
             star: self.star.read(cx).visible().then(|| self.star.clone()),
             menu: self.row_menu.as_ref().filter(|m| !matches!(m, RowMenu::Session(_))).and(self.menu_frame(cx)),
+            head_only,
         }
+    }
+
+    fn row_machine(&self, project: &str) -> Option<MachineMark> {
+        let host = hosts::split(project).0?;
+        let space = Space::Host(host.to_string());
+        let asleep = self.is_boat(host) && self.fleet.hosts.links.get(host) == Some(&Link::Asleep);
+        Some(MachineMark {
+            glyph: if asleep { "moon" } else { self.space_glyph(&space) },
+            tint: self.space_colour(&space),
+            name: self.host_name(host),
+            offline: self.space_offline(&space),
+        })
     }
 
     /// A tree's pull request icon, if it has one.
@@ -567,22 +562,28 @@ impl Desktop {
         let selected = current == Some(key);
         let hovered = self.sidebar.read(cx).hover.shows(key).is_some();
         let when = || self.tree_cards(p, key, cx).iter().map(|c| c.at).max().map(|at| ago_long(at, now_ms())).filter(|w| !w.is_empty());
-        let lit = self.sidebar.read(cx).lit(cx, p, Some(key));
+        let lit = self.sidebar.read(cx).lit(cx, self.aside.merges.id_of(p), Some(key));
         let base = |label: String, state, mark, pr, renames, menus, shows_pr: bool| TreeFrame {
             project: p.to_string(),
             key: key.to_string(),
             was: row_was(&self.renames, key, &label),
-            card: hovered.then(|| CardFrame { pr: self.prs.get(key).filter(|_| shows_pr).cloned(), when: when() }),
+            card: hovered.then(|| CardFrame {
+                pr: self.prs.get(key).filter(|_| shows_pr).cloned(),
+                when: when(),
+                ticket: crate::bots::origin::tree_ticket_line(&self.agents, key),
+            }),
             label,
             tip: row.tip.clone(),
             kind: row.kind,
             ix: row.ix,
             sub: None,
+            machine: self.row_machine(p),
             selected,
             state,
             mark,
             pr,
             diff: None,
+            bot: false,
             lit,
             renames,
             menus,
@@ -590,7 +591,8 @@ impl Desktop {
         match row.kind {
             Kind::Worktree => {
                 let (failed, setting) = (self.creates.read(cx).failed(key), setting_up(setups, key));
-                let state = self.calm(p, rolled_state(&self.tree_cards(p, key, cx)).filter(|_| !failed && !setting));
+                let cards = self.tree_cards(p, key, cx);
+                let state = self.calm(p, rolled_state(&cards).filter(|_| !failed && !setting));
                 let mark = if failed {
                     RowMark::Failed
                 } else if setting {
@@ -598,19 +600,22 @@ impl Desktop {
                 } else {
                     RowMark::Status
                 };
-                let diff = self.repos.get(key).filter(|r| !r.files.is_empty()).map(|r| r.totals());
-                TreeFrame { diff, sub, ..base(row.label.clone(), state, mark, self.pr_mark(key), self.agents.names_offered(), true, true) }
+                let diff = self.repos.get(key).filter(|r| !r.files.is_empty()).map(|r| r.totals);
+                let bot = holds_bot(&cards);
+                TreeFrame { diff, sub, bot, ..base(row.label.clone(), state, mark, self.pr_mark(key), self.agents.names_offered(), true, true) }
             }
             Kind::Own | Kind::Local => {
                 let own = row.kind == Kind::Own;
                 let renames = self.agents.renames_offered(key);
                 let pins = self.store.projects.iter().any(|k| k == p);
-                let state = self.calm(p, rolled_state(&self.tree_cards(p, key, cx)));
+                let cards = self.tree_cards(p, key, cx);
+                let state = self.calm(p, rolled_state(&cards));
                 let (label, sub) = match sub {
                     Some(project) if own => (project, Some(self.local_name(key))),
                     sub => (self.local_name(key), sub),
                 };
-                TreeFrame { sub, ..base(label, state, RowMark::Status, self.pr_mark(key).filter(|_| own), renames, pins || renames, own) }
+                let bot = holds_bot(&cards);
+                TreeFrame { sub, bot, ..base(label, state, RowMark::Status, self.pr_mark(key).filter(|_| own), renames, pins || renames, own) }
             }
         }
     }
@@ -745,5 +750,16 @@ mod tests {
             sweep_base(Some(ui::State::Working), false, true),
         ];
         assert_eq!(got, [Some(theme::TEXT_BODY), Some(theme::TEXT), None, None, None]);
+    }
+
+    #[test]
+    fn a_checkout_is_marked_when_a_bot_session_runs_in_it() {
+        let card = |bot: serde_json::Value| {
+            let s: agents::Summary = serde_json::from_value(serde_json::json!({"id": "a1", "bot": bot})).unwrap();
+            crate::status::card(&s, "/repo")
+        };
+        assert!(super::holds_bot(&[card(serde_json::json!({"role": "dev", "name": "Dev"}))]));
+        assert!(!super::holds_bot(&[card(serde_json::Value::Null)]));
+        assert!(!super::holds_bot(&[]));
     }
 }

@@ -7,19 +7,61 @@ publish.workspace = true
 [lib]
 path = "src/web.rs"
 
+[[bin]]
+name = "zoes-helper"
+required-features = ["cef"]
+
+[features]
+# Opens pages in Chromium (CEF), drawn offscreen by the app, on Linux and macOS. Its build downloads CEF (or takes
+# CEF_PATH) and needs cmake and ninja; on macOS the app also needs CEF's framework and helpers bundled
+# (scripts/bundle-dev.sh --cef).
+cef = ["dep:cef", "dep:libc", "dep:wgpu", "dep:ash"]
+
 [dependencies]
+async-io.workspace = true
+url.workspace = true
+base64.workspace = true
+tempfile = "3"
+futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cef = { workspace = true, optional = true }
+# `vulkan`: nothing else turns it on when web builds alone, and the frame import needs it.
+wgpu = { workspace = true, optional = true, features = ["vulkan"] }
+ash = { workspace = true, optional = true }
+# Loads libcef.so when the first page opens (page/chromium/library.rs).
+libc = { workspace = true, optional = true }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 wry.workspace = true
 
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true
+webview2-com = "0.39"
+
 [target.'cfg(target_os = "macos")'.dependencies]
+image = { workspace = true, features = ["tiff", "png", "jpeg"] }
+cef = { workspace = true, optional = true }
+# Only for the shared code to build: GPUI draws with Metal, so frames still come as pixels.
+wgpu = { workspace = true, optional = true }
+# Who holds Chromium's profile lock (page/chromium/engine.rs).
+libc = { workspace = true, optional = true }
+ring.workspace = true
 block2.workspace = true
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["block2", "NSEvent", "NSImage", "NSTrackingArea", "NSView", "NSWindow"] }
-objc2-foundation = { workspace = true, features = ["NSBundle", "NSData", "NSError", "NSGeometry"] }
-objc2-web-kit = { workspace = true, features = ["block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSBundle", "NSData", "NSError", "NSGeometry", "NSString", "NSValue"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGAffineTransform", "CGColor", "CGPath"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "CAAnimation", "CABase", "CAGradientLayer", "CALayer", "CAMediaTiming", "CAMediaTimingFunction", "CAShapeLayer", "CATransaction"] }
+objc2-web-kit = { workspace = true, features = ["block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration", "WKUserContentController", "WKContentRuleListStore", "WKContentRuleList"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+regex.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSGraphics"] }
+objc2-foundation = { workspace = true, features = ["NSRunLoop","NSDate"] }
 
 [lints]
 workspace = true

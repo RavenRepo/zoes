@@ -50,6 +50,9 @@ type hint struct {
 	remoteURL string
 	moved     bool   // a switch restarted the agent on another account; it stayed listed throughout
 	resend    string // the prompt a moved agent sends once it settles
+
+	wrongSession  bool          // the provider could not resume the saved conversation
+	providerReady chan struct{} // only while a context handoff waits for this driver
 }
 
 // pending drives an Agent whose provider hasn't come back.
@@ -150,6 +153,14 @@ func (d *Daemon) Restore(f state.File, shell string) {
 	}
 }
 
+// agentEnv is the env a resumed provider's Agent starts with; nil for the login env.
+func (d *Daemon) agentEnv(provider string) []string {
+	if d.AgentEnv == nil {
+		return nil
+	}
+	return d.AgentEnv(provider, d.LoginEnv())
+}
+
 func (d *Daemon) reopen(e state.Terminal, shell string) (*terminal.Terminal, string) {
 	if st, err := os.Stat(e.LaunchDir); err != nil || !st.IsDir() {
 		log.Printf("restore %s: launch_dir_missing", e.TerminalID)
@@ -163,7 +174,11 @@ func (d *Daemon) reopen(e state.Terminal, shell string) (*terminal.Terminal, str
 			reason = r
 		}
 	}
-	t, err := d.spawn(terminal.Spec{ID: e.TerminalID, Cmd: cmd, Args: args, Cwd: e.LaunchDir, Cols: e.Cols, Rows: e.Rows, Local: e.Local, Origin: origin})
+	var env []string
+	if origin != "" {
+		env = d.agentEnv(e.Provider)
+	}
+	t, err := d.spawn(terminal.Spec{ID: e.TerminalID, Cmd: cmd, Args: args, Cwd: e.LaunchDir, Env: env, Cols: e.Cols, Rows: e.Rows, Local: e.Local, Origin: origin})
 	if err != nil {
 		log.Printf("restore %s: %v", e.TerminalID, err)
 		return nil, cmp.Or(reason, "resume_not_accepted")
@@ -288,7 +303,12 @@ func (d *Daemon) adopt(pr *presence, driver func(*agent.Agent) agent.Driver) *hi
 		if h.timer != nil {
 			h.timer.Stop()
 		}
-		h.timer = time.AfterFunc(RestoreSettle, func() { d.finish(h, "") })
+		if h.saved.SwitchingProvider && providers.Get(pr.provider).OnlyChats() {
+			// ACP and Pi must finish opening and applying settings before a reviewed prompt can go out.
+			h.timer = time.AfterFunc(RestoreWait, func() { d.finish(h, "open_timeout") })
+		} else {
+			h.timer = time.AfterFunc(RestoreSettle, func() { d.finish(h, "") })
+		}
 	}
 	d.mu.Unlock()
 	if revived {
@@ -321,7 +341,7 @@ func (d *Daemon) shows(pr *presence) bool {
 
 // resumed settles pr's hint once pr is on the Conversation it was saved with.
 func (d *Daemon) resumed(pr *presence, conversation string) {
-	if h := d.hintOf(pr); h != nil && conversation == h.saved.ConversationID {
+	if h := d.hintOf(pr); h != nil && (conversation == h.saved.ConversationID || h.saved.SwitchingProvider && h.saved.Fresh && conversation != "") {
 		d.finish(h, "")
 	}
 }
@@ -351,6 +371,7 @@ func (d *Daemon) finish(h *hint, reason string) {
 		return
 	}
 	h.over = true
+	h.wrongSession = reason == "wrong_session"
 	h.late = reason == "resume_timeout"
 	defer d.markSettled(h)
 	if h.timer != nil {
@@ -364,6 +385,10 @@ func (d *Daemon) finish(h *hint, reason string) {
 		} else {
 			h.a.SetDriver(h.live)
 		}
+	}
+	if h.providerReady != nil {
+		close(h.providerReady)
+		h.providerReady = nil
 	}
 	d.mu.Unlock()
 	if reason == "" && h.pr != nil {

@@ -67,6 +67,31 @@ func pids() ([]int, error) {
 	return ps, nil
 }
 
+// Table lists every process.
+func Table() ([]Entry, error) {
+	all, err := pids()
+	if err != nil {
+		return nil, err
+	}
+	adopters := map[int]bool{1: true}
+	var out []Entry
+	for _, pid := range all {
+		if s, err := readStat(pid); err == nil {
+			if s.comm == "systemd" {
+				adopters[pid] = true
+			}
+			out = append(out, Entry{Pid: pid, Ppid: s.ppid, Pgrp: s.pgrp, Zombie: s.state == 'Z', OrphanSid: s.session})
+		}
+	}
+	uid := os.Getuid()
+	for i, p := range out {
+		if !adopters[p.Ppid] || p.Zombie || ruid(p.Pid) != uid {
+			out[i].OrphanSid = 0
+		}
+	}
+	return out, nil
+}
+
 func Members(pgid int) ([]int, error) {
 	all, err := pids()
 	if err != nil {
@@ -234,3 +259,6 @@ func split(b []byte) []string {
 	}
 	return out
 }
+
+// Mine is whether pid runs as this user.
+func Mine(pid int) bool { return ruid(pid) == os.Getuid() }

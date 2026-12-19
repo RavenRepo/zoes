@@ -6,12 +6,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use theme::*;
 
-const MAX_W: f32 = 480.;
-const RAIL_ROOM: f32 = 28.;
-const RAIL_W: f32 = 17.;
-const SHOWN_LINES: usize = 2;
-/// The space between the cards and the bubble, which the rail spans.
-pub(super) const GAP: f32 = 6.;
+const TEXT_LINES: usize = 3;
+const CODE_LINES: usize = 2;
+const LINE: f32 = 22.;
+/// The bar's rule and the room after it.
+const INSET: f32 = 12.;
 
 /// The grammar and text a card's code is coloured from: its shown lines, joined. None for prose and diffs, which keep their own colours.
 pub(super) fn colour_source(quote: &Quote) -> Option<(&'static str, String)> {
@@ -21,12 +20,21 @@ pub(super) fn colour_source(quote: &Quote) -> Option<(&'static str, String)> {
     }
 }
 
-/// `colours` are byte ranges into `colour_source`'s text. Card `nth` past the first joins the rail the one above it starts.
-pub(super) fn quote_card(
+/// The lines a quote's bar takes in a bubble `width` wide: a file's name, then up to three lines of its text or two of its code.
+pub(super) fn rows(quote: &Quote, width: f32, window: &Window) -> usize {
+    match &quote.body {
+        Body::Chat { text } => super::user_bubble::text_lines(text, super::user_bubble::TEXT_SIZE, width - INSET, window).clamp(1, TEXT_LINES),
+        Body::Prose { text, .. } => 1 + super::user_bubble::text_lines(text, super::user_bubble::TEXT_SIZE, width - INSET, window).clamp(1, TEXT_LINES),
+        Body::Code { text, .. } | Body::Diff { text, .. } => 1 + shown_lines(text).len(),
+    }
+}
+
+/// A quote inside a prompt's bubble, where it was typed: a rule down its left, a file's name and place over its first lines.
+/// `colours` are byte ranges into `colour_source`'s text. Clicking a file's quote opens the file.
+pub(super) fn quote_bar(
     id: &str,
     nth: usize,
     quote: &Quote,
-    width: f32,
     colours: Option<Styles>,
     open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
@@ -36,65 +44,53 @@ pub(super) fn quote_card(
         Body::Prose { section, text } => (section.as_ref().map(|s| format!("› {s}")).unwrap_or_default(), text),
         Body::Chat { text } => (String::new(), text),
     };
-    let name = match &quote.body {
-        Body::Chat { .. } => quote.label(),
-        _ => basename(&quote.path),
-    };
-    let head = div()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .mb(px(3.))
-        .child(icon(quote.icon(), 13., TEXT_3))
-        .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(TEXT).child(name))
-        .child(div().min_w_0().truncate().font_family(code_font()).text_size(px(12.)).text_color(TEXT_3).child(place));
+    let file = !quote.path.is_empty();
+    let head = file.then(|| {
+        div()
+            .h(px(LINE))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(12.5))
+            .child(icon(quote.icon(), 13., TEXT_3))
+            .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(TEXT).child(basename(&quote.path)))
+            .child(div().min_w_0().truncate().font_family(code_font()).text_size(px(12.)).text_color(TEXT_3).child(place))
+    });
     let body = match &quote.body {
-        Body::Prose { .. } | Body::Chat { .. } => div().line_height(px(18.)).line_clamp(SHOWN_LINES).child(text.clone()).into_any_element(),
+        Body::Prose { .. } | Body::Chat { .. } => div().line_height(px(LINE)).line_clamp(TEXT_LINES).child(text.clone()).into_any_element(),
         Body::Diff { .. } | Body::Code { .. } => {
             let diff = matches!(quote.body, Body::Diff { .. });
             div()
                 .flex()
                 .flex_col()
                 .font_family(code_font())
-                .line_height(px(19.))
-                .children(shown_lines(text).into_iter().zip(line_starts(text)).enumerate().map(move |(i, (line, start))| {
+                .text_size(px(12.5))
+                .line_height(px(LINE))
+                .children(shown_lines(text).into_iter().zip(line_starts(text)).map(move |(line, start)| {
                     let ink = match line.chars().next() {
                         Some('+') if diff => DIFF_ADD_TEXT,
                         Some('-') if diff => DIFF_DEL_TEXT,
                         _ => TEXT_2,
                     };
                     let runs = colours.as_deref().map(|c| in_line(c, start, line.len())).unwrap_or_default();
-                    div().whitespace_nowrap().truncate().text_color(ink).when(i > 0, |d| d.opacity(0.45)).child(StyledText::new(line).with_highlights(runs))
+                    div().whitespace_nowrap().truncate().text_color(ink).child(StyledText::new(line).with_highlights(runs))
                 }))
                 .into_any_element()
         }
     };
-    let rail = div().absolute().bottom(px(-GAP)).right(px(-RAIL_W)).w(px(RAIL_W)).border_r_1().border_color(RAIL);
-    let rail = match nth {
-        0 => rail.top(relative(0.5)).border_t_1().rounded_tr(px(10.)),
-        _ => rail.top(px(-1.)).child(div().absolute().top(relative(0.5)).left_0().right_0().border_t_1().border_color(RAIL)),
-    };
-    let file = !quote.path.is_empty();
-    let tip = if file { quote.path.clone() } else { text.clone() };
+    let path = quote.path.clone();
     div()
         .id(SharedString::from(format!("{id}-quote-{nth}")))
-        .relative()
         .min_w_0()
-        .max_w(px(MAX_W.min(width * 0.7)))
-        .mr(px(RAIL_ROOM))
-        .px(px(12.))
-        .pt(px(8.))
-        .pb(px(9.))
-        .rounded(px(12.))
-        .border_1()
-        .border_color(SEPARATOR)
-        .text_size(px(12.5))
+        .pl(px(INSET - 2.))
+        .border_l_2()
+        .border_color(TEXT_5)
         .text_color(TEXT_2)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .when(file, |d| d.cursor_pointer().hover(|d| d.bg(FILL_2)).on_click(open))
-        .child(head)
+        .when(file, |d| {
+            d.cursor_pointer().hover(|d| d.border_color(TEXT_3)).tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx)).on_click(open)
+        })
+        .children(head)
         .child(body)
-        .child(rail)
 }
 
 fn span((lo, hi): (usize, usize)) -> String {
@@ -113,7 +109,7 @@ fn in_line(styles: &[(std::ops::Range<usize>, HighlightStyle)], start: usize, le
 }
 
 fn shown_lines(text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).take(SHOWN_LINES).collect();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).take(CODE_LINES).collect();
     let indent = lines.iter().map(|l| l.len() - l.trim_start_matches([' ', '\t']).len()).min().unwrap_or(0);
     lines.iter().map(|l| l[indent..].to_string()).collect()
 }

@@ -1,8 +1,8 @@
 use super::Board;
 use super::Layout;
 use super::logic::{Body, body};
-use crate::desktop::Desktop;
 use crate::desktop::chrome::Overlay;
+use crate::desktop::{Desktop, caption};
 use crate::lightbox::Gallery as _;
 use gpui_kit::base::{h_resizable, resizable_panel};
 use gpui_kit::*;
@@ -122,10 +122,18 @@ impl Desktop {
                 .child(ui::scrim("board-command-scrim").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx))))
                 .child(self.palette_view(cx))
         });
-        self.page_corners(div().relative().flex_1().min_w_0().min_h_0().flex().flex_col().bg(CANVAS), cx)
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(CANVAS)
             .child(div().flex_1().min_h_0().min_w_0().flex().child(content))
             .children(sheet)
             .children(shortcuts)
             .children(palette)
+            .children(caption::corner())
     }
 }

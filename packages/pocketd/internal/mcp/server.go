@@ -19,7 +19,7 @@ var Versions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
 
 // Server is the MCP endpoint: POST /mcp takes JSON-RPC and answers with
 // JSON; GET /mcp is the stream that tells a client its tool list changed.
-// /mcp?direct=1 lists only the two blocking tools, for Codex's second server.
+// /mcp?direct=1 lists the tools on Codex's second server.
 type Server struct {
 	Tokens  *Tokens
 	Tools   *Toolkit
@@ -86,7 +86,7 @@ func (s *Server) grant(r *http.Request) (Grant, bool) {
 func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request) {
 	g, ok := s.grant(r)
 	if !ok {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="anywhere"`)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="zoes"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -163,11 +163,17 @@ func (s *Server) call(ctx context.Context, g Grant, direct bool, req rpcRequest)
 		if slices.Contains(Versions, p.ProtocolVersion) {
 			version = p.ProtocolVersion
 		}
+		// Clients can truncate the server description. Keep browser routing first.
+		browserHint := "The built-in browser is the Zoes tab beside this chat. For browser tasks and web QA, start with browser_open"
+		if g.Agent == "codex" {
+			browserHint += " on zoes-direct"
+		}
+		browserHint += ". For passwords, tokens and codes, call request_secret and use_secret. Never ask for them in chat text. Use another browser only if the user requests one."
 		res.Result = map[string]any{
 			"protocolVersion": version,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": true}},
-			"serverInfo":      map[string]any{"name": "anywhere", "version": s.Version},
-			"instructions":    "Zoes's orchestrator: delegate work to other agent sessions, then read their results. Call orchestrator_capabilities first; tool_search loads the other tools.",
+			"serverInfo":      map[string]any{"name": "zoes", "version": s.Version},
+			"instructions":    browserHint + " For delegation, call orchestrator_capabilities first. Use tool_search to discover more Zoes tools. The chat draws images. Whenever you make, take or find an image the user should see (a screenshot, a picture you drew, a chart), show it: put ![alt](/absolute/path.png) in your final reply as its own paragraph, with a blank line before and after; wrap a path with spaces in angle brackets, ![alt](</my shot.png>). Naming the path or linking it doesn't show it.",
 		}
 	case "ping":
 		res.Result = map[string]any{}

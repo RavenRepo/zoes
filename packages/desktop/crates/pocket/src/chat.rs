@@ -5,27 +5,34 @@ pub(crate) mod composer;
 mod diff;
 pub(super) mod drafts;
 mod end_row;
+mod files;
 mod find;
 mod find_bar;
 mod fold;
 mod host_link;
+pub(crate) mod images;
 mod jump;
 mod locate;
 pub(crate) mod markdown;
 pub(crate) mod mention;
 mod meta;
+pub(crate) mod pages;
 mod permission;
 mod phase;
 mod pin;
 mod pr_link;
+#[cfg(any(feature = "cef", target_os = "windows", target_os = "macos"))]
+mod private;
 pub(crate) mod question;
 mod question_marker;
 mod quote_card;
+pub(crate) mod resend;
 mod reveal;
 pub(crate) mod selectable;
 mod selection;
 pub(crate) mod shimmer;
 mod sticky;
+pub(crate) use sticky::below;
 pub(crate) mod sub_agent;
 mod thinking;
 mod timeline;
@@ -38,13 +45,16 @@ pub(crate) mod workflow;
 mod working;
 
 use crate::desktop::Desktop;
+use crate::desktop::chrome::Screen;
 use crate::explorer::mermaid::Diagrams;
 use crate::region::{self, Region};
 use agents::Summary;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Instant;
 use theme::*;
 use workspace::Tab;
@@ -77,6 +87,10 @@ fn route(chat_shown: bool, bracketed: bool) -> Route {
 }
 
 pub(crate) struct ChatState {
+    #[cfg(any(feature = "cef", target_os = "windows", target_os = "macos"))]
+    private: HashMap<String, private::Card>,
+    #[cfg(any(feature = "cef", target_os = "windows", target_os = "macos"))]
+    validating_private: HashMap<String, String>,
     pub(crate) input: Entity<TextareaState>,
     pub(crate) views: HashMap<String, Entity<transcript::View>>,
     view_subs: HashMap<String, Subscription>,
@@ -96,6 +110,11 @@ pub(crate) struct ChatState {
     /// The queued entry each agent's composer text was taken from, which its next send replaces.
     pub(crate) editing: HashMap<String, String>,
     pub(crate) find: find_bar::FindBar,
+    /// The terminals whose panes drew their chat in this draw, so pages of a chat no longer drawn are dropped.
+    drawn_terms: Rc<RefCell<HashSet<String>>>,
+    /// A sent prompt's edit, waiting for its chat to go back to before the prompt.
+    pub(crate) resend: Option<resend::Resend>,
+    pub(crate) sidechat: crate::sidechat::Sidechat,
 }
 
 impl ChatState {
@@ -118,6 +137,10 @@ impl ChatState {
         subs.extend(find_subs);
         (
             Self {
+                #[cfg(any(feature = "cef", target_os = "windows", target_os = "macos"))]
+                private: HashMap::new(),
+                #[cfg(any(feature = "cef", target_os = "windows", target_os = "macos"))]
+                validating_private: HashMap::new(),
                 input,
                 views: HashMap::new(),
                 view_subs: HashMap::new(),
@@ -131,7 +154,10 @@ impl ChatState {
                 dock,
                 diagrams,
                 editing: HashMap::new(),
+                resend: None,
+                sidechat: Default::default(),
                 find,
+                drawn_terms: Rc::default(),
             },
             subs,
         )
@@ -160,14 +186,33 @@ impl Desktop {
     }
 
     pub(crate) fn chat_focus_input(&mut self, agent: &str, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(any(feature = "cef", target_os = "windows", target_os = "macos"))]
+        if let Some(card) = self.chats.private.get(agent) {
+            return card.focus(window, cx);
+        }
         self.chat_take_input(agent, window, cx);
         self.chats.input.update(cx, |s, cx| s.focus(window, cx));
     }
 
+    /// Whether a chat on screen previews an image; one left open in a chat no longer drawn can't take its Esc.
+    pub(crate) fn chat_previewing_image(&self, cx: &App) -> bool {
+        let Some(w) = self.session_tree(cx).and_then(|t| self.workspaces.read(cx).get(&t)) else { return false };
+        self.screen == Screen::Sessions
+            && w.shown().into_iter().any(|(_, tab)| match tab {
+                Tab::Term(t) => {
+                    self.summary(&self.delegated_term(t)).and_then(|a| self.chats.views.get(&a.id)).is_some_and(|v| v.read(cx).images.lightbox.is_some())
+                }
+                _ => false,
+            })
+    }
+
     /// A session's agent can be listed after its terminal took focus; keys then belong to the chat's input.
     pub(crate) fn focus_arrived_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.terminal.focus.is_focused(window) && self.terminal.focused.as_ref().is_some_and(|t| self.chat_shown(t)) {
-            self.chats.input.update(cx, |s, cx| s.focus(window, cx));
+        if self.terminal.focus.is_focused(window)
+            && let Some(t) = self.terminal.focused.as_deref().filter(|t| self.chat_shown(t))
+            && let Some(id) = self.summary(t).map(|a| a.id.clone())
+        {
+            self.chat_focus_input(&id, window, cx);
         }
     }
 
@@ -176,9 +221,67 @@ impl Desktop {
         self.chats.composer.update(cx, |c, cx| c.take_input(agent, window, cx));
     }
 
+    /// `view`'s chat is drawn in `terminal`'s pane, so the chat drawn there before drops its pages.
+    fn chat_pages_drawn_in(&self, terminal: &str, view: &Entity<transcript::View>, cx: &App) {
+        if view.read(cx).embeds.pages.borrow_mut().region.replace(terminal.to_string()).as_deref() == Some(terminal) {
+            return;
+        }
+        for other in self.chats.views.values().filter(|o| o.entity_id() != view.entity_id()) {
+            let mut pages = other.read(cx).embeds.pages.borrow_mut();
+            if pages.region.as_deref() == Some(terminal) {
+                pages.region = None;
+                pages.close_all();
+            }
+        }
+    }
+
+    /// Hides the chats' pages under a menu, sheet or preview, and has a chat uncovered place them again. Starts a draw
+    /// of the panes, which note the chats they draw.
+    pub(crate) fn sync_chat_pages(&mut self, cx: &mut Context<Self>) {
+        self.chats.drawn_terms.borrow_mut().clear();
+        let covered = self.covers_pages(cx);
+        let mut uncovered = Vec::new();
+        for view in self.chats.views.values() {
+            let mut pages = view.read(cx).embeds.pages.borrow_mut();
+            if std::mem::replace(&mut pages.covered, covered) == covered {
+                continue;
+            }
+            if covered {
+                pages.pages().for_each(|(_, page)| page.hide());
+            } else {
+                uncovered.push(view.entity_id());
+            }
+        }
+        if !uncovered.is_empty() {
+            cx.defer(move |cx| uncovered.into_iter().for_each(|id| cx.notify(id)));
+        }
+    }
+
+    /// Drawn last, once the panes have drawn: drops the pages of each chat no pane drew.
+    pub(crate) fn chat_pages_sweep(&self, cx: &App) -> impl IntoElement {
+        let drawn = self.chats.drawn_terms.clone();
+        let chats: Vec<_> = self.chats.views.values().map(|v| v.read(cx).embeds.pages.clone()).filter(|p| !p.borrow().is_empty()).collect();
+        canvas(
+            |_, _, _| {},
+            move |_, _, _, _| {
+                let drawn = drawn.borrow();
+                for pages in &chats {
+                    let mut pages = pages.borrow_mut();
+                    if !pages.region.as_ref().is_some_and(|r| drawn.contains(r)) {
+                        pages.close_all();
+                    }
+                }
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
     /// Drops a closed agent's chat, with its draft and what it never sent.
     pub(crate) fn chat_closed(&mut self, agent: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.chats.composer.update(cx, |c, cx| c.close_draft(agent, window, cx));
+        #[cfg(any(feature = "cef", target_os = "windows", target_os = "macos"))]
+        self.cancel_private(agent, cx);
         self.chats.transcripts.remove(agent);
         self.chats.view_subs.remove(agent);
         self.delegated_forget(agent);
@@ -192,6 +295,7 @@ impl Desktop {
         if let Some(agent) = agent.as_ref().filter(|_| self.terminal.focused.as_deref() == Some(terminal)) {
             self.chat_take_input(agent, window, cx);
         }
+        self.chats.drawn_terms.borrow_mut().insert(terminal.to_string());
         let transcript = match &agent {
             Some(agent) => {
                 if self.chats.transcripts.get(agent).is_none_or(|(t, _)| t != terminal) {
@@ -201,7 +305,10 @@ impl Desktop {
                     }
                     let t = terminal.to_string();
                     let region = Region::new(cx, move |d, window, cx| match d.chat_transcript(&t, window, cx) {
-                        Some(view) => view.into_any_element(),
+                        Some(view) => {
+                            d.chat_pages_drawn_in(&t, &view, cx);
+                            view.into_any_element()
+                        }
                         None => div().flex_1().into_any_element(),
                     });
                     self.chats.transcripts.insert(agent.clone(), (terminal.to_string(), region));
@@ -211,6 +318,15 @@ impl Desktop {
             }
             None => div().flex_1().into_any_element(),
         };
+        #[cfg(any(feature = "cef", target_os = "windows", target_os = "macos"))]
+        let composer = agent
+            .as_deref()
+            .and_then(|id| {
+                let card = self.private_card(id, window, cx)?;
+                Some(div().flex().flex_col().children(self.move_panel(id, cx)).child(card))
+            })
+            .unwrap_or_else(|| self.chat_composer(terminal, window, cx));
+        #[cfg(not(any(feature = "cef", target_os = "windows", target_os = "macos")))]
         let composer = self.chat_composer(terminal, window, cx);
         let composer = match &agent {
             Some(agent) => crate::creating::arriving(&self.creates, agent, crate::creating::DOCK, composer, window, cx),
@@ -223,18 +339,39 @@ impl Desktop {
         let find = agent.as_ref().and_then(|agent| self.chat_find_bar(agent, cx));
         let files = agent.and_then(|agent| self.chat_files_menu(&agent, cx));
         let drop = self.chat_drop_zone(terminal, cx);
-        let shown = div().relative().size_full().flex().flex_col().child(transcript).children(crumb).children(panel);
+        let copied = self
+            .summary(terminal)
+            .and_then(|a| self.project_of(&a.cwd, &self.store.projects))
+            .filter(|p| {
+                let machine = hosts::split(p).0.unwrap_or_default();
+                self.store.project_copies.get(self.aside.merges.id_of(p)).is_some_and(|m| m.contains(machine))
+            })
+            .cloned()
+            .map(|project| {
+                let name = self.project_host_name(&project).unwrap_or_else(|| channel::this_machine!(lower).into());
+                div()
+                    .px(px(32.))
+                    .py(px(10.))
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_size(px(12.5))
+                    .text_color(TEXT_3)
+                    .child(format!("Copied from this Mac · {name} can't push yet"))
+                    .child(
+                        ui::link("copied-github", "Sign in to GitHub")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.sign_in_copied(project.clone(), window, cx))),
+                    )
+            });
+        let shown = div().relative().size_full().flex().flex_col().children(copied).child(transcript).children(crumb).children(panel);
         let (shown, left) = match pushed {
             Some((from, frame)) => (shown.left(px(frame.arriving.0)).opacity(frame.arriving.1), self.chat_left(&from, frame.leaving, window, cx)),
             None => (shown, None),
         };
         let stage = div().relative().flex_1().min_h_0().children(left).child(shown).children(find);
-        let backdrop =
-            self.store.appearance.background.clone().map(|path| {
-                crate::field::chat_backdrop(path, transcript::WIDTH.max(composer::MAX_WIDTH), self.store.appearance.background_dim() as f32 / 100.)
-            });
-        let column =
-            div().relative().flex_1().min_w_0().min_h_0().flex().flex_col().children(backdrop).child(stage).child(composer).children(files).children(drop);
+        let column = div().relative().flex_1().min_w_0().min_h_0().flex().flex_col().child(stage).child(composer);
+        let column = column.children(files).children(drop);
         div().key_context(CONTEXT).relative().flex_1().min_h_0().flex().border_t(px(0.5)).border_color(SEPARATOR).child(column).children(dock)
     }
 
@@ -256,16 +393,14 @@ impl Desktop {
                 view
             }
         };
-        let released = view.update(cx, |v, _| {
-            v.refresh(&agent, self.agents.revision(&id), self.agents.timelines.get(&id).map_or(&[][..], Vec::as_slice), self.agents.delegations.of(&id))
-        });
+        let released = view.update(cx, |v, _| v.refresh(&agent, &self.agents));
         self.release_sends(&id, &view, released, cx);
         let side = self.transcript_side(&agent, &view, cx);
         view.update(cx, |v, _| v.set_side(side));
         Some(view)
     }
 
-    fn release_sends(&mut self, id: &str, view: &Entity<transcript::View>, released: Vec<(u64, String)>, cx: &mut Context<Self>) {
+    fn release_sends(&self, id: &str, view: &Entity<transcript::View>, released: Vec<(u64, String)>, cx: &mut Context<Self>) {
         for (send, text) in released {
             if let Some(request) = self.outbox.prompt(id, &text) {
                 view.update(cx, |v, _| v.sent_as(send, request));
@@ -287,8 +422,10 @@ impl Desktop {
             send_now: self.chat_caps(&agent.provider).send_now,
             delegated_by: self.delegated_by(id),
             here: self.store.home().join("attachments"),
+            copies: self.store.home().join("host-images"),
             pick_open: self.chats.dock.read(cx).pick.open_in(id).map(str::to_string),
             delegations: self.agents.delegations.of(id).to_vec(),
+            machine_faces: self.task_machine_faces(),
             hosts: has_host_link.then(|| (self.fleet.hosts.list.clone(), self.fleet.hosts.links.clone())),
             capturing: self.capturing,
             // `fix_agent` walks every agent, so only a chat that links a PR asks.
@@ -296,6 +433,9 @@ impl Desktop {
                 let to = pr_link::FixTo { tree: self.cwd(cx), agent: self.fix_agent(cx), can_send: !self.agents.observe_only() };
                 pr_link::peeks(&self.prs, self.pr.read(cx), &to)
             }),
+            turns: self.agents.checkpoints.of(id).to_vec(),
+            rewinds: self.agents.rewinds(id) && !self.agents.observe_only(),
+            moved: self.moved_mark(id, cx),
         }
     }
 
@@ -307,31 +447,55 @@ impl Desktop {
                 self.chat_link(agent, link, &cwd, *press, window, cx);
             }
             Command(command) => self.chat_command(agent, command.clone(), cx),
+            MoveAction(request, action) => self.move_action(request, action, window, cx),
             TakeBack(text) => self.chat_take_back(agent, text, window, cx),
             Pick(call) => self.chat_pick_agent(agent, call, window, cx),
             OpenSession(id) => self.delegated_open(id, window, cx),
             LinkHost(hint) => self.link_host(hint.clone(), window, cx),
             ShowHosts => self.show_hosts(window, cx),
+            MachineSettings(machine) => {
+                self.show_hosts(window, cx);
+                self.settings.update(cx, |s, cx| s.select_machine(machine, cx));
+            }
             ShowPr => self.show_pr_side(cx),
-            SendFix(checks, threads) => self.send_fix(checks, threads, cx),
+            ShowTurn(seq) => self.show_turn(agent, *seq, cx),
+            EditFrom(seq) => {
+                self.chats.resend = None;
+                self.outbox.rewind_preview(agent, *seq);
+                self.arrive(crate::desktop::chrome::Confirm::Rewind { agent: agent.to_string(), seq: *seq, preview: None, resend: false }, cx);
+            }
+            EditAndSend(seq, text) => self.chat_edit_and_send(agent, *seq, text.clone()),
+            SendFix(checks, threads) => self.send_fix(checks, threads, false, cx),
             Scrolled(away) => self.delegated_scrolled(agent, *away, window, cx),
             ReachedTop => self.outbox.older(agent),
+            PreviewPage(page) => self.preview_page(page.clone(), agent, window, cx),
         }
     }
 
     /// Refolds every chat as its timeline moves, on screen or not, and sends each one's next queued send once its agent goes
     /// idle. A chat away from the screen streams its text in as it arrives, so it isn't let out again on return.
     pub(crate) fn refresh_chats(&mut self, cx: &mut Context<Self>) {
-        let views: Vec<(String, Entity<transcript::View>)> = self.chats.views.iter().map(|(id, v)| (id.clone(), v.clone())).collect();
-        for (id, view) in &views {
-            let Some(agent) = self.agents.get(id) else { continue };
-            let items = self.agents.timelines.get(id).map_or(&[][..], Vec::as_slice);
-            let released = view.update(cx, |v, _| v.refresh(agent, self.agents.revision(id), items, self.agents.delegations.of(id)));
+        // Keep the view order (including sends), but avoid repeatedly walking
+        // a long agent list. Like Agents::get, the first summary for an id wins.
+        let views = &self.chats.views;
+        let index = (views.len() >= 16).then(|| self.agents.list.iter().rev().map(|a| (a.id.as_str(), a)).collect::<HashMap<_, _>>());
+        for (id, view) in views {
+            let agent = match &index {
+                Some(index) => index.get(id.as_str()).copied(),
+                None => self.agents.get(id),
+            };
+            let Some(agent) = agent else { continue };
+            let released = view.update(cx, |v, _| v.refresh(agent, &self.agents));
             self.release_sends(id, view, released, cx);
         }
-        for id in self.chats.views.keys().filter(|id| self.agents.holds_queue(id)).cloned().collect::<Vec<_>>() {
-            if self.agents.queues.ask(&id) {
-                self.outbox.queue_list(&id);
+        for id in views.keys() {
+            if self.agents.holds_queue(id) && self.agents.queues.ask(id) {
+                self.outbox.queue_list(id);
+            }
+        }
+        for id in views.keys() {
+            if self.agents.rewinds(id) && self.agents.checkpoints.ask(id) {
+                self.outbox.checkpoints(id);
             }
         }
         self.chat_prune_dock(cx);
@@ -356,7 +520,7 @@ impl Desktop {
             markdown::Target::Web(url) if self.store.terminal.system_browser => cx.open_url(&url),
             markdown::Target::Web(url) => self.open_browser(Some(url), window, cx),
             markdown::Target::Session(id) => self.delegated_open(&id, window, cx),
-            markdown::Target::File(path) => self.chat_open_file(agent, path, cwd, window.mouse_position(), cx),
+            markdown::Target::File(path) => self.chat_open_file(agent, path, cwd, window, cx),
         }
     }
 

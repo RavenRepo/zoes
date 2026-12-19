@@ -115,13 +115,13 @@ func TestInstallingAKeyAddsItOnceOnItsOwnLine(t *testing.T) {
 	for range 2 {
 		sh := exec.Command("sh", "-c", installKey)
 		sh.Env = append(os.Environ(), "HOME="+home)
-		sh.Stdin = strings.NewReader("ssh-ed25519 AAAAnew anywhere\n")
+		sh.Stdin = strings.NewReader("ssh-ed25519 AAAAnew zoes\n")
 		if out, err := sh.CombinedOutput(); err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
 	}
 	got, _ := os.ReadFile(authorized)
-	if string(got) != "ssh-ed25519 AAAAold me\nssh-ed25519 AAAAnew anywhere\n" {
+	if string(got) != "ssh-ed25519 AAAAold me\nssh-ed25519 AAAAnew zoes\n" {
 		t.Fatalf("%q", got)
 	}
 }
@@ -425,5 +425,17 @@ func TestAHeartbeatStopsOnceItsPipeCloses(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("still beating into a closed pipe")
+	}
+}
+
+func TestAGatewayThatCantForwardToASocketIsToldApartFromPocketdNotRunning(t *testing.T) {
+	gateway := "channel 1: open failed: unknown channel type: channel type not supported: direct-streamlocal@openssh.com\n"
+	if !refusesSocketForward(gateway) {
+		t.Error("the gateway's refusal was missed")
+	}
+	for _, other := range []string{"", "channel 1: open failed: connect failed: No such file or directory\n", "Connection to devbox closed by remote host.\n"} {
+		if refusesSocketForward(other) {
+			t.Errorf("%q read as a refused socket forward", other)
+		}
 	}
 }

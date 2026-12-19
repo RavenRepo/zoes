@@ -8,7 +8,7 @@ use crate::desktop::Desktop;
 use crate::desktop::chrome::Confirm;
 use crate::terminals::bell::Bell;
 use crate::terminals::link::Link;
-use crate::terminals::sessions::Sessions;
+use crate::terminals::sessions::{Sessions, clipboard_copy};
 use agents::locals::is_local;
 use daemon::{Info, Msg};
 use gpui_kit::*;
@@ -25,6 +25,18 @@ const LISTED_WITHIN: Duration = Duration::from_secs(5);
 /// A spawn awaiting its terminal: the worktree to adopt it in, and where its tab goes.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Intent(pub(crate) String, pub(crate) Place);
+
+#[derive(Clone, Copy)]
+pub(crate) enum Activation {
+    IfVisible,
+    Select,
+}
+
+impl Activation {
+    pub(crate) fn reveals(self, current: Option<&str>, target: &str) -> bool {
+        matches!(self, Self::Select) || current == Some(target)
+    }
+}
 
 /// What a pane's measured size asks of pocketd.
 #[derive(Debug, PartialEq)]
@@ -57,6 +69,8 @@ pub struct Terminals {
     made: HashMap<String, Instant>,
     /// Chats asked for from a tab menu, by create request, with where their tab goes.
     pub(crate) tab_chats: HashMap<String, Place>,
+    /// For a chat asked for to take another's place, by create request, the terminal whose tab closes once the new one arrives.
+    pub(crate) swaps: HashMap<String, String>,
     /// Terminals asked for from a tab menu that aren't chats, by create request, with where their tab goes.
     pub(crate) tab_terms: HashMap<String, Place>,
     /// The creates whose Terminal was taken in, so pocketd's replay of one after a reconnect adds nothing.
@@ -75,6 +89,7 @@ pub struct Terminals {
 pub(crate) struct Created {
     pub(crate) tree: String,
     pub(crate) place: Place,
+    pub(crate) replaces: Option<String>,
 }
 
 impl Terminals {
@@ -90,6 +105,7 @@ impl Terminals {
             created: HashMap::new(),
             made: HashMap::new(),
             tab_chats: HashMap::new(),
+            swaps: HashMap::new(),
             tab_terms: HashMap::new(),
             requests: HashSet::new(),
             reattach: HashSet::new(),
@@ -171,7 +187,8 @@ impl Terminals {
         }
         let place = self.tab_chats.remove(request).or_else(|| self.tab_terms.remove(request)).unwrap_or(Place::Pane(None));
         self.made.insert(id.clone(), Instant::now());
-        self.created.insert(id, Created { tree, place });
+        let replaces = self.swaps.remove(request);
+        self.created.insert(id, Created { tree, place, replaces });
     }
 
     pub(crate) fn starting_in(&self, tree: &str, now: Instant) -> bool {
@@ -240,9 +257,14 @@ impl Terminals {
     }
 
     /// A pane's first size goes out at once so it starts at the right width; later ones wait, so a window drag reflows the program once.
+    /// The size `id` took, or is about to.
+    pub(crate) fn size(&self, id: &str) -> Option<(u16, u16)> {
+        self.pending.get(id).or(self.sized.get(id)).copied()
+    }
+
     pub(crate) fn fit(&mut self, id: &str, cols: u16, rows: u16) -> Fit {
         let size = (cols, rows);
-        if self.pending.get(id).or(self.sized.get(id)) == Some(&size) {
+        if self.size(id) == Some(size) {
             return Fit::Same;
         }
         if !self.sized.contains_key(id) {
@@ -331,15 +353,18 @@ impl Desktop {
                     .into_iter()
                     .map(|(id, c)| {
                         let local = self.terminals.read(cx).sessions.get(&id).map(|s| s.info.local.clone()).filter(|l| !l.is_empty());
-                        (id, local.unwrap_or(c.tree), c.place)
+                        (id, local.unwrap_or(c.tree), c.place, c.replaces)
                     })
                     .collect();
                 // Already listed, so adopting syncs them into the top-left pane unless each has its tab first.
-                for (id, tree, place) in &arrived {
+                for (id, tree, place, _) in &arrived {
                     self.workspaces.update(cx, |all, _| all.entry(tree).open_term(id.clone(), *place));
                 }
-                for (id, tree, place) in arrived {
-                    self.adopt(id, tree, place, window, cx);
+                for (id, tree, place, replaces) in arrived {
+                    self.adopt(id.clone(), tree, place, window, cx);
+                    if let Some(old) = replaces {
+                        self.close_swapped(&old, &id, window, cx);
+                    }
                 }
                 if self.project.is_none() {
                     self.project = self.projects(cx).into_iter().next();
@@ -362,6 +387,7 @@ impl Desktop {
             }
             ("exit", _) => {
                 self.sign_in_ended(&m.id, cx);
+                self.setup_github_ended(&m.id, m.code, window, cx);
                 if self.terminals.update(cx, |t, _| t.exited(&m)) {
                     self.close_pane(&m.id, cx);
                 }
@@ -383,8 +409,12 @@ impl Desktop {
                 self.terminals.update(cx, |t, cx| t.watch_link(cx));
             }
             _ => {
-                if self.terminals.update(cx, |t, _| t.sessions.apply(&m)) {
+                let output = self.terminals.update(cx, |t, _| t.sessions.apply(&m));
+                if output.rang {
                     self.ring(&m.id, cx);
+                }
+                if let Some(text) = clipboard_copy(output.copied, &m.id, self.terminal.focused.as_deref()) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }
         }
@@ -392,9 +422,13 @@ impl Desktop {
     }
 
     /// Opens a terminal in its worktree, focusing it only if that worktree is still on screen: it arrives after the user may have moved on.
-    fn adopt(&mut self, id: String, tree: String, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn adopt(&mut self, id: String, tree: String, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.adopt_terminal(id, tree, place, Activation::IfVisible, window, cx);
+    }
+
+    pub(crate) fn adopt_terminal(&mut self, id: String, tree: String, place: Place, activation: Activation, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace(&tree, cx, |w| w.open_term(id.clone(), place));
-        if self.place(cx).as_deref() == Some(tree.as_str()) {
+        if activation.reveals(self.place(cx).as_deref(), &tree) {
             self.show_tree(&tree, cx);
             self.load_active(cx);
             self.focus_chat_or_terminal(id, window, cx);
@@ -456,22 +490,65 @@ impl Desktop {
         self.run_in_tree(place, &argv, Some(provider), |cwd| daemon::agent_op(&argv, cwd), cx);
     }
 
+    /// ⌘N and the titlebar's +: the New session page for the project on screen, as its sidebar + opens it.
+    pub(crate) fn start_session_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_session(None, true, window, cx);
+        if let Some(p) = self.project.clone().filter(|p| self.new_form.read(cx).shown() && self.new_form.read(cx).project() != Some(p.as_str())) {
+            self.pick_repo(p, window, cx);
+        }
+    }
+
+    /// The New session page for `tree`, whose session opens in a top tab of its own there.
+    pub(crate) fn start_here_action(&mut self, tree: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_session_action(window, cx);
+        if let Some(project) = self.project.clone() {
+            self.pick_repo_in(project, true, window, cx);
+        }
+        self.new_form.update(cx, |f, cx| {
+            f.here = Some(tree);
+            cx.notify();
+        });
+    }
+
     /// Starts the agent last picked here as a chat in the worktree on screen, its tab at `place`.
     pub(crate) fn new_chat_tab(&mut self, place: Place, cx: &mut Context<Self>) {
-        let (Some(project), Some(tree)) = (self.project.clone(), self.place(cx)) else { return };
+        self.new_chat_tab_with(None, place, None, cx);
+    }
+
+    /// `new_chat_tab` on `pick`'s provider and model when given; `replaces` names a terminal whose tab closes once the new one is there. The create's request, if sent.
+    pub(crate) fn new_chat_tab_with(&mut self, pick: Option<(&str, &str)>, place: Place, replaces: Option<String>, cx: &mut Context<Self>) -> Option<String> {
+        let (Some(project), Some(tree)) = (self.project.clone(), self.place(cx)) else { return None };
         if self.terminals.read(cx).link.stale().is_some() {
             self.fail(link::UPDATING, cx);
-            return cx.notify();
+            cx.notify();
+            return None;
         }
-        let pick = self.last_pick(Some(&project));
-        let mut spec = pick.spec(&project, agents::locals::checkout(&tree), "");
+        let mut launch = self.last_pick(Some(&project));
+        if let Some((provider, model)) = pick {
+            launch = launch.switched(provider);
+            if !model.is_empty() {
+                launch.model = model.to_string();
+            }
+        }
+        // Moving a chat to another agent keeps its access, so a swap never grants more.
+        if let Some(access) = replaces.as_deref().and_then(|old| self.summary(old)).and_then(|s| s.access.clone()) {
+            launch.access = access;
+        }
+        let mut spec = launch.spec(&project, agents::locals::checkout(&tree), "");
         spec["chat"] = true.into();
-        let efforts = self.launch_efforts(&pick.provider, &pick.model);
+        let efforts = self.launch_efforts(&launch.provider, &launch.model);
         self.store.agents.launch(&mut spec, &self.agents, &efforts);
-        if let Some(request) = self.send_create(spec, cx) {
-            self.terminals.update(cx, |t, _| _ = t.tab_chats.insert(request, place));
+        let request = self.send_create(spec, cx);
+        if let Some(request) = &request {
+            self.terminals.update(cx, |t, _| {
+                if let Some(old) = replaces {
+                    t.swaps.insert(request.clone(), old);
+                }
+                t.tab_chats.insert(request.clone(), place);
+            });
         }
         cx.notify();
+        request
     }
 
     /// Spawns `op` in the worktree's folder; a host's folder gets its login shell running `argv` instead.
@@ -484,7 +561,7 @@ impl Desktop {
         op: impl FnOnce(&str) -> serde_json::Value,
         cx: &mut Context<Self>,
     ) {
-        let Some(tree) = self.place(cx).filter(|tree| self.shows_session(tree)) else { return };
+        let Some(tree) = self.place(cx) else { return };
         let Some(cwd) = self.folder_of(&tree, cx) else { return };
         let mut op = match hosts::split(&cwd) {
             (Some(_), path) => hosts::session::spawn_op(path, argv),
@@ -499,12 +576,22 @@ impl Desktop {
         self.send_spawn(op, Intent(tree, place), cx);
     }
 
+    fn send_close(&self, id: &str) {
+        if let Some((host, terminal)) = self.fleet.cloud.plan.close_target(id) {
+            if let Some(direct) = self.fleet.cloud.reads.get(host) {
+                direct.close_terminal(terminal);
+            }
+        } else {
+            self.daemon.send(json!({"op": "close", "id": id}));
+        }
+    }
+
     pub fn close_pane(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.terminals.read(cx).may_close(id, self.agents.observe_only()) {
             return;
         }
         if self.terminals.update(cx, |t, _| t.close(id)) {
-            self.daemon.send(json!({"op": "close", "id": id}));
+            self.send_close(id);
         }
         self.store.chats.remove(id);
         if self.terminal.menu.as_ref().is_some_and(|(p, _)| p == id) {
@@ -520,7 +607,7 @@ impl Desktop {
     /// Ends a terminal's processes but leaves its pane on the last screen.
     pub fn kill_pane(&mut self, id: &str, cx: &mut App) {
         if self.terminals.read(cx).may_send(id, self.agents.observe_only()) && self.terminals.update(cx, |t, _| t.kill(id)) {
-            self.daemon.send(json!({"op": "close", "id": id}));
+            self.send_close(id);
         }
     }
 
@@ -529,6 +616,22 @@ impl Desktop {
         if self.terminals.read(cx).may_close(id, self.agents.observe_only()) && !self.ask_close(vec![id.to_string()], cx) {
             self.close_pane(id, cx);
         }
+    }
+
+    /// Replaces the empty chat `terminal` with a fresh one on `provider` and `model`, in the same pane. Whether it was sent.
+    pub(crate) fn swap_chat_agent(&mut self, terminal: &str, provider: &str, model: &str, cx: &mut Context<Self>) -> bool {
+        let Some(tree) = self.place(cx) else { return false };
+        let Some((pane, _)) = self.workspace(&tree, cx, |w| w.tab_of(terminal)) else { return false };
+        self.new_chat_tab_with(Some((provider, model)), Place::Pane(Some(pane)), Some(terminal.to_string()), cx).is_some()
+    }
+
+    /// Closes the tab of terminal `old`, whose chat `new` took the place of, handing it the draft.
+    fn close_swapped(&mut self, old: &str, new: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(from), Some(to)) = (self.summary(old).map(|s| s.id.clone()), self.summary(new).map(|s| s.id.clone())) {
+            self.chats.composer.update(cx, |c, cx| c.hand_draft(&from, &to, window, cx));
+        }
+        // Wherever its tab is: the worktree on screen may have changed while the new chat started.
+        self.close_pane(old, cx);
     }
 
     pub fn close_tab(&mut self, pane: PaneId, i: usize, cx: &mut Context<Self>) {
@@ -547,48 +650,6 @@ impl Desktop {
             return;
         }
         self.workspace(&tree, cx, |w| w.close(pane, i));
-        for id in ids {
-            self.close_pane(&id, cx);
-        }
-        self.load_active(cx);
-        self.save_soon(cx);
-        cx.notify();
-    }
-
-    /// Closes top tab `i` with all its tabs, asking first as `close_tab` does: an unsaved file is shown and asked about, busy terminals are asked about together.
-    pub fn close_top(&mut self, i: usize, cx: &mut Context<Self>) {
-        let Some(tree) = self.place(cx) else { return };
-        let Some(tabs) = self.workspace(&tree, cx, |w| w.tops().get(i).map(|t| t.panes().iter().flat_map(|p| p.tabs.clone()).collect::<Vec<_>>())) else {
-            return;
-        };
-        let unsaved = tabs.iter().find_map(|t| match t {
-            Tab::Doc(Doc::File(path)) if self.preview.read(cx).dirty(path) => Some(path.clone()),
-            _ => None,
-        });
-        if let Some(path) = unsaved {
-            self.workspace(&tree, cx, |w| {
-                w.switch(i);
-                if let Some((pane, j)) = w.tree.find(|t| matches!(t, Tab::Doc(Doc::File(p)) if *p == path)) {
-                    w.tree.select(pane, j);
-                }
-            });
-            self.load_active(cx);
-            self.ask(Confirm::CloseFile(path), cx);
-            cx.notify();
-            return;
-        }
-        let ids: Vec<String> = tabs
-            .into_iter()
-            .filter_map(|t| match t {
-                Tab::Term(id) => Some(id),
-                _ => None,
-            })
-            .collect();
-        let observe = self.agents.observe_only();
-        if !ids.iter().all(|id| self.terminals.read(cx).may_close(id, observe)) || self.ask_close(ids.clone(), cx) {
-            return;
-        }
-        self.workspace(&tree, cx, |w| w.close_top(i));
         for id in ids {
             self.close_pane(&id, cx);
         }
@@ -619,7 +680,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Created, Fit, Intent, LISTED_WITHIN, Terminals, tab_agent};
+    use super::{Activation, Created, Fit, Intent, LISTED_WITHIN, Terminals, tab_agent};
     use daemon::{Info, Msg};
     use std::collections::HashMap;
     use std::time::Instant;
@@ -847,6 +908,21 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_size_is_the_one_waiting_to_go_out_else_the_one_sent() {
+        let mut t = Terminals::new(Default::default());
+        t.listed(vec![info("a")]);
+        assert_eq!(t.size("a"), None);
+        t.fit("a", 80, 24);
+        assert_eq!(t.size("a"), Some((80, 24)));
+        t.fit("a", 90, 24);
+        assert_eq!(t.size("a"), Some((90, 24)));
+        t.settled();
+        assert_eq!(t.size("a"), Some((90, 24)));
+        t.close("a");
+        assert_eq!(t.size("a"), None);
+    }
+
+    #[test]
     fn a_resize_that_returns_to_the_sent_size_sends_nothing() {
         let mut t = Terminals::new(Default::default());
         t.listed(vec![info("a")]);
@@ -943,7 +1019,7 @@ mod tests {
         assert!(t.arrived().is_empty());
         assert_eq!(t.setups, HashMap::from([("a".to_string(), "/w/fix".to_string())]));
         t.listed(vec![info("x"), info("a")]);
-        assert_eq!(t.arrived(), vec![("a".to_string(), Created { tree: "/w/fix".into(), place: Place::Pane(None) })]);
+        assert_eq!(t.arrived(), vec![("a".to_string(), Created { tree: "/w/fix".into(), place: Place::Pane(None), replaces: None })]);
         assert!(t.arrived().is_empty());
     }
 
@@ -953,7 +1029,7 @@ mod tests {
         t.tab_chats.insert("r1".into(), Place::Pane(Some(7)));
         t.created("r1", "a".into(), "/w".into(), false);
         t.listed(vec![info("a")]);
-        assert_eq!(t.arrived(), vec![("a".to_string(), Created { tree: "/w".into(), place: Place::Pane(Some(7)) })]);
+        assert_eq!(t.arrived(), vec![("a".to_string(), Created { tree: "/w".into(), place: Place::Pane(Some(7)), replaces: None })]);
         assert!(t.tab_chats.is_empty());
     }
 
@@ -963,7 +1039,7 @@ mod tests {
         t.tab_terms.insert("r1".into(), Place::Top);
         t.created("r1", "a".into(), "/w".into(), false);
         t.listed(vec![info("a")]);
-        assert_eq!(t.arrived(), vec![("a".to_string(), Created { tree: "/w".into(), place: Place::Top })]);
+        assert_eq!(t.arrived(), vec![("a".to_string(), Created { tree: "/w".into(), place: Place::Top, replaces: None })]);
         assert!(t.tab_terms.is_empty());
     }
 
@@ -972,7 +1048,7 @@ mod tests {
         let mut t = Terminals::new(Default::default());
         t.created("r1", "a".into(), "/w".into(), true);
         t.listed(vec![info("a")]);
-        assert_eq!(t.arrived(), vec![("a".to_string(), Created { tree: "/w".into(), place: Place::Pane(None) })]);
+        assert_eq!(t.arrived(), vec![("a".to_string(), Created { tree: "/w".into(), place: Place::Pane(None), replaces: None })]);
         t.created("r1", "a".into(), "/w".into(), true);
         t.listed(vec![info("a")]);
         assert!(t.arrived().is_empty());
@@ -992,5 +1068,13 @@ mod tests {
         t.listed(vec![info("a"), info("b")]);
         t.exited(&exit("b", 1));
         assert_eq!((t.may_send("a", false), t.may_send("b", false), t.may_send("new", false), t.may_send("a", true)), (true, false, true, false));
+    }
+
+    #[test]
+    fn an_explicit_sign_in_terminal_is_revealed_from_another_worktree() {
+        assert!(Activation::Select.reveals(Some("/other/worktree"), "/app"));
+        assert!(Activation::Select.reveals(None, "//vps/app"));
+        assert!(!Activation::IfVisible.reveals(Some("/other/worktree"), "/app"));
+        assert!(Activation::IfVisible.reveals(Some("/app"), "/app"));
     }
 }

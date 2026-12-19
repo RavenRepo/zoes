@@ -3,6 +3,7 @@ package agent
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -29,6 +30,26 @@ type Driver interface {
 	// Commands lists the slash commands the agent takes beyond the chat's own.
 	Commands() ([]proto.Command, error)
 	Close()
+}
+
+// Rewinder is a chat driver that takes its conversation back to before one of its prompts.
+type Rewinder interface {
+	// Point is where the conversation stands now, in the provider's own terms. A rewind to the prompt sent next
+	// names it.
+	Point() string
+	// Rewind takes the conversation back to point, dropping the prompt that followed it and all after.
+	Rewind(point string, to RewindTo) error
+}
+
+// RewindTo is what a Rewinder may need beyond its point: an agent that can't drop turns starts a new session that
+// carries the kept conversation as Context.
+type RewindTo struct {
+	// Prompt is the prompt dropped.
+	Prompt string
+	// Kept is how many prompts of the user's the conversation keeps.
+	Kept int
+	// Context is the kept conversation as text; "" when it keeps nothing.
+	Context string
 }
 
 // Optioner is a driver whose agent switches its model's own settings, by the agent's id for each, for its next turns.
@@ -73,24 +94,29 @@ type McpLister interface {
 }
 
 type Agent struct {
+	echo         *contextEcho
 	id, provider string
 	hub          *hub.Hub
 	reg          *Registry
 	Timeline     *timeline.Timeline
 
-	mu              sync.Mutex
-	driver          *driverSlot
-	remoteMu        sync.Mutex // serializes Remote Control requests from different clients
-	remoteEpoch     uint64     // changes when the process behind the agent is lost or replaced
-	remoteURL       string
-	cwd             string
-	terminal        string
-	conversation    string
+	mu           sync.Mutex
+	driver       *driverSlot
+	remoteMu     sync.Mutex // serializes Remote Control requests from different clients
+	remoteEpoch  uint64     // changes when the process behind the agent is lost or replaced
+	remoteURL    string
+	cwd          string
+	terminal     string
+	conversation string
+	// keepTimeline has a switch of conversation keep the timeline: a rewind's new provider session.
+	keepTimeline    bool
 	title           string
 	titled          bool // title is the provider's own, not the first prompt
+	kept            bool // title came back from the store, which doesn't say where from
 	fallback        string
 	named           string // from naming; outranks title until the Conversation changes
 	naming          bool   // naming has started on this Conversation
+	gaveUp          bool   // naming will give this Conversation no name
 	conversations   int    // Conversations so far, so a late name for an older one is dropped
 	model           string
 	effort          string
@@ -253,7 +279,7 @@ func (r *Registry) Restore(x Restored, d Driver) *Agent {
 		a.parent, a.relationship, a.createdBy, a.delegation = l.Parent, l.Relationship, l.CreatedBy, l.Delegation
 		// A timeline restored from the store isn't replayed, so no first prompt titles it again.
 		if l.Title != x.Fallback {
-			a.title = l.Title
+			a.title, a.kept = l.Title, true
 		}
 	}
 	if r.History != nil {
@@ -340,7 +366,7 @@ func (r *Registry) MarkSeen(ids []string) {
 func (a *Agent) Stored() bool { return a.stored }
 
 func (a *Agent) ID() string       { return a.id }
-func (a *Agent) Provider() string { return a.provider }
+func (a *Agent) Provider() string { a.mu.Lock(); defer a.mu.Unlock(); return a.provider }
 
 // Seen is whether a phone or the desktop shows the agent right now.
 func (a *Agent) Seen() bool {
@@ -421,10 +447,10 @@ func (a *Agent) summary() proto.AgentSummary {
 		lastError = a.lastError
 	}
 	return proto.AgentSummary{
-		ID: a.id, TerminalID: a.terminal, Title: cmp.Or(a.named, a.title, a.fallback), Cwd: a.cwd, Provider: a.provider, Model: a.model, Effort: a.effort, Access: a.access,
+		ID: a.id, TerminalID: a.terminal, Title: cmp.Or(a.named, a.title, a.fallback), Provisional: a.naming && !a.gaveUp && a.named == "" && !a.titled && !a.kept && a.title != "", Cwd: a.cwd, Provider: a.provider, Model: a.model, Effort: a.effort, Access: a.access,
 		Status: status, Failed: failed, Error: lastError, Attached: a.attached, Restore: a.restore, Compacting: a.compacting, Pinned: a.pinned, Account: a.account, Switching: a.switching,
 		RemoteURL: a.remoteURL,
-		Epoch:     epoch, MaxSeq: maxSeq, Resets: a.Timeline.Resets(), ProviderSessionID: a.conversation, CreatedAt: a.createdAt, UpdatedAt: a.updatedAt,
+		Epoch:     epoch, MaxSeq: maxSeq, Resets: a.Timeline.Resets(), Cut: a.Timeline.WasCut(), ProviderSessionID: a.conversation, CreatedAt: a.createdAt, UpdatedAt: a.updatedAt,
 		Project: a.project, ProjectID: a.projectID, Tree: a.tree, Worktree: a.worktree, MainWorktree: a.mainWorktree, Branch: a.branch,
 		TokensUsed: a.tokensUsed, ContextWindow: a.contextWindow, Origin: a.origin, Activity: a.activity, ChatOnly: a.chatOnly, Goal: a.goal,
 		Options: maps.Clone(a.options), Parent: a.parent, Relationship: a.relationship, CreatedBy: a.createdBy, Delegation: a.delegation, Recap: a.recap,
@@ -503,6 +529,21 @@ func (a *Agent) Starts() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.starts
+}
+
+// AwaitStart waits, wait at most, for a turn after the starts-th or for the agent to ask: until then the agent reads
+// idle, and a message sent to it would go out beside that turn.
+func (a *Agent) AwaitStart(ctx context.Context, starts int, wait time.Duration) {
+	deadline := time.After(wait)
+	for a.Starts() == starts && a.Turn() != "needsYou" {
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline:
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // enter moves to phase. The activity belonged to the phase left, so it goes too.
@@ -617,6 +658,13 @@ func (a *Agent) Prompted() {
 	a.prompted = true
 }
 
+// Starting says whether a prompt was sent whose turn hasn't shown yet.
+func (a *Agent) Starting() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.prompted
+}
+
 // Sent notes the user sent what the agent's input held, a stopped prompt it
 // put back included.
 func (a *Agent) Sent() {
@@ -710,15 +758,18 @@ func (a *Agent) SetCwd(cwd string) {
 // conversation (/clear, /resume, /new) starts the timeline and title over.
 func (a *Agent) SetConversation(id string) {
 	a.update(false, func() {
-		if a.conversation != "" && a.conversation != id {
+		if a.conversation != "" && a.conversation != id && !a.keepTimeline {
 			a.Timeline.Clear()
 			a.recap = proto.Recap{}
-			a.title, a.titled = "", false
+			a.title, a.titled, a.kept = "", false, false
 			a.named = ""
-			a.naming = false
+			a.naming, a.gaveUp = false, false
 			a.conversations++
 			a.tokensUsed = 0
 			a.goal = proto.Goal{}
+		}
+		if a.conversation != id {
+			a.keepTimeline = false
 		}
 		a.conversation = id
 	})
@@ -730,6 +781,22 @@ func (a *Agent) ClearTimeline() {
 		a.Timeline.Clear()
 		a.recap = proto.Recap{}
 	})
+}
+
+// CutTimeline takes the conversation back to before the item at seq, as a rewind does, and tells clients.
+func (a *Agent) CutTimeline(seq int64) {
+	a.update(false, func() {
+		a.Timeline.Cut(seq)
+		a.recap = proto.Recap{}
+	})
+}
+
+// KeepTimeline has the next conversation id the provider reports go on with the timeline rather than start it
+// over, while on: a rewind that opens a new provider session is the same conversation to the user.
+func (a *Agent) KeepTimeline(on bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.keepTimeline = on
 }
 
 // SetTitle takes the provider's title; it outranks the one taken from the first prompt.
@@ -750,13 +817,22 @@ func (a *Agent) OwnTitle() string {
 // ClaimNaming starts naming the Conversation unless it has a name or naming
 // already started on it. The claim is what SetNamed takes.
 func (a *Agent) ClaimNaming() (claim int, ok bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.named != "" || a.naming {
-		return 0, false
-	}
-	a.naming = true
-	return a.conversations, true
+	a.update(false, func() {
+		if a.named == "" && !a.naming {
+			a.naming = true
+			claim, ok = a.conversations, true
+		}
+	})
+	return claim, ok
+}
+
+// SettleTitle says naming will give claim's Conversation no name, so its title is no longer provisional.
+func (a *Agent) SettleTitle(claim int) {
+	a.update(false, func() {
+		if claim == a.conversations {
+			a.gaveUp = true
+		}
+	})
 }
 
 // SetNamed takes naming's title for the session, unless the Conversation it
@@ -874,7 +950,7 @@ func (a *Agent) SetOrigin(origin string) {
 
 func (a *Agent) SetChatOnly(chatOnly bool) { a.update(false, func() { a.chatOnly = chatOnly }) }
 
-// SetBot names the Software house Bot the agent runs as; nil for none.
+// SetBot names the bot the agent runs as; nil for none.
 func (a *Agent) SetBot(b *proto.Bot) { a.update(false, func() { a.bot = b }) }
 
 func (a *Agent) SetActivity(text string) { a.update(false, func() { a.activity = text }) }
@@ -899,9 +975,10 @@ func firstLine(text string) string {
 func (a *Agent) Record(e timeline.Event) {
 	sub := e.ParentToolUseID != ""
 	if e.Kind == "user" && !sub && !e.Steer {
+		a.contextEcho(&e)
 		a.Timeline.StartEpoch()
 		a.update(false, func() {
-			if a.title == "" {
+			if a.title == "" && !proto.IsBotKickoff(e.Text) {
 				a.title = firstLine(e.Text)
 			}
 		})

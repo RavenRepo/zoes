@@ -6,7 +6,7 @@ use crate::sidebar::aside::{ScratchFrame, ScratchRow};
 use crate::sidebar::fold::Fold;
 use crate::sidebar::sections::matches;
 use crate::sidebar::{rolled_state, row_was};
-use crate::spaces::{Space, space_of};
+use crate::spaces::unadded;
 use crate::status::Card;
 use crate::util::{now_ms, tilde};
 use gpui_kit::*;
@@ -14,13 +14,14 @@ use std::path::Path;
 
 impl Desktop {
     /// The Threads section above Projects; `None` when the sidebar's filter leaves nothing in it.
-    pub(super) fn scratch_frame(&self, query: &str, space: &Space, cx: &mut Context<Self>) -> Option<ScratchFrame> {
+    pub(super) fn scratch_frame(&self, query: &str, cx: &mut Context<Self>) -> Option<ScratchFrame> {
         let filtering = !query.is_empty();
+        let filter = self.aside.machines.shown();
         let rows: Vec<String> =
-            self.store.scratches().into_iter().filter(|p| space_of(p) == *space && (!filtering || matches(&self.place_name(p), query))).collect();
-        let loose: Vec<String> = self
-            .loose_folders(space, cx)
+            self.store.scratches().into_iter().filter(|p| filter.admits_key(p) && (!filtering || matches(&self.place_name(p), query))).collect();
+        let loose: Vec<String> = unadded(self.projects(cx), &self.store.projects)
             .into_iter()
+            .filter(|p| filter.admits_key(p))
             .filter(|p| !filtering || matches(&thread_title(&self.cards(p, cx)), query) || matches(p, query))
             .collect();
         let rows: Vec<String> = rows.into_iter().chain(loose.iter().cloned()).collect();
@@ -66,10 +67,9 @@ impl Desktop {
         Some(ScratchFrame { open, roll, count: rows.len(), rows: drawn })
     }
 
-    /// Makes a Scratch folder on the space on screen and returns its key.
-    pub(crate) fn make_scratch(&self, cx: &mut Context<Self>) -> Task<Result<String, String>> {
+    pub(crate) fn make_scratch_on(&self, host: Option<String>, cx: &mut Context<Self>) -> Task<Result<String, String>> {
         let seed = now_ms() as usize;
-        let Some(id) = self.space().host().map(str::to_string) else {
+        let Some(id) = host else {
             let root = project::scratch::root(&shared());
             return cx.background_executor().spawn(async move { project::scratch::create(&root, seed) });
         };
@@ -102,8 +102,8 @@ impl Desktop {
 
     /// Deletes a folder with nothing to lose straight away, and asks about any other.
     pub(super) fn ask_delete_scratch(&mut self, path: String, cx: &mut Context<Self>) {
-        if let Some(host) = hosts::split(&path).0.filter(|h| hosts::remote::connected(h).is_none()) {
-            self.fail(format!("{} isn't connected", self.host_name(host)), cx);
+        if hosts::split(&path).0.is_some_and(|h| hosts::remote::connected(h).is_none()) {
+            self.ask(Confirm::Forget { project: path.clone(), key: path }, cx);
             return cx.notify();
         }
         let job = path.clone();
@@ -125,12 +125,16 @@ impl Desktop {
 
     pub(crate) fn delete_scratch(&mut self, path: &str, cx: &mut Context<Self>) {
         let trash = self.store.worktree.trash;
+        self.forget_scratch(path, cx);
+        let folder = path.to_string();
+        cx.background_executor().spawn(async move { dispose_scratch(&folder, trash) }).detach();
+    }
+
+    pub(crate) fn forget_scratch(&mut self, path: &str, cx: &mut Context<Self>) {
         self.remove_project(path, cx);
         self.workspaces.update(cx, |w, _| w.remove(path));
         self.store.forget_scratch(path);
         self.store.save();
-        let folder = path.to_string();
-        cx.background_executor().spawn(async move { dispose_scratch(&folder, trash) }).detach();
         cx.notify();
     }
 }

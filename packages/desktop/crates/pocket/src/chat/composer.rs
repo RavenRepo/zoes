@@ -3,7 +3,9 @@ pub(crate) mod account_chip;
 pub(crate) mod attachments;
 pub(crate) mod background;
 pub(crate) mod btw;
+mod context;
 mod goal;
+mod guess;
 pub(crate) mod host_chip;
 pub(crate) mod model_pill;
 pub(crate) mod prompt_box;
@@ -11,6 +13,7 @@ pub(crate) mod queue;
 pub(crate) mod send_button;
 pub(crate) mod suggest;
 mod switch_agent;
+pub(crate) mod voice;
 
 use super::question::{self, Wizard};
 use crate::composer::model_menu::focus_search;
@@ -26,7 +29,6 @@ use agents::{Decision, Summary};
 use chat::{Action, Ask, Command, Kind, Local, Session};
 use gpui_kit::component::input::{InputEditsEvent, InputEvent, InputState, RopeExt as _, TextareaState};
 use gpui_kit::*;
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use suggest::Prompt;
@@ -36,10 +38,11 @@ use workspace::Place;
 /// [DEBUG-focus] Where `log_focus_miss` appends.
 pub(crate) static FOCUS_LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-pub(crate) const PLACEHOLDER: &str = "Ask, build, / for commands, @ for files";
+pub(crate) const PLACEHOLDER: &str = "Ask a follow-up…";
 const BUSY_PLACEHOLDER: &str = "Send a follow-up into this turn…";
 const STOPPING_PLACEHOLDER: &str = "Queue a follow-up…";
-pub(super) const MAX_WIDTH: f32 = 904.;
+const GHOST_HINT: &str = "Tab to use the suggestion";
+pub(crate) const MAX_WIDTH: f32 = 904.;
 pub(crate) const RADIUS: f32 = 16.;
 pub(crate) const INPUT_TEXT_SIZE: f32 = 14.5;
 pub(crate) const INPUT_LINE_HEIGHT: f32 = 22.;
@@ -96,6 +99,11 @@ fn placeholder(working: bool, stopping: bool, can_queue: bool) -> &'static str {
 /// How long Stop ignores clicks after a send clicked on the same button, unless the pointer leaves it first.
 const CLICK_GUARD_MS: i64 = 3_000;
 
+/// Whether `agent`'s chat shows `menu` open. Every chat pane shares one draft, the input holder's, so only that chat's menu is.
+fn menu_shown(owner: Option<&str>, open: Option<Menu>, agent: &str, menu: Menu) -> bool {
+    owner == Some(agent) && open == Some(menu)
+}
+
 /// Whether the box shows its button: an idle agent's empty box has nothing to send or stop.
 fn shows_button(action: Action, empty: bool) -> bool {
     !(action == Action::Send && empty)
@@ -140,6 +148,7 @@ pub(crate) fn input(window: &mut Window, cx: &mut Context<Desktop>) -> Entity<Te
 
 /// The chat composer's state besides its input (`ChatState::input`), shared by every chat pane.
 pub(crate) struct ComposerState {
+    transfers: HashMap<String, context::Transfer>,
     pub(crate) input: Entity<TextareaState>,
     pub(crate) draft: Draft,
     /// The text and attachments of each chat the input doesn't hold now.
@@ -155,19 +164,23 @@ pub(crate) struct ComposerState {
     /// The permission request a reply is being typed for.
     pub(super) replying: Option<String>,
     /// The input's placeholder, which reads differently while the agent works.
-    placeholder: Cell<&'static str>,
+    placeholder: std::cell::RefCell<String>,
+    pub(crate) move_target: Option<String>,
     pub(crate) suggest: suggest::Suggest,
     /// Whether the background tray shows one line rather than its tasks; every chat's tray folds with it.
     pub(crate) background_folded: bool,
     /// Each chat's side question, by agent.
     pub(crate) btw: HashMap<String, btw::Btw>,
+    guesses: guess::Guesses,
     /// The agent and time of the last send clicked on the box's button, until the pointer leaves it.
     clicked_send: Option<(String, i64)>,
     /// Whether the box's button is held down.
     pressing_send: bool,
+    pub(crate) voice: voice::Voice<voice::Target>,
 }
 
 pub(crate) enum ChatBoxEvent {
+    RefreshContext(String),
     Prompt { agent: String, text: &'static str },
     Access { agent: String, access: String },
     Interrupt(String),
@@ -178,12 +191,14 @@ pub(crate) enum ChatBoxEvent {
     Press { terminal: String, action: Action },
     Escape(String),
     Attach,
+    Failed(String),
     Unsaved(&'static str, String),
     Command { agent: String, command: Command },
     Pick(usize),
     Link { agent: String, link: String, cwd: String, press: super::markdown::Press },
     Drop { agent: String, paths: ExternalPaths },
     Move { agent: String, to: host_chip::Move },
+    Machine { host: String, action: crate::machine_notice::Action },
 }
 
 impl EventEmitter<ChatBoxEvent> for ComposerState {}
@@ -211,11 +226,20 @@ impl ComposerState {
 
     pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
         self.draft.menu = None;
+        self.move_target = None;
         cx.notify();
     }
 
     pub(crate) fn holds(&self, agent: &str) -> bool {
         self.drafts.owner() == Some(agent)
+    }
+
+    pub(crate) fn menu_open(&self, agent: &str, menu: Menu) -> bool {
+        menu_shown(self.owner(), self.draft.menu, agent, menu)
+    }
+
+    pub(crate) fn account_open(&self, agent: &str) -> bool {
+        self.holds(agent) && matches!(self.draft.menu, Some(Menu::Usage { .. } | Menu::Switch))
     }
 
     pub(crate) fn owner(&self) -> Option<&str> {
@@ -228,10 +252,22 @@ impl ComposerState {
         let Some((text, parked)) = self.drafts.switch(agent, || (input.read(cx).value().to_string(), std::mem::take(draft))) else { return };
         self.suggest.forget_list();
         self.draft = parked;
-        self.input.update(cx, |s, cx| s.set_value(text, window, cx));
+        let content = crate::composer::quotes::tokened(text.into(), &self.draft.quotes);
+        self.input.update(cx, |s, cx| s.set_value(content, window, cx));
+    }
+
+    /// Gives `from`'s draft to `to`, whose chat takes its place.
+    pub(crate) fn hand_draft(&mut self, from: &str, to: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((text, draft)) = self.drafts.hand(from, to) {
+            self.draft = draft;
+            let content = crate::composer::quotes::tokened(text.into(), &self.draft.quotes);
+            self.input.update(cx, |s, cx| s.set_value(content, window, cx));
+        }
     }
 
     pub(crate) fn close_draft(&mut self, agent: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_dictation(&voice::Target::Chat(agent.to_string()), window, cx);
+        self.transfers.remove(agent);
         if self.drafts.close(agent) {
             self.draft.clear();
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -261,6 +297,20 @@ impl ComposerState {
         cx.notify();
     }
 
+    /// Holds `quote` in `agent`'s draft and types it, then `then`: at the cursor, or after a parked draft's words.
+    pub(crate) fn add_quote(&mut self, agent: &str, quote: &crate::add_to_chat::Quote, then: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let then = then.trim();
+        if !self.holds(agent) {
+            let (text, draft) = self.drafts.parked_mut(agent);
+            let token = draft.add_quote(quote);
+            *text = crate::composer::quotes::appended(text, token.text(), then);
+            return;
+        }
+        let token = self.draft.add_quote(quote);
+        crate::composer::quotes::type_quote(&self.input, token, then, window, cx);
+        cx.notify();
+    }
+
     pub(crate) fn edit_draft<R>(&mut self, agent: &str, cx: &mut Context<Self>, f: impl FnOnce(&mut Draft) -> R) -> R {
         if self.holds(agent) {
             cx.notify();
@@ -272,13 +322,16 @@ impl ComposerState {
     pub(crate) fn new(input: &Entity<TextareaState>, window: &mut Window, cx: &mut Context<Desktop>) -> (Entity<Self>, Vec<Subscription>) {
         let answer = cx.new(|cx| TextareaState::new(window, cx).placeholder(super::question::PLACEHOLDER).auto_grow(1, MAX_ROWS).submit_on_enter(true));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
-        let subs = vec![
+        let mut subs = vec![
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe_in(input, window, |this, _, ev: &InputEvent, window, cx| match ev {
                 InputEvent::PressEnter { shift: false, secondary } => this.chat_enter(*secondary, window, cx),
                 InputEvent::Change => {
+                    let held = this.chats.composer.read(cx).draft.quotes.clone();
+                    crate::composer::quotes::retoken(&this.chats.input, &held, cx);
                     this.pill_typed_command(Prompt::Chat, window, cx);
                     this.draft_changed(Prompt::Chat, cx);
+                    this.chat_guess(cx);
                 }
                 _ => {}
             }),
@@ -291,6 +344,7 @@ impl ComposerState {
         ];
         let state = Self {
             input: input.clone(),
+            transfers: Default::default(),
             draft: Draft::default(),
             drafts: Default::default(),
             search,
@@ -299,13 +353,17 @@ impl ComposerState {
             ask_focus: cx.focus_handle(),
             advance: None,
             replying: None,
-            placeholder: Cell::new(PLACEHOLDER),
+            placeholder: std::cell::RefCell::new(PLACEHOLDER.into()),
+            move_target: None,
             suggest: Default::default(),
             background_folded: true,
             btw: HashMap::new(),
+            guesses: Default::default(),
             clicked_send: None,
             pressing_send: false,
+            voice: Default::default(),
         };
+        subs.push(voice::watch(window, cx));
         (cx.new(|_| state), subs)
     }
 }
@@ -398,14 +456,43 @@ pub(crate) struct Frame {
     map: Option<AnyElement>,
     chip: Option<account_chip::Chip>,
     said: Option<(&'static str, String)>,
+    project: Option<String>,
     branch: Option<Div>,
     host: Option<host_chip::HostChip>,
+    moving: Option<agents::moves::Move>,
+    move_tray: Option<Div>,
+    settled: Option<String>,
+    offline: Option<crate::machine_notice::Note>,
 }
 
 impl ComposerState {
     pub(crate) fn view(&mut self, frame: Frame, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let Frame { terminal, agent, name, mode, ask, focused, caps, busy, stopping, face, tray, transcript, map, chip, said, branch, host } = frame;
+        let Frame {
+            terminal,
+            agent,
+            name,
+            mode,
+            ask,
+            focused,
+            caps,
+            busy,
+            stopping,
+            face,
+            tray,
+            transcript,
+            map,
+            chip,
+            said,
+            project,
+            branch,
+            host,
+            settled,
+            offline,
+            moving,
+            move_tray,
+        } = frame;
         let agent = &agent;
+        let busy = busy && !moving.as_ref().is_some_and(|m| m.waiting());
         let dock = div().flex_none().flex().justify_center().px(px(32.)).pb(px(16.));
         let input = self.input.read(cx).focus_handle(cx);
         let handoff = match mode {
@@ -423,10 +510,28 @@ impl ComposerState {
             _ => None,
         };
         let can_queue = caps.send_while_working;
-        let placeholder = placeholder(busy, stopping, can_queue);
-        if self.placeholder.replace(placeholder) != placeholder {
+        let empty = self.empty_for(&agent.id, cx);
+        let ghost = (mode == Mode::Prompt
+            && !self.transfers.contains_key(&agent.id)
+            && !busy
+            && empty
+            && !moving.as_ref().is_some_and(|m| m.waiting())
+            && self.draft.menu.is_none()
+            && self.holds(&agent.id))
+        .then(|| settled.as_deref().and_then(|turn| self.guesses.ready(&agent.id, turn)))
+        .flatten()
+        .map(str::to_string);
+        let placeholder = if let Some(m) = moving.as_ref().filter(|m| m.waiting()) {
+            format!("This goes to {}", m.machine_name)
+        } else if ghost.is_some() {
+            String::new()
+        } else {
+            placeholder(busy, stopping, can_queue).into()
+        };
+        if self.placeholder.replace(placeholder.clone()) != placeholder {
             self.input.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
         }
+        let prompting = face.is_some() && !matches!(mode, Mode::Permission { .. } | Mode::Question { .. });
         let body = match (mode, ask, face) {
             (Mode::Permission { answerable }, Some((ask, feedback)), _) => {
                 let card = self.permission_card(&agent.id, &name, &ask, feedback, answerable, cx);
@@ -438,33 +543,74 @@ impl ComposerState {
                 let panel = self.question_panel(&asked, answerable, cx);
                 fade_in(id(format!("chat-ask:{request}")), panel).into_any_element()
             }
-            (_, _, Some(face)) => self.prompt_box(agent, face, window, cx).into_any_element(),
+            (_, _, Some(face)) => self.prompt_box(agent, face, ghost.as_deref(), window, cx).into_any_element(),
             (_, _, None) => div().into_any_element(),
         };
         let tray = tray.and_then(|t| self.queue_tray(&t, cx));
-        let tray = tray.map(|t| fade_in(id(format!("chat-queue:{terminal}")), t));
         let stop = |tasks: &[&chat::ToolCall]| mode == Mode::Prompt && background::stops(agent.chat_only, caps.interrupt, busy, tasks);
         let background =
             matches!(mode, Mode::Prompt | Mode::ViewOnly).then(|| transcript.as_ref().and_then(|t| self.background_tray(&agent.id, t, stop, cx))).flatten();
-        let background = background.map(|t| fade_in(id(format!("chat-background-in:{terminal}")), t));
         let btw = matches!(mode, Mode::Prompt).then(|| self.btw_card(&agent.id, cx)).flatten();
-        let (typed, draft) = self.draft_of(&agent.id, cx);
-        let empty = typed.trim().is_empty() && !draft.is_some_and(Draft::sends_without_text);
+        let context = (mode == Mode::Prompt).then(|| self.context_card(&agent.id, cx)).flatten();
         let asking = matches!(mode, Mode::Permission { .. } | Mode::Question { .. });
         let account = chip.map(|chip| self.account_chip(&chip, cx));
-        let host = host.map(|h| self.host_chip(&h, cx));
-        let footer = footer(host, branch, account, hint(mode, busy, stopping, empty, can_queue), said, asking);
+        let machine_note = offline.as_ref().map(|n| self.offline_machine(hosts::split(&agent.cwd).0.unwrap_or_default(), n, cx));
+        let heading = moving.as_ref().filter(|m| m.waiting() || m.moving()).map(|m| m.machine_name.clone());
+        let host = host.map(|h| {
+            let chip = self.host_chip(&h, cx);
+            match &heading {
+                Some(to) => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(chip)
+                    .child(icon("arrow-right", 12., TEXT_4))
+                    .child(div().pr(px(6.)).whitespace_nowrap().text_color(TEXT).child(to.clone())),
+                None => chip,
+            }
+        });
+        let hint = hint(mode, busy, stopping, empty, can_queue).or(ghost.is_some().then_some(GHOST_HINT));
+        let shows_context = project.is_some() || branch.is_some() || host.is_some() || account.is_some();
+        let (body, footer) = if prompting && shows_context {
+            let project = project.map(|name| {
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(6.))
+                    .child(icon("folder", 13., TEXT_3))
+                    .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(TEXT).child(name))
+            });
+            let left = [
+                project.map(IntoElement::into_any_element),
+                branch.is_some().then(crate::composer::well::chevron),
+                branch.map(|b| b.px(px(6.)).into_any_element()),
+            ];
+            let dot = (host.is_some() && account.is_some()).then(|| div().text_color(TEXT_4).child("·").into_any_element());
+            let right = [host.map(IntoElement::into_any_element), dot, account.map(IntoElement::into_any_element)];
+            let context = crate::composer::well::context_row(left.into_iter().flatten(), right.into_iter().flatten());
+            let footer = (hint.is_some() || said.is_some()).then(|| footer(None, None, None, hint, said, asking));
+            (crate::composer::well::well(context, body).into_any_element(), footer)
+        } else {
+            (body, Some(footer(host, branch, account, hint, said, asking)))
+        };
+        let mut top_radius = px(RADIUS);
+        let mut round_top = |card: Div| card.rounded_t(std::mem::take(&mut top_radius));
         let column = div()
             .w_full()
             .max_w(px(MAX_WIDTH))
             .flex()
             .flex_col()
             .children(map)
-            .children(btw)
-            .children(background)
-            .children(tray)
+            .children(btw.map(&mut round_top))
+            .children(background.map(|t| fade_in(id(format!("chat-background-in:{terminal}")), round_top(t))))
+            .children(tray.map(|t| fade_in(id(format!("chat-queue:{terminal}")), round_top(t))))
+            .children(context.map(&mut round_top))
+            .children(move_tray.map(round_top))
             .child(body)
-            .child(footer)
+            .children(footer)
+            .children(machine_note)
             .children(handoff);
         dock.child(column)
     }
@@ -624,17 +770,23 @@ impl Desktop {
 
     pub(super) fn on_chat_box_event(&mut self, ev: &ChatBoxEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
-            ChatBoxEvent::Prompt { agent, text } => _ = self.outbox.prompt(agent, text),
+            ChatBoxEvent::Prompt { agent, text } => {
+                self.wake_for(agent);
+                _ = self.outbox.prompt(agent, text);
+            }
             ChatBoxEvent::Access { agent, access } => self.outbox.access(agent, access),
             ChatBoxEvent::Interrupt(agent) => self.chat_command(agent, Command::Interrupt, cx),
             ChatBoxEvent::ShowBlock { agent, turn, block } => self.chat_show_block(agent, *turn, *block, cx),
             ChatBoxEvent::Queue { agent, what } => self.on_queue(agent, what, window, cx),
             ChatBoxEvent::Account(ask) => self.on_account_ask(ask, window, cx),
             ChatBoxEvent::Move { agent, to } => self.on_move(agent, to, window, cx),
-            ChatBoxEvent::Model(ev) => self.on_model(ev, cx),
+            ChatBoxEvent::Machine { host, action } => self.machine_action(host, *action, window, cx),
+            ChatBoxEvent::RefreshContext(agent) => self.refresh_context(agent, cx),
+            ChatBoxEvent::Model(ev) => self.on_model(ev, window, cx),
             ChatBoxEvent::Press { terminal, action } => self.chat_press(terminal, *action, window, cx),
             ChatBoxEvent::Escape(terminal) => self.chat_escape(terminal, cx),
             ChatBoxEvent::Attach => attachments::attach_files(self, Held::Chat, window, cx),
+            ChatBoxEvent::Failed(error) => self.fail(error.clone(), cx),
             ChatBoxEvent::Unsaved(title, detail) => {
                 self.fail(format!("{title}: {detail}"), cx);
                 cx.notify();
@@ -655,6 +807,7 @@ impl Desktop {
     pub(crate) fn chat_command(&mut self, agent: &str, c: Command, cx: &mut Context<Self>) {
         match c {
             Command::Send(text) => {
+                self.wake_for(agent);
                 self.git_refresh.cadence.wake();
                 let working = self.agents.get(agent).is_some_and(|a| self.chat_busy(a, cx));
                 if working && self.agents.holds_queue(agent) {
@@ -687,6 +840,7 @@ impl Desktop {
                 }
             }
             Command::Allow(r) => self.outbox.resolve(&r, Decision::Allow),
+            Command::Always(r) => self.outbox.resolve(&r, Decision::Always),
             Command::Deny(r) => self.outbox.resolve(&r, Decision::Deny),
             Command::Reply { request, text } => self.outbox.reply(&request, &text),
             Command::Answer { request, answers } => self.outbox.answer(&request, &answers),
@@ -700,11 +854,30 @@ impl Desktop {
 
     fn chat_enter(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = self.focused_chat() {
+            let dictating = self
+                .summary(&t)
+                .map(|a| voice::Target::Chat(a.id.clone()))
+                .is_some_and(|target| self.chats.composer.update(cx, |c, cx| c.stop_dictation(&target, window, cx)));
+            if dictating {
+                return;
+            }
+            let target = self.chats.composer.read(cx).move_target.clone().filter(|_| self.chats.composer.read(cx).draft.menu == Some(Menu::Host));
+            if let Some(machine) = target {
+                if let Some(agent) = self.summary(&t).map(|a| a.id.clone()) {
+                    self.chats.composer.update(cx, |c, cx| c.close_menu(cx));
+                    self.open_handoff(&agent, Some(machine), window, cx);
+                }
+                return;
+            }
             self.chat_send(&t, queue, window, cx);
         }
     }
 
     fn chat_mode(&self, terminal: &str, cx: &App) -> Mode {
+        #[cfg(any(feature = "cef", target_os = "windows", target_os = "macos"))]
+        if self.summary(terminal).is_some_and(|a| self.chats.private.contains_key(&a.id)) {
+            return Mode::ViewOnly;
+        }
         // A prompt sent once a handoff began would miss the code and conversation the host gets.
         if self.summary(terminal).is_some_and(|a| self.handoff_mark(&a.id, cx).is_some()) {
             return Mode::ViewOnly;
@@ -754,11 +927,10 @@ impl Desktop {
             None => "none",
             Some(f) => named.iter().find(|(_, h)| *h == f).map_or("other", |(n, _)| n),
         };
-        let [menu, actions, top_actions] = self.panels.read(cx).menus_open();
+        let [menu, actions] = self.panels.read(cx).menus_open();
         let menus = [
             ("panels.menu", menu),
             ("panels.actions", actions),
-            ("panels.top_actions", top_actions),
             ("row_menu", self.row_menu.is_some()),
             ("changes.commit_menu", self.changes.read(cx).commit_menu),
             ("changes.menu", self.changes.read(cx).menu),
@@ -773,9 +945,8 @@ impl Desktop {
         ];
         let open: Vec<&str> = menus.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect();
         let line = format!(
-            "{} key={:?} focus={focus} active={} screen={:?} tree={} create={} overlay={} menus={open:?} mode={mode:?} replying={}\n",
+            "{} focus={focus} active={} screen={:?} tree={} create={} overlay={} menus={open:?} mode={mode:?} replying={}\n",
             now_ms(),
-            key.key,
             window.is_window_active(),
             self.screen,
             self.session_tree(cx).is_some(),
@@ -792,16 +963,20 @@ impl Desktop {
     /// While the agent works a send goes into the running turn, as the CLI's does; behind a stop, or to `queue`, it waits for the turn to end.
     fn chat_send(&mut self, terminal: &str, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(a) = self.summary(terminal) else { return };
-        if self.chat_mode(terminal, cx) != Mode::Prompt {
+        // The words heard so far are in the input until the dictation ends.
+        if self.chats.composer.read(cx).voice.owns(&voice::Target::Chat(a.id.clone())) {
+            return;
+        }
+        if self.chat_mode(terminal, cx) != Mode::Prompt || self.offline_note(hosts::split(&a.cwd).0).is_some() {
             return;
         }
         let (busy, caps) = (self.chat_busy(a, cx), self.chat_caps(&a.provider));
-        if busy && !caps.send_while_working {
+        if busy && !caps.send_while_working && !self.move_of(&a.id).is_some_and(|m| m.waiting()) {
             return;
         }
         let steer = busy && !self.chat_stopping(a, cx) && !queue;
         let (agent, provider, cwd, chat_only) = (a.id.clone(), a.provider.clone(), a.cwd.clone(), a.chat_only);
-        if self.chats.copying.contains(&agent) {
+        if self.chats.copying.contains(&agent) || self.chats.composer.read(cx).transfers.get(&agent).is_some_and(|h| h.sending()) {
             return;
         }
         self.chat_take_input(&agent, window, cx);
@@ -811,8 +986,16 @@ impl Desktop {
         if text.is_empty() {
             return;
         }
+        let switching = self.chats.composer.read(cx).transfers.contains_key(&agent);
+        if !switching && self.move_of(&agent).is_some_and(|m| m.waiting()) {
+            self.outbox.local.prompt(&agent, &text);
+            self.chats.composer.update(cx, |c, _| c.draft.sent(false));
+            self.chats.input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+            return cx.notify();
+        }
         // From what was typed: the prompt adds the attached images, which no command's argument holds.
-        let slash = chat::slash(&typed).map(|(name, arg)| (caps.runs(chat::for_provider(&provider).command(name, arg)), name, arg.to_string()));
+        let words = crate::composer::quotes::stripped(&typed);
+        let slash = chat::slash(&words).map(|(name, arg)| (caps.runs(chat::for_provider(&provider).command(name, arg)), name, arg.to_string()));
         if let Some((Kind::Unsupported, name, _)) = slash {
             return self.show_notice(Notice::InChat { agent, icon: "terminal", text: terminal_only_said(&format!("/{name}"), &provider, chat_only) }, cx);
         }
@@ -820,14 +1003,19 @@ impl Desktop {
             Ok(Some(copies)) if copies.files != copied => return self.chat_copy_first(terminal, agent, &cwd, queue, copies, window, cx),
             Ok(_) => {}
             Err(host) => {
-                self.fail(format!("{} isn't connected", self.host_name(&host)), cx);
+                self.fail(self.attachment_error(&host), cx);
                 return cx.notify();
             }
         }
         self.chats.copied.remove(&agent);
+        if switching {
+            return self.send_context(&agent, &text, busy, cx);
+        }
         let local = matches!(slash, Some((Kind::Local(_), ..)));
         self.chats.composer.update(cx, |c, _| c.draft.sent(local));
-        self.chats.input.update(cx, |s, cx| s.set_value("", window, cx));
+        let kept = if local { crate::composer::quotes::only_markers(&typed) } else { String::new() };
+        let kept = crate::composer::quotes::tokened(kept.into(), &self.chats.composer.read(cx).draft.quotes);
+        self.chats.input.update(cx, |s, cx| s.set_value(kept, window, cx));
         if let Some((Kind::Local(local), _, arg)) = slash {
             return self.chat_local(&agent, local, &arg, window, cx);
         }
@@ -837,7 +1025,7 @@ impl Desktop {
         }
         // A command's name must lead what it sends.
         let text = if slash.is_some() { text } else { self.chats.composer.read(cx).suggest.with_mcp_context(&agent, &provider, &text) };
-        if chat::skips_queue(&typed) {
+        if chat::skips_queue(&words) {
             self.outbox.prompt(&agent, &text);
             return cx.notify();
         }
@@ -1020,13 +1208,15 @@ impl Desktop {
         let transcript = held.map(|(_, _, t)| t);
         let tools = self.chats.views.get(&agent.id).map(|v| v.read(cx).tools());
         let map = transcript.as_ref().zip(tools).and_then(|(t, tools)| self.chats.map.update(cx, |m, cx| m.view(agent, t, &tools, cx)));
-        let open = matches!(composer.read(cx).draft.menu, Some(Menu::Usage { .. } | Menu::Switch));
-        let chip = (mode != Mode::ViewOnly).then(|| self.chat_account_chip(agent, open)).flatten();
+        let open = composer.read(cx).account_open(&agent.id);
+        let chip = (mode != Mode::ViewOnly && !self.chats.sidechat.is(&agent.id)).then(|| self.chat_account_chip(agent, open)).flatten();
         let notice = self.explorer.read(cx).notice.as_ref().map(|(n, _)| n.clone());
-        let said = said_in_chat(notice.as_ref(), &agent.id).map(|(glyph, said)| (glyph, said.to_string()));
+        let said = said_in_chat(notice.as_ref(), &agent.id).map(|(glyph, said)| (glyph, said.to_string())).or_else(|| self.asleep_said(&agent.id));
         let reduce_motion = cx.reduce_motion();
-        let branch = self.worktree_of(&agent.cwd).filter(|t| !t.branch.is_empty()).map(|t| {
-            div().min_w_0().flex().items_center().gap(px(6.)).child(icon("worktree", 13., TEXT_3)).child(
+        let side = self.chats.sidechat.is(&agent.id);
+        let project = (!side).then(|| self.agent_project(agent, &agent.cwd, &self.projects(cx)).map(|p| self.repo_name(p))).flatten();
+        let branch = self.worktree_of(&agent.cwd).filter(|t| !t.branch.is_empty() && !side).map(|t| {
+            div().min_w_0().flex().items_center().gap(px(6.)).child(icon("branch", 13., TEXT_3)).child(
                 div().min_w_0().truncate().font_family(code_font()).text_size(px(11.5)).text_color(TEXT_2).child(renames::branch_label(
                     &self.renames,
                     "composer-branch",
@@ -1053,8 +1243,19 @@ impl Desktop {
             map,
             chip,
             said,
+            project,
             branch,
-            host: (mode != Mode::ViewOnly || mark.is_some()).then(|| self.chat_host_chip(agent, cx)).flatten(),
+            host: ((mode != Mode::ViewOnly || mark.is_some()) && !side).then(|| self.chat_host_chip(agent, cx)).flatten(),
+            offline: self.offline_note(hosts::split(&agent.cwd).0),
+            moving: self.move_of(&agent.id).cloned(),
+            move_tray: self.move_panel(&agent.id, cx),
+            settled: self
+                .store
+                .agents
+                .suggest_next
+                .then(|| self.agents.timelines.get(&agent.id).and_then(|items| guess::settled_turn(items)))
+                .flatten()
+                .map(str::to_string),
         };
         composer.update(cx, |c, cx| c.view(frame, window, cx))
     }
@@ -1077,9 +1278,10 @@ fn added(draft: &str, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Mode, added, busy, composer_mode, guards_stop, hint, placeholder, pointer_left, remote_control_on, remote_control_said, said_in_chat, shows_button,
-        terminal_only_said, text_view_focused, typed_text, working,
+        Mode, added, busy, composer_mode, guards_stop, hint, menu_shown, placeholder, pointer_left, remote_control_on, remote_control_said, said_in_chat,
+        shows_button, terminal_only_said, text_view_focused, typed_text, working,
     };
+    use crate::composer::Menu;
     use crate::explorer::toast::Notice;
     use agents::Summary;
     use chat::{Action, Ask, Block, End, Message, Question, Session, SubAgent, ToolCall, ToolKind, ToolStatus, Transcript, Turn};
@@ -1092,8 +1294,22 @@ mod tests {
         assert_eq!(added("look at ", "@a.rs "), "look at @a.rs ");
     }
 
+    #[test]
+    fn a_menu_opens_only_in_the_chat_holding_the_input() {
+        assert!(menu_shown(Some("main"), Some(Menu::Model), "main", Menu::Model));
+        assert!(!menu_shown(Some("main"), Some(Menu::Model), "side", Menu::Model), "the sidechat beside it stays shut");
+        assert!(!menu_shown(Some("main"), Some(Menu::Access), "main", Menu::Model));
+        assert!(!menu_shown(None, Some(Menu::Model), "main", Menu::Model));
+    }
+
     fn ask(questions: Vec<Question>) -> Ask {
-        Ask { request_id: "r".into(), tool: ToolKind::Shell { command: "ls".into(), description: String::new() }, tool_name: "Bash".into(), questions }
+        Ask {
+            machine: None,
+            request_id: "r".into(),
+            tool: ToolKind::Shell { command: "ls".into(), description: String::new() },
+            tool_name: "Bash".into(),
+            questions,
+        }
     }
 
     fn session(turns: Vec<Turn>) -> Session {
@@ -1103,7 +1319,7 @@ mod tests {
     }
 
     fn turn(end: Option<End>) -> Turn {
-        Turn { id: "u1".into(), prompt: Some(Message { id: "u1".into(), at: 0, text: "Fix it".into() }), blocks: Vec::new(), end }
+        Turn { handoff: None, id: "u1".into(), prompt: Some(Message { id: "u1".into(), at: 0, text: "Fix it".into() }), blocks: Vec::new(), end }
     }
 
     fn agent(status: &str) -> Summary {

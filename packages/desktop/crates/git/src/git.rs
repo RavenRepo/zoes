@@ -12,6 +12,8 @@ pub use runner::{Exec, MAX_READ, NotConnected, Output, Runner, Stat, too_large};
 mod diff;
 pub use diff::{Kind, Line, Options, blobs, diff_texts, file_diff, hunk_start, parse, split, texts, words};
 pub use graph::{GraphCommit, Tip, Tips, log_graph, tips};
+mod suggestion;
+pub use suggestion::{Suggested, apply_suggestion, suggested};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileStat {
@@ -41,14 +43,10 @@ pub struct Repo {
     /// Commits not on the branch's upstream yet; `None` before its first push.
     pub unpushed: Option<usize>,
     pub files: Vec<FileStat>,
+    /// Lines `files` add and remove, summed once as they're read since rows draw it every frame.
+    pub totals: (usize, usize),
     pub commits: Vec<Commit>,
     pub remotes: Vec<String>,
-}
-
-impl Repo {
-    pub fn totals(&self) -> (usize, usize) {
-        totals(&self.files)
-    }
 }
 
 pub fn totals(files: &[FileStat]) -> (usize, usize) {
@@ -167,7 +165,7 @@ pub fn read(run: &Runner, cwd: &str, untracked: bool) -> Option<Repo> {
         None => (0, 0, Vec::new()),
     };
     let unpushed = git(run, cwd, &["rev-list", "--count", "@{u}..HEAD"]).and_then(|n| n.trim().parse().ok());
-    Some(Repo { branch, base, ahead, behind, unpushed, files, commits, remotes: remote_names(run, cwd) })
+    Some(Repo { branch, base, ahead, behind, unpushed, totals: totals(&files), files, commits, remotes: remote_names(run, cwd) })
 }
 
 /// What `branch` was created from per its reflog, else origin's default branch, else main or master; origin's copy beats a local one, which may be stale.
@@ -215,7 +213,7 @@ pub struct Worktree {
     pub path: String,
     pub branch: String,
     pub main: bool,
-    /// Anywhere made it, whatever folder it is in.
+    /// Zoes made it, whatever folder it is in.
     pub made: bool,
     /// When its folder was made, if known.
     pub created: Option<SystemTime>,
@@ -274,14 +272,21 @@ pub fn branches(run: &Runner, cwd: &str) -> Vec<String> {
 
 /// Branches on origin that have no local twin, most recently committed first.
 pub fn remote_branches(run: &Runner, cwd: &str) -> Vec<String> {
-    let local: HashSet<String> = branches(run, cwd).into_iter().collect();
-    origin_branches(run, cwd).into_iter().filter(|b| !local.contains(b)).collect()
+    remote_branch_names(branches(run, cwd).iter().map(String::as_str), origin_refs(run, cwd).into_iter())
+}
+
+pub fn remote_branch_names<'a>(local: impl Iterator<Item = &'a str>, remote: impl Iterator<Item = String>) -> Vec<String> {
+    let local: HashSet<_> = local.collect();
+    remote.filter_map(|b| b.strip_prefix("origin/").filter(|b| *b != "HEAD" && !local.contains(*b)).map(str::to_string)).collect()
 }
 
 /// Branches on origin, without `origin/`, most recently committed first.
 pub fn origin_branches(run: &Runner, cwd: &str) -> Vec<String> {
-    let remote = lines(git(run, cwd, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:lstrip=3)", "refs/remotes/origin"]));
-    remote.into_iter().filter(|b| b != "HEAD").collect()
+    remote_branch_names(std::iter::empty(), origin_refs(run, cwd).into_iter())
+}
+
+fn origin_refs(run: &Runner, cwd: &str) -> Vec<String> {
+    lines(git(run, cwd, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:lstrip=2)", "refs/remotes/origin"]))
 }
 
 pub fn remotes(run: &Runner, cwd: &str) -> usize {
@@ -299,9 +304,13 @@ pub fn ls_files(run: &Runner, cwd: &str) -> Vec<String> {
     lines(git(run, cwd, &["ls-files", "--cached", "--others", "--exclude-standard"]))
 }
 
-/// Every commit a ref or HEAD reaches in `cwd`; `None` when git can't read it.
+/// Refs Zoes keeps for itself (handoff carries, turn checkpoints); they are not the user's history.
+pub const OWN_REFS: &str = "refs/anywhere/*";
+
+/// Every commit a ref or HEAD reaches in `cwd`, leaving out Zoes's own refs; `None` when git can't read it.
 pub fn commit_count(run: &Runner, cwd: &str) -> Option<usize> {
-    git(run, cwd, &["rev-list", "--count", "--all"]).and_then(|n| n.trim().parse().ok())
+    let exclude = format!("--exclude={OWN_REFS}");
+    git(run, cwd, &["rev-list", "--count", &exclude, "--all"]).and_then(|n| n.trim().parse().ok())
 }
 
 pub const INIT_BRANCH: &str = "main";
@@ -311,9 +320,9 @@ pub const INIT_BRANCH: &str = "main";
 pub fn init_empty(run: &Runner, dir: &str) -> Result<(), String> {
     let commit = [
         "-c",
-        "user.name=Anywhere",
+        "user.name=Zoes",
         "-c",
-        "user.email=anywhere@localhost",
+        "user.email=zoes@localhost",
         "-c",
         "commit.gpgsign=false",
         "commit",
@@ -554,7 +563,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_pocketd_marked_is_one_anywhere_made() {
+    fn a_worktree_pocketd_marked_is_one_zoes_made() {
         let dir = scratch_repo("made");
         let repo = dir.join("repo");
         let r = repo.to_str().unwrap();
@@ -619,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hosts_worktree_is_one_anywhere_made_when_its_git_folder_there_holds_the_marker() {
+    fn a_hosts_worktree_is_one_zoes_made_when_its_git_folder_there_holds_the_marker() {
         let host = Files(std::collections::HashMap::from([
             (
                 "worktree list",
@@ -863,6 +872,16 @@ mod tests {
         sh(&repo, &["switch", "-q", "feature"]);
         let got = read(&Runner::Local, r, true).unwrap();
         assert_eq!((got.base.as_deref(), got.ahead, got.behind), (Some("origin/develop"), 0, 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_read_sums_the_lines_its_files_change() {
+        let dir = scratch_repo("totals");
+        let repo = dir.join("repo");
+        std::fs::write(repo.join("one"), "a\n").unwrap();
+        std::fs::write(repo.join("two"), "b\nc\n").unwrap();
+        assert_eq!(read(&Runner::Local, repo.to_str().unwrap(), true).unwrap().totals, (3, 0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

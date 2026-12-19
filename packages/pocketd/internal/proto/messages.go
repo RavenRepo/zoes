@@ -6,28 +6,38 @@ import (
 	"math"
 	"slices"
 	"strings"
+
+	"pocketd/internal/botstore"
 )
 
 type ClientMessage struct {
-	Type              string
-	ID                string
-	Token             string
-	OwnerToken        string
-	ClientID          string
-	ProtocolVersion   float64
-	AgentID           string
-	Text              string
-	SinceSeq          *float64
-	Limit             *float64
-	RequestID         string
-	Decision          string
-	Option            string
-	Message           string
-	Answers           map[string]string
-	AgentIDs          []string
-	Pinned            bool
-	Spec              *LaunchSpec
-	Key               string
+	BrowserResult   json.RawMessage
+	DirectLink      *DirectLinkConfig
+	MachinePolicy   *MachinePolicy
+	MachineTasks    *MachineTasks
+	TaskResult      *TaskResult
+	Type            string
+	ID              string
+	Token           string
+	OwnerToken      string
+	ClientID        string
+	ProtocolVersion float64
+	AgentID         string
+	Text            string
+	Handoff         *ChatHandoff
+	SinceSeq        *float64
+	Limit           *float64
+	RequestID       string
+	Decision        string
+	Option          string
+	Message         string
+	Answers         map[string]string
+	AgentIDs        []string
+	Pinned          bool
+	Spec            *LaunchSpec
+	Key             string
+	// Size is boat.create's machine size; empty is Boat's default.
+	Size              string
 	Value             string
 	Caps              []string
 	Protocol          *Range
@@ -40,6 +50,8 @@ type ClientMessage struct {
 	AutomationID      string
 	Ticket            *Ticket
 	TicketID          string
+	TaskID            string
+	GoalID            string
 	CommentFiles      []CommentFileUpload
 	CommentFileID     int64
 	Column            string
@@ -86,31 +98,36 @@ type ClientMessage struct {
 	IgnoreWhitespace bool
 	MaxLines         int
 	All              bool
-	Skip             int
-	Sha              string
-	Against          string // git.compare's ref
-	Paths            []string
-	Staged           bool
-	Amend            bool
-	Lease            bool
-	Body             string
-	Draft            bool
-	Method           string
-	Thread           string
-	Resolved         bool
-	Dir              string
-	Query            string
-	Max              int
-	UploadID         string
-	Index            int
-	Last             bool
-	Env              string
-	Alert, Start     *PushHandle
-	Handle           *PushHandle
-	Prefs            *PushPrefs
-	Frequent         bool
-	ActivityID       string
-	Ended            bool
+	// ItemSeq is a checkpoint verb's user item: the prompt a rewind goes back to before.
+	ItemSeq int64
+	// Files is checkpoint.rewind's: put the files back too.
+	Files        bool
+	Skip         int
+	Sha          string
+	Against      string // git.compare's ref
+	Paths        []string
+	Staged       bool
+	Amend        bool
+	Lease        bool
+	Body         string
+	Draft        bool
+	Method       string
+	Revision     string
+	Thread       string
+	Resolved     bool
+	Dir          string
+	Query        string
+	Max          int
+	UploadID     string
+	Index        int
+	Last         bool
+	Env          string
+	Alert, Start *PushHandle
+	Handle       *PushHandle
+	Prefs        *PushPrefs
+	Frequent     bool
+	ActivityID   string
+	Ended        bool
 	// EntryID names a queue entry; Queue on agent.prompt queues it behind the turn.
 	EntryID string
 	Queue   bool
@@ -123,8 +140,38 @@ type ClientMessage struct {
 	Uninstall  bool
 	ArchiveDir string
 
-	// TeamID names a Team in the bots.v1 verbs.
-	TeamID string
+	// The bots.v2 verbs' fields (generic bots, Phase 1). They also read Name, HostID, Project (a path), Path and
+	// Sha. Content is bot.file.write's file text.
+	// Edits is nil when draft.accept takes the draft as it stands.
+	BotID, GroupID, DraftID, TemplateID string
+	// SuggestionID is the suggestion bot.suggestion.dismiss hides.
+	SuggestionID                          string
+	Template, Job, Avatar, GitHubIdentity string
+	Members, Omit                         []string
+	// BotAgent is the harness bot.create makes its bot on, Workers those its workers may run on.
+	BotAgent string
+	Workers  []string
+	// Projects are the projects bot.create's bot works in, by path, in order; Project is ignored when set.
+	Projects              []string
+	AckOwnLogin           bool
+	Content, BaseRevision string
+	BotPatch              *BotPatch
+	GroupPatch            *GroupPatch
+	Edits                 *DraftBody
+	// bot.connector.set's server entry (a JSON object, {{secret:KEY}} where a secret goes) and its secrets by KEY;
+	// Name is the connector's name.
+	Config  json.RawMessage
+	Secrets map[string]string
+	// bot.host.open's bot; From names the computer it comes from.
+	Shipment *botstore.Shipment
+	// bot.memory.set's fact and its one change: FactState, Text, FactProject ("" for every Project) or Forget.
+	// bot.memory.undo names its change in EntryID. bot.memory.suggest's lesson is Text, from the owner's words Quote,
+	// for Project (none: every Project).
+	FactID, FactState    string
+	FactProject          *string
+	Quote                string
+	PreviousNotes, Notes []string
+	Forget               bool
 
 	// cloud.login's optional api base URL.
 	API string
@@ -139,6 +186,45 @@ type ClientMessage struct {
 	Trash        bool
 	TeardownSecs int
 	Teardown     *bool
+	// Seq is the last item of Home chat AgentID the owner read, on bot.read; Unread moves the mark back instead.
+	Seq    int
+	Unread bool
+	FileID string
+	// The bot.tasks.v1 verbs' fields: a page's TaskCursor and PageLimit (0 for the default), bot.tasks.list's
+	// TaskGroup ("" for every group) and CountOnly, and bot.task.comment's CommentID; the comment's text is Text.
+	TaskCursor, TaskGroup, CommentID string
+	PageLimit                        int
+	CountOnly, UnwatchTasks          bool
+	// ItemID is an item of session AgentID in a bot's chat, on bot.react and bot.pin; Emoji is the reaction.
+	ItemID string
+	Emoji  string
+	// ReplyTo and FileIDs are agent.prompt's to a bot's Home chat: what it replies to, and the files it sends.
+	ReplyTo *ReplyTo
+	FileIDs []string
+	// Refs is what pocketd makes of ReplyTo and FileIDs; no client sends it. StoppedBy is agent.interrupt's from another
+	// computer's pocketd: who stopped the turn, "" for the owner.
+	Refs      []string
+	StoppedBy string
+	// Filter, Order and After are bot.library's: After is the id of the last entry of the page before.
+	Filter string
+	Order  string
+	After  int64
+	// Pid is the listener port.stop ends.
+	Pid int
+
+	// project.setup and project.unbundle: the remote to clone and set as origin, and the bundle on this machine to
+	// unpack. Path and Branch are theirs too.
+	Origin string
+	Bundle string
+	// StageDir is project.setup's and project.unbundle's optional folder of files to copy into the new checkout.
+	StageDir string
+
+	// session.move's options. MoveFiles is nil when absent and empty when none are to be copied.
+	MoveFiles    []string
+	MoveWorktree string
+	MoveInto     string
+	// MoveCopy sends a project the destination lacks from here instead of cloning it there.
+	MoveCopy bool
 }
 
 // McpActions are what agent.mcp may do to a server before it lists them.
@@ -224,11 +310,21 @@ func DecodeClient(raw []byte) (ClientMessage, error) {
 	case m.Type == "agent.list", m.Type == "pair.begin", m.Type == "project.list":
 	case m.Type == "agent.providers":
 		ok = f.optionalBool("fresh", &m.Fresh)
+	case m.Type == "browser.result":
+		ok = m.ID != "" && get("result", &m.BrowserResult) && len(m.BrowserResult) <= 256<<10
 	case m.Type == "agent.prompt":
-		ok = get("agentId", &m.AgentID) && get("text", &m.Text) && f.optionalBool("queue", &m.Queue)
+		ok = get("agentId", &m.AgentID) && get("text", &m.Text) && f.optionalBool("queue", &m.Queue) && f.promptNote(&m)
+	case m.Type == "agent.handoff.preview":
+		ok = get("agentId", &m.AgentID) && get("provider", &m.Provider) && get("model", &m.Model)
+	case m.Type == "agent.handoff":
+		var h ChatHandoff
+		ok = get("agentId", &m.AgentID) && get("text", &m.Text) && get("provider", &h.Provider) && get("model", &h.Model) && get("revision", &h.Revision) && h.Revision != "" && get("contextText", &h.Context) && len(h.Context) <= 64000
+		m.Handoff = &h
 	case m.Type == "agent.btw":
 		ok = get("agentId", &m.AgentID) && get("text", &m.Text) && strings.TrimSpace(m.Text) != ""
-	case m.Type == "agent.interrupt", m.Type == "agent.send_now", m.Type == "agent.compact", m.Type == "agent.close", m.Type == "agent.commands", m.Type == "agent.retitle":
+	case m.Type == "agent.interrupt":
+		ok = get("agentId", &m.AgentID) && optionalString("by", &m.StoppedBy)
+	case m.Type == "agent.send_now", m.Type == "agent.compact", m.Type == "agent.close", m.Type == "agent.commands", m.Type == "agent.retitle", m.Type == "agent.suggest":
 		ok = get("agentId", &m.AgentID)
 	case m.Type == "agent.remote_control":
 		ok = get("agentId", &m.AgentID) && get("enabled", &m.Enabled)
@@ -257,6 +353,8 @@ func DecodeClient(raw []byte) (ClientMessage, error) {
 		ok = get("requestId", &m.RequestID) && m.RequestID != "" && len(m.RequestID) <= 64 && decodeSpec(f["spec"], &m.Spec)
 	case m.Type == "config.set":
 		ok = get("key", &m.Key) && get("value", &m.Value) && validConfig(m.Key, m.Value)
+	case m.Type == "agent.rename":
+		ok = get("agentId", &m.AgentID) && get("title", &m.Title) && m.Title != ""
 	case m.Type == "worktree.rename":
 		ok = get("path", &m.Path) && m.Path != "" && get("title", &m.Title)
 	case m.Type == "local.create":
@@ -293,6 +391,18 @@ func DecodeClient(raw []byte) (ClientMessage, error) {
 	case m.Type == "board.limit":
 		ok = f.integer("limit", &m.BoardLimit, MinBoardLimit, MaxBoardLimit)
 	default:
+		if decode := hostLinksVerbs[m.Type]; decode != nil {
+			ok = decode(f, &m)
+			break
+		}
+		if decode := shareWorkVerbs[m.Type]; decode != nil {
+			ok = decode(f, &m)
+			break
+		}
+		if decode := machinePolicyVerbs[m.Type]; decode != nil {
+			ok = decode(f, &m)
+			break
+		}
 		if decode := registryVerbs[m.Type]; decode != nil {
 			ok = decode(f, &m)
 			break
@@ -301,15 +411,47 @@ func DecodeClient(raw []byte) (ClientMessage, error) {
 			ok = good
 			break
 		}
+		if handled, good := checkpointVerb(f, &m); handled {
+			ok = good
+			break
+		}
 		if handled, good := hostVerb(f, &m); handled {
 			ok = good
 			break
 		}
-		if handled, good := teamVerb(f, &m); handled {
+		if handled, good := botVerb(f, &m); handled {
+			ok = good
+			break
+		}
+		if handled, good := taskVerb(f, &m); handled {
+			ok = good
+			break
+		}
+		if handled, good := botHostVerb(f, &m); handled {
 			ok = good
 			break
 		}
 		if decode := cloudVerbs[m.Type]; decode != nil {
+			ok = decode(f, &m)
+			break
+		}
+		if decode := boatVerbs[m.Type]; decode != nil {
+			ok = decode(f, &m)
+			break
+		}
+		if decode := moveVerbs[m.Type]; decode != nil {
+			ok = decode(f, &m)
+			break
+		}
+		if decode := setupVerbs[m.Type]; decode != nil {
+			ok = decode(f, &m)
+			break
+		}
+		if decode := portVerbs[m.Type]; decode != nil {
+			ok = decode(f, &m)
+			break
+		}
+		if decode := simVerbs[m.Type]; decode != nil {
 			ok = decode(f, &m)
 			break
 		}
@@ -441,6 +583,21 @@ type AgentBtw struct {
 
 func NewAgentBtw(id, agentID, answer string) AgentBtw {
 	return AgentBtw{"agent.btw", id, agentID, answer}
+}
+
+// CapSuggest gates agent.suggest.
+const CapSuggest = "suggest.v1"
+
+// AgentSuggestion answers agent.suggest: the message the user would likely send next, or "" for none.
+type AgentSuggestion struct {
+	Type    string `json:"type"`
+	ID      string `json:"id"`
+	AgentID string `json:"agentId"`
+	Text    string `json:"text"`
+}
+
+func NewAgentSuggestion(id, agentID, text string) AgentSuggestion {
+	return AgentSuggestion{"agent.suggestion", id, agentID, text}
 }
 
 // AgentRemoteControl answers agent.remote_control: the link the session continues at in

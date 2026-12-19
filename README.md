@@ -11,7 +11,7 @@ Watch and drive many coding agents (Claude Code, Codex, Cursor CLI, Grok Build, 
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-<img src="docs/hero.png" alt="Zoes on macOS: projects, worktrees and sessions in the sidebar, an agent chat, and the pull request panel" width="2880">
+<img src="https://zoes.dev/assets/hero-2.gif" alt="Zoes on macOS: projects and running sessions in the sidebar, and the composer for starting a new one" width="1440">
 
 ## Features
 
@@ -22,23 +22,25 @@ Watch and drive many coding agents (Claude Code, Codex, Cursor CLI, Grok Build, 
 - Sessions keep running after you close the window.
 - Connect another Mac, Linux, or Windows machine; its projects and sessions show up in the same sidebar. See [hosts docs](https://zoes.dev/docs/hosts).
 - The `zoes` CLI starts sessions, sends prompts and manages work from a shell (`anywhere` still works). See [CLI docs](https://zoes.dev/docs/cli).
-- Answer agents from your iPhone. See [iPhone docs](https://zoes.dev/docs/iphone) for pairing.
+- Answer agents from your iPhone. Join the public beta on [TestFlight](https://testflight.apple.com/join/tDtJcTJJ), then see [iPhone docs](https://zoes.dev/docs/iphone) for pairing.
 
 Supported agents and how to install them: [zoes.dev/docs/agents](https://zoes.dev/docs/agents).
 
 ## Install
 
-**macOS** (13 or later): download [Zoes.dmg](https://zoes.dev/download/mac) and drag Anywhere to Applications.
+**macOS** (13 or later): run `brew tap mingo023/tap && brew trust --cask mingo023/tap/zoes && brew install --cask mingo023/tap/zoes`, or download [Zoes.dmg](https://zoes.dev/download/mac) and drag Zoes to Applications.
 
-**Linux** (x86_64): download [Zoes-linux-amd64.tar.gz](https://zoes.dev/download/linux).
+**Linux** (x86_64): run `curl -fsSL https://zoes.dev/install.sh | sh`. Run it again to update.
 
-**Windows** (x86_64): download [Zoes-windows-amd64.zip](https://zoes.dev/download/windows).
+**Windows** (x64): download and run [Zoes-windows-amd64-setup.exe](https://zoes.dev/download/windows). It installs for your user, without admin rights.
 
-See the [install docs](https://zoes.dev/docs/install) to unpack the Linux or Windows archive and to install the `zoes` command.
+Both builds are unsigned. See the [install docs](https://zoes.dev/docs/install) for updating, uninstalling, the plain archives, and the `zoes` command.
 
 ## Contributing
 
 Open a pull request against `main`. It needs exactly one of these labels: `type: feature`, `type: fix`, `type: docs`, `type: internal`.
+
+Before your first pull request is merged, sign the [Contributor License Agreement](CLA.md) by commenting on the pull request when the CLA bot asks.
 
 ## License
 

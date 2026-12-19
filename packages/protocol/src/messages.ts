@@ -1,3 +1,7 @@
+import { ShareWorkClient, ShareWorkServer } from "./share-work.js";
+import { HostLinksClient, HostLinksServer } from "./host-links.js";
+import { SessionMoveClient, SessionMoveServer } from "./move.js";
+import { MachinePolicyClient, MachinePolicyServer } from "./machine-policy.js";
 import { Schema } from "effect";
 import { AgentSummary, Decision, PermissionRequest, TimelineItem } from "./timeline.js";
 import { Delegation, QueueEntry } from "./orchestrator.js";
@@ -6,6 +10,8 @@ import { Automation, AutomationDraft, Run } from "./automation.js";
 import { BoardClient, Ticket, TicketComment } from "./board.js";
 import { LaunchSpec, PhoneAccess, ProviderInfo } from "./launch.js";
 import { Local, LocalId } from "./locals.js";
+import { PortsClient, PortsServer } from "./ports.js";
+import { SimClient, SimServer } from "./sim.js";
 import { TerminalClient, TerminalServer } from "./terminal.js";
 import { WorkspaceClient, WorkspaceServer } from "./workspace.js";
 import { GitClient, GitServer } from "./git.js";
@@ -13,9 +19,12 @@ import { GhClient, GhServer } from "./gh.js";
 import { FsClient, FsServer } from "./fs.js";
 import { PushClient } from "./push.js";
 import { HostsClient, HostsServer } from "./hosts.js";
+import { BoatClient, BoatServer } from "./boat.js";
 import { CloudClient, CloudServer } from "./cloud.js";
 import { RegistryClient, RegistryServer } from "./registry.js";
-import { TeamClient, TeamServer } from "./teams.js";
+import { BotClient, BotServer } from "./bots.js";
+import { BotTasksClient, BotTasksServer } from "./bottasks.js";
+import { CheckpointClient, CheckpointServer } from "./checkpoint.js";
 
 export const ProjectListRequest = Schema.Struct({ type: Schema.Literal("project.list"), id: Schema.String });
 export const Worktree = Schema.Struct({ name: Schema.String, path: Schema.String, branch: Schema.String, isMain: Schema.Boolean, createdAt: Schema.optional(Schema.Number) });
@@ -47,6 +56,10 @@ export const Range = Schema.Struct({ min: Schema.Int, max: Schema.Int });
 export const Scope = Schema.Literal("observe", "drive", "approve", "spawn", "owner");
 
 export const ClientMessage = Schema.Union(
+ ...HostLinksClient,
+ ...MachinePolicyClient,
+ ...ShareWorkClient,
+ ...SessionMoveClient,
   Schema.Struct({
     type: Schema.Literal("hello"),
     id: Schema.String,
@@ -75,6 +88,26 @@ export const ClientMessage = Schema.Union(
     text: Schema.String,
     /** Wait for the turn to end instead of steering into it. */
     queue: Schema.optional(Schema.Boolean),
+    /** To a bot's Home chat only: the message it answers (pocketd writes its own `snippet`), and the files put with bot.attachment.put. */
+    replyTo: Schema.optional(Schema.Struct({ agentId: Schema.String, itemId: Schema.String, snippet: Schema.optional(Schema.String) })),
+    files: Schema.optional(Schema.Array(Schema.String)),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("agent.handoff.preview"),
+    id: Schema.String,
+    agentId: Schema.String,
+    provider: Schema.String,
+    model: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("agent.handoff"),
+    id: Schema.String,
+    agentId: Schema.String,
+    provider: Schema.String,
+    model: Schema.String,
+    text: Schema.String,
+    revision: Schema.String,
+    contextText: Schema.String,
   }),
   Schema.Struct({ type: Schema.Literal("agent.delegations"), id: Schema.String, agentId: Schema.String }),
   Schema.Struct({ type: Schema.Literal("queue.list"), id: Schema.String, agentId: Schema.String }),
@@ -108,6 +141,7 @@ export const ClientMessage = Schema.Union(
     server: Schema.optional(Schema.String),
   }),
   Schema.Struct({ type: Schema.Literal("agent.btw"), id: Schema.String, agentId: Schema.String, text: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("agent.suggest"), id: Schema.String, agentId: Schema.String }),
   Schema.Struct({ type: Schema.Literal("agent.remote_control"), id: Schema.String, agentId: Schema.String, enabled: Schema.Boolean }),
   Schema.Struct({
     type: Schema.Literal("agent.settings"),
@@ -120,6 +154,7 @@ export const ClientMessage = Schema.Union(
   }),
   Schema.Struct({ type: Schema.Literal("agent.pin"), id: Schema.String, agentId: Schema.String, pinned: Schema.Boolean }),
   Schema.Struct({ type: Schema.Literal("agent.retitle"), id: Schema.String, agentId: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("agent.rename"), id: Schema.String, agentId: Schema.String, title: Schema.String }),
   Schema.Struct({
     type: Schema.Literal("agent.view"),
     id: Schema.String,
@@ -181,6 +216,8 @@ export const ClientMessage = Schema.Union(
   Schema.Struct({ type: Schema.Literal("automation.run"), id: Schema.String, automationId: Schema.String }),
   ...BoardClient,
   ...TerminalClient,
+  ...PortsClient,
+  ...SimClient,
   ...WorkspaceClient,
   ...RegistryClient,
   ...GitClient,
@@ -188,8 +225,11 @@ export const ClientMessage = Schema.Union(
   ...FsClient,
   ...PushClient,
   ...HostsClient,
-  ...TeamClient,
+  ...BotClient,
+  ...BotTasksClient,
+  ...BoatClient,
   ...CloudClient,
+  ...CheckpointClient,
 );
 export type ClientMessage = typeof ClientMessage.Type;
 
@@ -199,6 +239,10 @@ export const HostState = Schema.Struct({ tailnet: Schema.Boolean, keepingAwake: 
 export type HostState = typeof HostState.Type;
 
 export const ServerMessage = Schema.Union(
+ ...MachinePolicyServer,
+ ...ShareWorkServer,
+ ...HostLinksServer,
+ ...SessionMoveServer,
   Schema.Struct({
     type: Schema.Literal("hello.ok"),
     id: Schema.String,
@@ -226,6 +270,23 @@ export const ServerMessage = Schema.Union(
   Schema.Struct({ type: Schema.Literal("agent.list"), id: Schema.optional(Schema.String), agents: Schema.Array(AgentSummary) }),
   Schema.Struct({ type: Schema.Literal("agent.update"), agent: AgentSummary }),
   AgentDelivery,
+  Schema.Struct({
+    type: Schema.Literal("agent.handoff.preview"),
+    id: Schema.String,
+    agentId: Schema.String,
+    preview: Schema.Struct({
+      revision: Schema.String,
+      context: Schema.String,
+      account: Schema.String,
+      resume: Schema.Boolean,
+      included: Schema.Number,
+      omitted: Schema.Number,
+      clipped: Schema.Number,
+      redacted: Schema.Number,
+      excluded: Schema.Number,
+      limit: Schema.Number,
+    }),
+  }),
   Schema.Struct({ type: Schema.Literal("agent.delegations"), id: Schema.String, agentId: Schema.String, items: Schema.Array(Delegation) }),
   Schema.Struct({ type: Schema.Literal("delegation.update"), agentId: Schema.String, delegation: Delegation }),
   Schema.Struct({
@@ -256,6 +317,7 @@ export const ServerMessage = Schema.Union(
     authUrl: Schema.optional(Schema.String),
   }),
   Schema.Struct({ type: Schema.Literal("agent.btw"), id: Schema.String, agentId: Schema.String, answer: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("agent.suggestion"), id: Schema.String, agentId: Schema.String, text: Schema.String }),
   Schema.Struct({ type: Schema.Literal("agent.remote_control"), id: Schema.String, agentId: Schema.String, url: Schema.optional(Schema.String) }),
   Schema.Struct({ type: Schema.Literal("agent.stream"), agentId: Schema.String, epoch: Schema.Number, item: TimelineItem }),
   Schema.Struct({
@@ -320,14 +382,19 @@ export const ServerMessage = Schema.Union(
   Schema.Struct({ type: Schema.Literal("board.comment.file"), id: Schema.String, name: Schema.NonEmptyString, fileData: Schema.String }),
   ProjectList,
   ...TerminalServer,
+  ...PortsServer,
+  ...SimServer,
   ...WorkspaceServer,
   ...RegistryServer,
   ...GitServer,
   ...GhServer,
   ...FsServer,
   ...HostsServer,
-  ...TeamServer,
+  ...BotServer,
+  ...BotTasksServer,
+  ...BoatServer,
   ...CloudServer,
+  ...CheckpointServer,
 );
 export type ServerMessage = typeof ServerMessage.Type;
 

@@ -70,11 +70,13 @@ impl Desktop {
         // Sent before the list replaces the store, which would otherwise undo a change not yet sent.
         self.publish_registry(cx);
         self.rehome_for(host);
+        self.store.hide_forgotten(host, &mut list);
         let pushed = host.map(|h| self.store.adopt_cached(h, &mut list)).unwrap_or_default();
         pushed.iter().for_each(|c| _ = self.send_change(c));
         let before = self.store.projects.clone();
         self.store.apply_registry(host, &list);
         self.registry.listed(host, self.store.registry(host));
+        self.store.restore_shared(host);
         self.save_soon(cx);
         if self.store.projects != before {
             self.refresh_git(cx);
@@ -109,11 +111,22 @@ impl Desktop {
     pub(crate) fn registry_connected(&mut self, host: Option<&str>) {
         if self.agents.registry_outdated(host) {
             self.registry.listed(host, self.store.registry(host));
+        } else if let Some(host) = host {
+            self.store.unsent_removals(host).iter().for_each(|c| _ = self.send_change(c));
+        }
+    }
+
+    /// Stops hiding what was deleted here once `host`'s project list, just applied, lacks it.
+    pub(crate) fn projects_listed(&mut self, host: &str, cx: &mut Context<Self>) {
+        let lists = |project: &str, tree: &str| Some(self.agents.projects.get(project)?.iter().any(|t| t.path == tree));
+        if self.store.settle_forgotten(host, lists) {
+            self.save_soon(cx);
         }
     }
 
     /// Sends each pocketd the changes to what it owns made here since it was last heard from.
     pub(crate) fn publish_registry(&mut self, cx: &mut Context<Self>) {
+        self.store.share_projects();
         for host in self.registry.machines() {
             let host = host.as_deref();
             let now = self.store.registry(host);

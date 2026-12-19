@@ -95,8 +95,8 @@ mod tests {
     use crate::contrast::{over, ratio};
     use crate::{
         ACCENT, ACCENT_LINK, CANVAS, DIFF_ADD_TEXT, DIFF_DEL_TEXT, FAILED, FAILED_TEXT, GOAL_TEXT, INDIGO, KEYS, MODIFIED, ON_PRIMARY, ON_TEXT, PAGE, POPOVER,
-        PRIMARY, SELECTION, SIDE, SUCCESS, SUCCESS_TEXT, SURFACE, SURFACE_SOLID, SURFACE_SUNKEN, TEXT, TEXT_2, TEXT_3, TEXT_BODY, Token, WAITING, WAITING_TEXT,
-        WHITE, WINDOW, WINDOW_SOLID, WORKING,
+        POPOVER_GLASS, PRIMARY, SELECTION, SIDE, SUCCESS, SUCCESS_TEXT, SURFACE, SURFACE_SOLID, SURFACE_SUNKEN, TEXT, TEXT_2, TEXT_3, TEXT_BODY, Token,
+        WAITING, WAITING_TEXT, WHITE, WINDOW, WINDOW_SOLID, WORKING,
     };
 
     const GRAPHITE_FILES: [(bool, &str); 2] =
@@ -228,6 +228,13 @@ mod tests {
             let exempt: &[&str] = if preset.theme.dark { &["white on failed", "white on waiting"] } else { &[] };
             let low: Vec<String> = low(&preset.theme).into_iter().filter(|pair| !exempt.contains(&pair.as_str())).collect();
             assert_eq!((preset.id, low), (preset.id, Vec::new()));
+        }
+    }
+
+    #[test]
+    fn dark_presets_tint_the_blur_behind_menus_and_sheets_as_much_as_graphite() {
+        for preset in presets().iter().filter(|p| p.theme.dark) {
+            assert_eq!(preset.theme.color(POPOVER_GLASS) & 0xff, POPOVER_GLASS.pick(true) & 0xff, "{}", preset.id);
         }
     }
 

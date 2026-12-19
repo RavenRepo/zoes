@@ -33,7 +33,7 @@ jobs:
         run: |
           files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, .previous_filename // empty')
           touched() { grep -qE "^(scripts/build-ghostty\.sh|\.github/workflows/ci\.yml)$|$1" <<< "$files" && echo true || echo false; }
-          echo "go=$(touched '^packages/pocketd/')" >> "$GITHUB_OUTPUT"
+          echo "go=$(touched '^(packages/pocketd/|scripts/sign-update/|scripts/go-test-shard\.sh$)')" >> "$GITHUB_OUTPUT"
           echo "pushrelay=$(touched '^(packages/pushrelay/|(tsconfig\.base\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.github/workflows/deploy-push\.yml)$)')" >> "$GITHUB_OUTPUT"
           # The protocol and iOS tests decode every golden frame pocketd writes.
           echo "protocol=$(touched '^((packages/protocol|packages/pocketd/internal/proto/testdata)/|(tsconfig\.base\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$)')" >> "$GITHUB_OUTPUT"
@@ -62,10 +62,8 @@ jobs:
           path: third_party/ghostty
           key: ghostty-${{ hashFiles('scripts/build-ghostty.sh') }}
 
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - uses: ./.github/actions/setup-zig
         if: steps.ghostty.outputs.cache-hit != 'true'
-        with:
-          version: 0.17.0
 
       - name: Ghostty
         run: scripts/build-ghostty.sh
@@ -83,15 +81,54 @@ jobs:
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
       - name: Test
-        working-directory: packages/pocketd
-        run: go test ./...
+        run: scripts/go-test-shard.sh unit
 
-  # Same runner as the Linux release in release-desktop.yml.
+      # What the Linux and Windows releases sign their update manifests with.
+      - name: Update signer
+        working-directory: scripts/sign-update
+        run: test -z "$(gofmt -l . | tee /dev/stderr)" && go vet ./... && go test ./...
+
+  # The e2e tests take ~16m in one process on macOS. Runners are too few to give parts a job each and have
+  # three cores, so two parts run at once on one (three starve timing tests). Outside the required go.
+  go-e2e:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/pocketd/go.mod
+          cache-dependency-path: packages/pocketd/go.sum
+
+      # internal/vt links libghostty through cgo.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: ghostty
+        with:
+          path: third_party/ghostty
+          key: ghostty-${{ hashFiles('scripts/build-ghostty.sh') }}
+
+      - uses: ./.github/actions/setup-zig
+        if: steps.ghostty.outputs.cache-hit != 'true'
+
+      - name: Ghostty
+        run: scripts/build-ghostty.sh
+
+      - name: Test
+        run: scripts/go-test-shard.sh 0 1 2
+
+  # Same runner as the Linux release in release-desktop.yml. Linux runners are plenty, so the test parts get a job each.
   go-linux:
     needs: changes
     if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [unit, 0, 1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -106,25 +143,24 @@ jobs:
           path: third_party/ghostty
           key: ghostty-${{ hashFiles('scripts/build-ghostty.sh') }}
 
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - uses: ./.github/actions/setup-zig
         if: hashFiles('third_party/ghostty/zig-out-linux-amd64/lib/libghostty-vt.a') == ''
-        with:
-          version: 0.17.0
 
       - name: Ghostty
         run: scripts/build-ghostty.sh linux-amd64
 
       - name: Vet
+        if: matrix.shard == 'unit'
         working-directory: packages/pocketd
         run: go vet ./...
 
       - name: Staticcheck
+        if: matrix.shard == 'unit'
         working-directory: packages/pocketd
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
       - name: Test
-        working-directory: packages/pocketd
-        run: go test ./...
+        run: scripts/go-test-shard.sh ${{ matrix.shard }} 3
 
   pushrelay:
     needs: changes
@@ -245,10 +281,8 @@ jobs:
           [ -f "$sources" ] || exit 0
           git ls-files -s | grep -Fxf "$sources" | cut -f2 | tr '\n' '\0' | xargs -0 touch -h -t 200001010000
 
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - uses: ./.github/actions/setup-zig
         if: steps.ghostty.outputs.cache-hit != 'true'
-        with:
-          version: 0.17.0
 
       - name: Ghostty
         run: scripts/build-ghostty.sh
@@ -264,6 +298,20 @@ jobs:
       - name: Test
         working-directory: packages/desktop
         run: cargo test --workspace
+
+      - name: Link the update helper
+        working-directory: packages/desktop
+        run: |
+          swiftc -parse-as-library -import-objc-header crates/update-scene/scene.h notch/Sources/ZoesUpdate/*.swift \
+            target/debug/libupdate_scene.a -framework Metal -framework QuartzCore -o "$RUNNER_TEMP/zoes-update"
+
+      # CEF's C++ wrapper builds with ninja, which the runner may lack.
+      - name: Chromium
+        working-directory: packages/desktop
+        run: |
+          command -v ninja >/dev/null || brew install ninja
+          cargo clippy -p web -p pocket --features pocket/cef --all-targets -- -D warnings
+          cargo test -p web --features cef
 
       # A cache this run saves must list the sources it was built from, not those of the cache it restored.
       - name: Sources
@@ -285,7 +333,7 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
             libxcb-randr0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxi-dev libxrandr-dev \
             libfontconfig-dev libfreetype-dev libvulkan-dev libssl-dev libasound2-dev libzstd-dev \
-            libdbus-1-dev libgbm-dev libegl-dev libdrm-dev
+            libdbus-1-dev libgbm-dev libegl-dev libdrm-dev ninja-build
           # draws_emoji_in_colour_rather_than_as_placeholder_boxes needs a colour emoji font.
           sudo apt-get install -y --no-install-recommends fonts-noto-color-emoji
 
@@ -315,10 +363,8 @@ jobs:
           [ -f "$sources" ] || exit 0
           git ls-files -s | grep -Fxf "$sources" | cut -f2 | tr '\n' '\0' | xargs -0 touch -h -t 200001010000
 
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - uses: ./.github/actions/setup-zig
         if: hashFiles('third_party/ghostty/zig-out-linux-amd64/lib/libghostty-vt.a') == ''
-        with:
-          version: 0.17.0
 
       - name: Ghostty
         run: scripts/build-ghostty.sh linux-amd64
@@ -334,3 +380,11 @@ jobs:
       - name: Test
         working-directory: packages/desktop
         run: cargo test --workspace
+
+      # The in-app browser's Chromium backend, which only the Linux release builds (the `cef` feature). CEF's build
+      # downloads its runtime; cmake and ninja build its C++ wrapper.
+      - name: Chromium
+        working-directory: packages/desktop
+        run: |
+          cargo clippy -p web --features cef --all-targets -- -D warnings
+          cargo test -p web --features cef
