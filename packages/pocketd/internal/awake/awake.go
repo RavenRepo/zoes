@@ -108,6 +108,11 @@ func (k *Keeper) Run(ctx context.Context, kick <-chan struct{}, busy func() bool
 		case <-kick:
 			settle(check())
 		case <-lost:
+			if !k.held {
+				// A child a Hold gave up on is gone, so the next Hold may go through: check
+				// again soon, not when the backoff its failures stretched runs out.
+				retry, wait = nil, retryFirst
+			}
 			linger = nil
 			set(false)
 			if retry == nil {

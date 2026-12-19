@@ -305,3 +305,23 @@ func TestKeeperKeepsRetryingWhileAWantedHoldKeepsFailing(t *testing.T) {
 		t.Fatalf("OnHeld %v, want [true]", got)
 	}
 }
+
+func TestKeeperChecksSoonOnceAChildAFailedHoldGaveUpOnIsGone(t *testing.T) {
+	r := start(t)
+	r.fail.Store(true)
+	r.set(true)
+	r.expect(t, "hold")
+	r.expect(t, "hold")
+	retry := r.retried(t, time.Second)
+	retry <- time.Now()
+	r.expect(t, "hold")
+	stale := r.retried(t, 2*time.Second)
+	// The child the failed Holds were stuck behind goes: the next check is a first wait away, and the stretched one is dead.
+	r.fail.Store(false)
+	r.lost <- struct{}{}
+	retry = r.retried(t, time.Second)
+	stale <- time.Now()
+	r.none(t)
+	retry <- time.Now()
+	r.expect(t, "hold")
+}
