@@ -108,7 +108,7 @@ func TestAFailedExecRestartsTheKeeperAndItHoldsAgain(t *testing.T) {
 	}
 
 	var order []string
-	handover, resume := overExec(ctx, k, kick, busy, stop,
+	handover, resume, _ := overExec(ctx, k, kick, busy, stop,
 		func() { order = append(order, "handover"); os.Remove(exe) },
 		func() { order = append(order, "resume") })
 	mon := host.NewMonitor()
@@ -201,7 +201,7 @@ func TestAnUpgradeWhoseKeeperCantLetGoStopsBeforeTheExec(t *testing.T) {
 
 	var order []string
 	// Removing the binary makes an exec, were one tried, fail instead of replacing the test.
-	handover, resume := overExec(ctx, k, kick, busy, stop,
+	handover, resume, _ := overExec(ctx, k, kick, busy, stop,
 		func() { order = append(order, "handover"); os.Remove(exe) },
 		func() { order = append(order, "resume") })
 	u := &upgrader{exe: exe, home: home, d: &daemon.Daemon{Terminals: terminal.NewManager(), Agents: agent.NewRegistry(hub.New())},

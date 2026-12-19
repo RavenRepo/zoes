@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,6 +93,60 @@ func TestStoppingTheKeeperReleasesItsHoldBeforeReturning(t *testing.T) {
 	case <-s.released:
 	default:
 		t.Fatal("stop returned before the hold was released")
+	}
+}
+
+type countSleeper struct{ released atomic.Int32 }
+
+func (s *countSleeper) Hold(context.Context, string) error { return nil }
+func (s *countSleeper) Release() error                     { s.released.Add(1); return nil }
+
+func TestAShutdownJoinsTheKeeperAFailedUpgradeResumed(t *testing.T) {
+	s := &countSleeper{}
+	held := make(chan bool, 4)
+	k := &awake.Keeper{S: s, Enabled: func() bool { return true }, Linger: func() time.Duration { return time.Hour },
+		After: time.After, OnHeld: func(on bool) { held <- on }}
+	kick := make(chan struct{}, 1)
+	busy := func() bool { return true }
+	ctx := context.Background()
+	handover, resume, join := overExec(ctx, k, kick, busy, keep(ctx, k, kick, busy), func() {}, func() {})
+	next := func(want bool) {
+		t.Helper()
+		select {
+		case on := <-held:
+			if on != want {
+				t.Fatalf("OnHeld %v, want %v", on, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no OnHeld %v", want)
+		}
+	}
+	kick <- struct{}{}
+	next(true)
+	if err := handover(); err != nil {
+		t.Fatal(err)
+	}
+	next(false)
+	resume() // as after an exec that failed
+	next(true)
+
+	if err := join(); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case on := <-held:
+		if on {
+			t.Fatal("OnHeld true, want the resumed keeper's hold let go")
+		}
+	default:
+		t.Fatal("join returned before the resumed keeper let go")
+	}
+	if got := s.released.Load(); got != 2 {
+		t.Fatalf("%d releases, want one per keeper", got)
+	}
+	if err := join(); err != nil { // a second join, as a deferred one after an explicit stop, returns at once
+		t.Fatal(err)
 	}
 }
 

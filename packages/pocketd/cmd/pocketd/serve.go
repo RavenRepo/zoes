@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -404,7 +405,8 @@ func serve(sock, handed string) error {
 	d.OnRestore = func(id string, ok bool, ms int64, outcome, reason string) {
 		evs.Emit(events.Event{Kind: "restore", Agent: id, OK: &ok, MS: ms, Outcome: outcome, Reason: reason})
 	}
-	handover, resume := overExec(ctx, keeper, kick, d.Agents.Busy, stopKeeper, o.handover, o.engine.Resume)
+	handover, resume, joinKeeper := overExec(ctx, keeper, kick, d.Agents.Busy, stopKeeper, o.handover, o.engine.Resume)
+	defer joinKeeper()
 	up := &upgrader{exe: exe, home: home, d: d, lock: held, starting: l.Starting, evs: evs, mon: mon, handover: handover, resume: resume, mcp: o.ln}
 	// Taken before restoring, so a binary swapped meanwhile still counts as a change.
 	var watch *selfWatch
@@ -957,30 +959,41 @@ func watchTailnet(ctx context.Context, phones func() *reach.Listener, mon *host.
 }
 
 // keep runs k until stop, which returns once k has released its hold, with Run's error.
+// Every call of stop, from any goroutine, waits for that and returns the same error.
 func keep(ctx context.Context, k *awake.Keeper, kick <-chan struct{}, busy func() bool) (stop func() error) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- k.Run(ctx, kick, busy) }()
-	return func() error {
+	return sync.OnceValue(func() error {
 		cancel()
 		return <-done
-	}
+	})
 }
 
 // overExec adds the keeper, run until stop, to an upgrade's handover and resume. It lets go
 // before the exec: on Linux its systemd-inhibit child would outlive it as a zombie the new
 // image never reaps, and the new image takes the hold again at its first kick. If the exec
 // fails, or the keeper couldn't let go and the upgrade stops before the exec, resume runs it
-// again and kicks it; it starts from any hold it couldn't let go.
-func overExec(ctx context.Context, k *awake.Keeper, kick chan struct{}, busy func() bool, stop func() error, handover, resume func()) (func() error, func()) {
-	return func() error { handover(); return stop() }, func() {
+// again and kicks it; it starts from any hold it couldn't let go. join stops whichever keeper
+// is current, so a shutdown gives a stopped or EOF-deaf helper its kill too: pocketd's exit
+// alone closes cat's stdin, which doesn't end one.
+func overExec(ctx context.Context, k *awake.Keeper, kick chan struct{}, busy func() bool, stop func() error, handover, resume func()) (_ func() error, _ func(), join func() error) {
+	var mu sync.Mutex // the upgrade swaps stop while a shutdown may join it
+	current := func() func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		return stop
+	}
+	return func() error { handover(); return current()() }, func() {
 		resume()
+		mu.Lock()
 		stop = keep(ctx, k, kick, busy)
+		mu.Unlock()
 		select {
 		case kick <- struct{}{}:
 		default:
 		}
-	}
+	}, func() error { return current()() }
 }
 
 // tick marks each minute pocketd is up while keeping the Mac awake; stats reads gaps as unreachable time.
