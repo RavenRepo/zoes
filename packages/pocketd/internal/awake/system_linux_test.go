@@ -26,6 +26,20 @@ func fakeInhibit(t *testing.T, script string) *Logind {
 	return &Logind{Path: path, lost: make(chan struct{}, 1)}
 }
 
+// q quotes a path for a stand-in's script, so a TMPDIR with spaces or quotes names the same file there.
+func q(path string) string { return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'" }
+
+// pidIn parses a pid a stand-in wrote, and fails the test on anything but a positive one:
+// a signal to pid 0 or -1 would hit the test's own process group, or every process it may signal.
+func pidIn(t *testing.T, s string) int {
+	t.Helper()
+	pid, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || pid <= 0 {
+		t.Fatalf("pid %q: want a positive number (%v)", s, err)
+	}
+	return pid
+}
+
 func quickly(t *testing.T) {
 	was := answerWithin
 	answerWithin = 200 * time.Millisecond
@@ -56,7 +70,7 @@ func TestLogindHoldsThenReleases(t *testing.T) {
 
 func TestLogindBlocksIdleOnlyWhenSleepIsRefusedAndSaysSoOnce(t *testing.T) {
 	asked := filepath.Join(t.TempDir(), "asked")
-	s := fakeInhibit(t, `echo "$1" >> `+asked+`
+	s := fakeInhibit(t, `echo "$1" >> `+q(asked)+`
 case "$1" in --what=sleep:idle) echo "Failed to inhibit: Interactive authentication required." >&2; exit 1;; esac
 `+grant)
 	out := logs(t)
@@ -93,7 +107,7 @@ func TestLogindHoldGivesUpWhenLogindNeverAnswers(t *testing.T) {
 	quickly(t)
 	logs(t)
 	asked := filepath.Join(t.TempDir(), "asked")
-	s := fakeInhibit(t, `echo "$1" >> `+asked+`; exec sleep 60`)
+	s := fakeInhibit(t, `echo "$1" >> `+q(asked)+`; exec sleep 60`)
 	start := time.Now()
 	if err := s.Hold(context.Background(), "pocketd test"); err == nil || !strings.Contains(err.Error(), "i/o timeout") {
 		t.Fatalf("err %v, want a timeout", err)
@@ -110,12 +124,12 @@ func TestLogindHoldGivesUpWhenLogindNeverAnswers(t *testing.T) {
 
 func TestLogindReportsTheChildDyingWhileHeld(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	s := fakeInhibit(t, `echo $$ > `+pidFile+`; `+grant)
+	s := fakeInhibit(t, `echo $$ > `+q(pidFile)+`; `+grant)
 	if err := s.Hold(context.Background(), "pocketd test"); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(pidFile)
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+	pid := pidIn(t, string(raw))
 	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
@@ -158,16 +172,16 @@ func TestLogindReleaseKillsAndReapsAChildThatWontExit(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			pidFile := filepath.Join(t.TempDir(), "pid")
-			s := fakeInhibit(t, `echo $$ > `+pidFile+`; `+tc.script)
+			s := fakeInhibit(t, `echo $$ > `+q(pidFile)+`; `+tc.script)
 			if err := s.Hold(context.Background(), "pocketd test"); err != nil {
 				t.Fatal(err)
 			}
 			raw, _ := os.ReadFile(pidFile)
-			pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+			pid := pidIn(t, string(raw))
 			if tc.stop {
 				kids, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/task/" + strconv.Itoa(pid) + "/children")
 				for _, kid := range strings.Fields(string(kids)) {
-					cat, _ := strconv.Atoi(kid)
+					cat := pidIn(t, kid)
 					syscall.Kill(cat, syscall.SIGSTOP)
 					t.Cleanup(func() { syscall.Kill(cat, syscall.SIGKILL) })
 				}
@@ -195,7 +209,7 @@ func TestLogindReleaseKillsAndReapsAChildThatWontExit(t *testing.T) {
 func TestAKeeperOverAHelperThatDiesAtOnceRetriesWithoutAStorm(t *testing.T) {
 	count := filepath.Join(t.TempDir(), "count")
 	// Granted, echoes the byte, then exits: the inhibitor dies as soon as it is held.
-	s := fakeInhibit(t, `echo start >> `+count+`; head -c 1`)
+	s := fakeInhibit(t, `echo start >> `+q(count)+`; head -c 1`)
 	k := &Keeper{S: s, Enabled: func() bool { return true }, Linger: func() time.Duration { return time.Hour }, After: time.After}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -227,8 +241,11 @@ func missKills(t *testing.T, pids string) (hit func()) {
 		killChild = (*os.Process).Kill
 		raw, _ := os.ReadFile(pids)
 		for _, f := range strings.Fields(string(raw)) {
-			pid, _ := strconv.Atoi(f)
-			syscall.Kill(pid, syscall.SIGKILL)
+			if pid, err := strconv.Atoi(f); err != nil || pid <= 0 {
+				t.Errorf("not killing pid %q: want a positive number (%v)", f, err)
+			} else {
+				syscall.Kill(pid, syscall.SIGKILL)
+			}
 		}
 	})
 	return func() { miss.Store(false) }
@@ -239,7 +256,7 @@ func TestLogindHoldReturnsWhenTheChildItKilledIsNeverReaped(t *testing.T) {
 	logs(t)
 	pids := filepath.Join(t.TempDir(), "pids")
 	// Never answers, so Hold kills it.
-	s := fakeInhibit(t, `echo $$ >> `+pids+`; exec sleep 10`)
+	s := fakeInhibit(t, `echo $$ >> `+q(pids)+`; exec sleep 10`)
 	missKills(t, pids)
 	start := time.Now()
 	err := s.Hold(context.Background(), "pocketd test")
@@ -255,7 +272,7 @@ func TestLogindReleaseReturnsWhenTheChildItKilledIsNeverReaped(t *testing.T) {
 	quickly(t)
 	pids := filepath.Join(t.TempDir(), "pids")
 	// Granted, then ignores the closed stdin, so Release kills it.
-	s := fakeInhibit(t, `echo $$ >> `+pids+`; head -c 1; exec sleep 10`)
+	s := fakeInhibit(t, `echo $$ >> `+q(pids)+`; head -c 1; exec sleep 10`)
 	if err := s.Hold(context.Background(), "pocketd test"); err != nil {
 		t.Fatal(err)
 	}
@@ -276,8 +293,7 @@ func helpers(t *testing.T, pids string) []int {
 	raw, _ := os.ReadFile(pids)
 	var got []int
 	for _, f := range strings.Fields(string(raw)) {
-		pid, _ := strconv.Atoi(f)
-		got = append(got, pid)
+		got = append(got, pidIn(t, f))
 	}
 	return got
 }
@@ -289,7 +305,7 @@ func TestLogindKeepsAChildItCouldntReapAndStartsNoOtherUntilItGoes(t *testing.T)
 	logs(t)
 	pids := filepath.Join(t.TempDir(), "pids")
 	// Granted, then ignores the closed stdin, so Release kills it.
-	s := fakeInhibit(t, `echo $$ >> `+pids+`; head -c 1; exec sleep 10`)
+	s := fakeInhibit(t, `echo $$ >> `+q(pids)+`; head -c 1; exec sleep 10`)
 	if err := s.Hold(context.Background(), "pocketd test"); err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +359,7 @@ func TestAKeeperWhoseReleaseGaveUpSaysTheHoldIsGoneOnceTheChildIs(t *testing.T) 
 	quickly(t)
 	logs(t)
 	pids := filepath.Join(t.TempDir(), "pids")
-	s := fakeInhibit(t, `echo $$ >> `+pids+`; head -c 1; exec sleep 10`)
+	s := fakeInhibit(t, `echo $$ >> `+q(pids)+`; head -c 1; exec sleep 10`)
 	var busy atomic.Bool
 	busy.Store(true)
 	held := make(chan bool, 4)
@@ -387,7 +403,7 @@ func TestARunAfterOneThatCouldntLetGoSaysTheHoldIsGoneOnceBeforeTakingItAgain(t 
 	quickly(t)
 	logs(t)
 	pids := filepath.Join(t.TempDir(), "pids")
-	s := fakeInhibit(t, `echo $$ >> `+pids+`; head -c 1; exec sleep 10`)
+	s := fakeInhibit(t, `echo $$ >> `+q(pids)+`; head -c 1; exec sleep 10`)
 	held := make(chan bool, 8)
 	k := &Keeper{S: s, Enabled: func() bool { return true }, Linger: func() time.Duration { return time.Hour },
 		After: time.After, OnHeld: func(on bool) { held <- on }}
@@ -443,12 +459,12 @@ func TestARunAfterOneThatCouldntLetGoSaysTheHoldIsGoneOnceBeforeTakingItAgain(t 
 // Lost; the Run that follows (after a failed exec) must keep the hold it takes.
 func TestALossAsTheKeeperStopsDoesntDropTheNextRunsHold(t *testing.T) {
 	pids := filepath.Join(t.TempDir(), "pids")
-	s := fakeInhibit(t, `echo $$ >> `+pids+`; `+grant)
+	s := fakeInhibit(t, `echo $$ >> `+q(pids)+`; `+grant)
 	if err := s.Hold(context.Background(), "pocketd test"); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(pids)
-	first, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+	first := pidIn(t, string(raw))
 	syscall.Kill(first, syscall.SIGKILL)
 	for deadline := time.Now().Add(5 * time.Second); len(s.lost) == 0; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -489,7 +505,7 @@ func TestLogindStartsNoHelperBesideARefusedOneItCouldntReap(t *testing.T) {
 	dir := t.TempDir()
 	pids, ok := filepath.Join(dir, "pids"), filepath.Join(dir, "ok")
 	// Never answers until ok exists.
-	s := fakeInhibit(t, `echo $$ >> `+pids+`; [ -e `+ok+` ] || exec sleep 10; `+grant)
+	s := fakeInhibit(t, `echo $$ >> `+q(pids)+`; [ -e `+q(ok)+` ] || exec sleep 10; `+grant)
 	hit := missKills(t, pids)
 	for range 2 {
 		if err := s.Hold(context.Background(), "pocketd test"); err == nil {
@@ -523,7 +539,7 @@ func TestLogindStartsNoHelperBesideARefusedOneItCouldntReap(t *testing.T) {
 func TestAnswersReturnsByItsDeadlineEvenWhenTheKillMisses(t *testing.T) {
 	quickly(t)
 	pids := filepath.Join(t.TempDir(), "pids")
-	s := fakeInhibit(t, `echo $$ >> `+pids+`; exec sleep 10`)
+	s := fakeInhibit(t, `echo $$ >> `+q(pids)+`; exec sleep 10`)
 	missKills(t, pids)
 	start := time.Now()
 	if answers(s.Path) {
@@ -550,7 +566,7 @@ func TestStoppingAKeeperEndsTheHoldItIsWaitingOn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			pids := filepath.Join(t.TempDir(), "pids")
-			s := fakeInhibit(t, `echo $$ >> `+pids+`; `+tc.script)
+			s := fakeInhibit(t, `echo $$ >> `+q(pids)+`; `+tc.script)
 			k := &Keeper{S: s, Enabled: func() bool { return true }, Linger: func() time.Duration { return time.Hour }, After: time.After}
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
@@ -587,7 +603,7 @@ func TestAHoldCancelledBesideAChildNotReapedYetStartsNone(t *testing.T) {
 	quickly(t)
 	logs(t)
 	pids := filepath.Join(t.TempDir(), "pids")
-	s := fakeInhibit(t, `echo $$ >> `+pids+`; exec sleep 10`)
+	s := fakeInhibit(t, `echo $$ >> `+q(pids)+`; exec sleep 10`)
 	hit := missKills(t, pids)
 	if err := s.Hold(context.Background(), "pocketd test"); err == nil {
 		t.Fatal("held with no answer")
@@ -624,7 +640,7 @@ func TestStoppingAKeeperSaysSoWhileAChildItGaveUpOnIsntReaped(t *testing.T) {
 	quickly(t)
 	logs(t)
 	pids := filepath.Join(t.TempDir(), "pids")
-	s := fakeInhibit(t, `echo $$ >> `+pids+`; exec sleep 10`)
+	s := fakeInhibit(t, `echo $$ >> `+q(pids)+`; exec sleep 10`)
 	missKills(t, pids)
 	k := &Keeper{S: s, Enabled: func() bool { return true }, Linger: func() time.Duration { return time.Hour }, After: time.After}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -671,7 +687,7 @@ func TestAGrantThatRacesAStopLosesToItAndItsCallbackIsDoneFirst(t *testing.T) {
 		return f.SetReadDeadline(d)
 	}
 	t.Cleanup(func() { setDeadline = (*os.File).SetReadDeadline })
-	s := &spy{Sleeper: fakeInhibit(t, `echo $$ >> `+pids+`; `+grant), done: finished.Load}
+	s := &spy{Sleeper: fakeInhibit(t, `echo $$ >> `+q(pids)+`; `+grant), done: finished.Load}
 	var held []bool
 	k := &Keeper{S: s, Enabled: func() bool { return true }, Linger: func() time.Duration { return time.Hour }, After: time.After,
 		OnHeld: func(on bool) { held = append(held, on) }}
