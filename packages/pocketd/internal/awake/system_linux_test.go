@@ -165,6 +165,33 @@ func TestLogindReportsTheChildDyingWhileHeld(t *testing.T) {
 	}
 }
 
+func TestLogindHoldTakesANewHoldOnceTheHeldChildDied(t *testing.T) {
+	pids := filepath.Join(t.TempDir(), "pids")
+	s := fakeInhibit(t, `echo $$ >> `+q(pids)+`; `+grant)
+	if err := s.Hold(context.Background(), "pocketd test"); err != nil {
+		t.Fatal(err)
+	}
+	first := helpers(t, pids)[0]
+	if err := syscall.Kill(first, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.Lost():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the child died and nothing said so")
+	}
+	// No Release in between: Hold itself must see the hold is gone.
+	if err := s.Hold(context.Background(), "pocketd test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := helpers(t, pids); len(got) != 2 {
+		t.Fatalf("helpers %v, want a new one beside the dead %d", got, first)
+	}
+	if err := s.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // sigstop stops pid and waits until /proc shows it stopped, so a test of a stopped child tests one.
 func sigstop(t *testing.T, pid int) {
 	t.Helper()

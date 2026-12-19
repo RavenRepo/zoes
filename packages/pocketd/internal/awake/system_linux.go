@@ -76,8 +76,12 @@ func (s *Logind) Lost() <-chan struct{} { return s.lost }
 // that timed out would most likely time out again.
 func (s *Logind) Hold(ctx context.Context, reason string) error {
 	if s.h != nil {
-		if !s.h.unreaped {
-			return nil
+		select {
+		case <-s.h.done: // it died while held: let it go and ask for a new one
+		default:
+			if !s.h.unreaped {
+				return nil
+			}
 		}
 		// One given up on before isn't reaped yet: none starts beside it until it is.
 		if err := s.let(0); err != nil {
