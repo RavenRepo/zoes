@@ -92,14 +92,19 @@ func TestLogindHoldFailsWhenLogindRefusesEverything(t *testing.T) {
 func TestLogindHoldGivesUpWhenLogindNeverAnswers(t *testing.T) {
 	quickly(t)
 	logs(t)
-	s := fakeInhibit(t, "exec sleep 60")
+	asked := filepath.Join(t.TempDir(), "asked")
+	s := fakeInhibit(t, `echo "$1" >> `+asked+`; exec sleep 60`)
 	start := time.Now()
 	if err := s.Hold(context.Background(), "pocketd test"); err == nil || !strings.Contains(err.Error(), "i/o timeout") {
 		t.Fatalf("err %v, want a timeout", err)
 	}
-	// Two attempts, sleep:idle then idle; each child is killed and reaped before Hold returns.
+	// The child is killed and reaped before Hold returns.
 	if took := time.Since(start); took > 3*time.Second {
 		t.Fatalf("took %s", took)
+	}
+	// A timeout isn't a refusal, so Hold doesn't settle for idle only.
+	if got, _ := os.ReadFile(asked); string(got) != "--what=sleep:idle\n" {
+		t.Fatalf("asked %q, want sleep:idle only", got)
 	}
 }
 

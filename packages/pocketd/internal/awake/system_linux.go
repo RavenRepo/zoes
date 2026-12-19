@@ -72,7 +72,8 @@ func (s *Logind) Lost() <-chan struct{} { return s.lost }
 
 // Hold blocks sleep and idle. polkit lets a process outside an active local session
 // (a lingering user service with nobody at the console) block idle only, so Hold
-// falls back to that and says so once.
+// falls back to that and says so once. Only a refusal falls back: a wait on logind
+// that timed out would most likely time out again.
 func (s *Logind) Hold(ctx context.Context, reason string) error {
 	if s.h != nil {
 		if !s.h.unreaped {
@@ -84,7 +85,7 @@ func (s *Logind) Hold(ctx context.Context, reason string) error {
 		}
 	}
 	err := s.start(ctx, "sleep:idle", reason)
-	if err == nil || s.h != nil || ctx.Err() != nil { // s.h: the refused child isn't reaped yet
+	if !errors.As(err, new(refusal)) || ctx.Err() != nil { // a refusal's child is reaped already
 		return err
 	}
 	if !s.warned {
@@ -152,10 +153,19 @@ func (s *Logind) start(ctx context.Context, what, reason string) error {
 			return fmt.Errorf("systemd-inhibit --what=%s: %v; %v", what, err, kerr)
 		}
 		why := cmp.Or(strings.TrimSpace(stderr.String()), err.Error())
-		return fmt.Errorf("systemd-inhibit --what=%s: %s (%v)", what, why, h.exit)
+		err = fmt.Errorf("systemd-inhibit --what=%s: %s (%v)", what, why, h.exit)
+		var exit *exec.ExitError
+		if errors.As(h.exit, &exit) && exit.Exited() {
+			return refusal{err}
+		}
+		return err
 	}
 	return nil
 }
+
+// refusal is a start that systemd-inhibit turned down itself, exiting with a status rather
+// than to a kill, so asking logind for less may still be granted.
+type refusal struct{ error }
 
 // Release closes cat's stdin, which ends it and so the inhibitor. A child that is
 // stopped or ignores EOF gets answerWithin, then is killed (see let).
