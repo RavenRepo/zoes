@@ -122,6 +122,22 @@ func TestLogindHoldGivesUpWhenLogindNeverAnswers(t *testing.T) {
 	}
 }
 
+func TestLogindHoldThatTimedOutIsNoRefusalEvenIfTheChildThenExitsWithAStatus(t *testing.T) {
+	quickly(t)
+	logs(t)
+	dir := t.TempDir()
+	asked, pids := filepath.Join(dir, "asked"), filepath.Join(dir, "pids")
+	// Answers past answerWithin, with a status. The kill misses, so the exit is its own, as when it beats the kill.
+	s := fakeInhibit(t, `echo $$ >> `+q(pids)+`; echo "$1" >> `+q(asked)+`; sleep 0.3; exit 1`)
+	missKills(t, pids)
+	if err := s.Hold(context.Background(), "pocketd test"); err == nil || !strings.Contains(err.Error(), "i/o timeout") {
+		t.Fatalf("err %v, want a timeout", err)
+	}
+	if got, _ := os.ReadFile(asked); string(got) != "--what=sleep:idle\n" {
+		t.Fatalf("asked %q, want sleep:idle only", got)
+	}
+}
+
 func TestLogindReportsTheChildDyingWhileHeld(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	s := fakeInhibit(t, `echo $$ > `+q(pidFile)+`; `+grant)

@@ -105,15 +105,25 @@ func (s *Logind) start(ctx context.Context, what, reason string) error {
 	cmd.Stderr = &stderr
 	// A grandchild still holding stderr mustn't keep Wait, and so the reaper, from returning once the child exits.
 	cmd.WaitDelay = answerWithin
-	in, err := cmd.StdinPipe()
+	// Our own pipes, not StdinPipe and StdoutPipe: the reaper's Wait would close StdoutPipe's read
+	// end under the read below, and a failed setup would leave the other's ends to the finalizer.
+	inR, in, err := os.Pipe()
 	if err != nil {
 		return err
 	}
-	out, err := cmd.StdoutPipe()
+	out, outW, err := os.Pipe()
 	if err != nil {
+		inR.Close()
+		in.Close()
 		return err
 	}
-	if err := cmd.Start(); err != nil {
+	defer out.Close() // the grant's byte is all start reads
+	cmd.Stdin, cmd.Stdout = inR, outW
+	err = cmd.Start()
+	inR.Close() // the child has its own copies
+	outW.Close()
+	if err != nil {
+		in.Close()
 		return err
 	}
 	h := &helper{in: in, proc: cmd.Process, done: make(chan struct{})}
@@ -131,19 +141,23 @@ func (s *Logind) start(ctx context.Context, what, reason string) error {
 	}()
 	s.h = h
 	// systemd-inhibit starts cat only once logind grants the inhibitor, so an echoed byte confirms it.
-	if _, err = in.Write([]byte{'\n'}); err == nil {
-		f := out.(*os.File)
-		setDeadline(f, time.Now().Add(answerWithin))
+	_, err = in.Write([]byte{'\n'})
+	if err == nil {
+		// os.Pipe's ends take deadlines; one that didn't must fail here, not leave the read unbounded.
+		err = setDeadline(out, time.Now().Add(answerWithin))
+	}
+	if err == nil {
 		fired := make(chan struct{})
 		stop := context.AfterFunc(ctx, func() {
 			defer close(fired)
-			setDeadline(f, time.Now()) // a cancel ends the wait at once
+			setDeadline(out, time.Now()) // a cancel ends the wait at once
 		})
-		_, err = f.Read(make([]byte, 1))
+		_, err = out.Read(make([]byte, 1))
 		if !stop() {
-			<-fired // so the callback can't touch f once start returns
+			<-fired // so the callback can't touch out once start returns
 		}
 	}
+	timedOut := errors.Is(err, os.ErrDeadlineExceeded)
 	if cerr := ctx.Err(); cerr != nil {
 		err = cerr // a cancel wins over a grant that raced it
 	}
@@ -155,7 +169,7 @@ func (s *Logind) start(ctx context.Context, what, reason string) error {
 		why := cmp.Or(strings.TrimSpace(stderr.String()), err.Error())
 		err = fmt.Errorf("systemd-inhibit --what=%s: %s (%v)", what, why, h.exit)
 		var exit *exec.ExitError
-		if errors.As(h.exit, &exit) && exit.Exited() {
+		if !timedOut && errors.As(h.exit, &exit) && exit.Exited() {
 			return refusal{err}
 		}
 		return err
@@ -163,8 +177,9 @@ func (s *Logind) start(ctx context.Context, what, reason string) error {
 	return nil
 }
 
-// refusal is a start that systemd-inhibit turned down itself, exiting with a status rather
-// than to a kill, so asking logind for less may still be granted.
+// refusal is a start that systemd-inhibit turned down itself before answerWithin, exiting with
+// a status rather than to a kill, so asking logind for less may still be granted. A wait that
+// timed out is never one, even if the child exits with a status before let kills it.
 type refusal struct{ error }
 
 // Release closes cat's stdin, which ends it and so the inhibitor. A child that is
