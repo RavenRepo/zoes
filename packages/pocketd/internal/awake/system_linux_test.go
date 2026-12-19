@@ -165,6 +165,24 @@ func TestLogindReportsTheChildDyingWhileHeld(t *testing.T) {
 	}
 }
 
+// sigstop stops pid and waits until /proc shows it stopped, so a test of a stopped child tests one.
+func sigstop(t *testing.T, pid int) {
+	t.Helper()
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		stat, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		// The state is the field after the command name, which is in parentheses.
+		if i := bytes.LastIndexByte(stat, ')'); i > 0 && len(stat) > i+2 && stat[i+2] == 'T' {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d isn't stopped: %q", pid, stat)
+		}
+	}
+}
+
 func TestAnswersGivesUpOnAWedgedBus(t *testing.T) {
 	quickly(t)
 	for script, want := range map[string]bool{"exit 0": true, "exit 1": false, "exec sleep 60": false} {
@@ -195,13 +213,16 @@ func TestLogindReleaseKillsAndReapsAChildThatWontExit(t *testing.T) {
 			raw, _ := os.ReadFile(pidFile)
 			pid := pidIn(t, string(raw))
 			if tc.stop {
-				kids, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/task/" + strconv.Itoa(pid) + "/children")
+				kids, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/task/" + strconv.Itoa(pid) + "/children")
+				if len(strings.Fields(string(kids))) == 0 {
+					t.Fatalf("no cat under the stand-in %d to stop (%v)", pid, err)
+				}
 				for _, kid := range strings.Fields(string(kids)) {
 					cat := pidIn(t, kid)
-					syscall.Kill(cat, syscall.SIGSTOP)
 					t.Cleanup(func() { syscall.Kill(cat, syscall.SIGKILL) })
+					sigstop(t, cat)
 				}
-				syscall.Kill(pid, syscall.SIGSTOP)
+				sigstop(t, pid)
 			}
 			start := time.Now()
 			if err := s.Release(); err != nil {

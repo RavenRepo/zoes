@@ -191,17 +191,33 @@ func (r *rig) retried(t *testing.T, want time.Duration) chan time.Time {
 	return nil
 }
 
+// said waits for Run's next OnHeld and checks it.
+func (r *rig) said(t *testing.T, want bool) {
+	t.Helper()
+	select {
+	case got := <-r.held:
+		if got != want {
+			t.Fatalf("OnHeld %v, want %v", got, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no OnHeld %v", want)
+	}
+}
+
 func TestKeeperBacksOffWhileTheHoldKeepsBeingLost(t *testing.T) {
 	r := start(t)
 	r.set(true)
 	r.expect(t, "hold")
+	r.said(t, true)
 	for _, wait := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute} {
 		r.lost <- struct{}{}
 		r.expect(t, "release")
+		r.said(t, false)
 		retry := r.retried(t, wait)
 		r.none(t)
 		retry <- time.Now()
 		r.expect(t, "hold")
+		r.said(t, true) // taken as it comes, or the 17 reports would fill r.held and block Run on the last
 	}
 }
 
