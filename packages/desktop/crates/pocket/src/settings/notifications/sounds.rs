@@ -6,6 +6,7 @@ use crate::settings::catalog::Setting;
 use crate::settings::dropdown::{Choice as Pick, Row, dropdown, picks};
 use crate::settings::toasts::{Toast, Undo};
 use crate::settings::{Settings, SettingsEvent, action, deferred::with_window, group, row};
+use crate::util::TrashItem;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
 use store::{Sound, Sounds, Store};
@@ -221,7 +222,7 @@ fn bring_back(sounds: &mut Sounds, path: &str, held: Held) {
 
 /// Moves the file at `path` to the Trash if it is one the app copied into `dir`: where it landed, `None` when it isn't ours
 /// or is already gone, `Err` when the Trash refused it.
-fn trash_file(dir: &Path, path: &str) -> Result<Option<PathBuf>, ()> {
+fn trash_file(dir: &Path, path: &str) -> Result<Option<TrashItem>, ()> {
     let path = Path::new(path);
     if !path.starts_with(dir) {
         return Ok(None);
@@ -231,7 +232,7 @@ fn trash_file(dir: &Path, path: &str) -> Result<Option<PathBuf>, ()> {
 
 impl Desktop {
     /// Brings a sound back from the Trash, unless something took its file's name meanwhile.
-    fn restore_sound(&mut self, path: String, trashed: Option<PathBuf>, held: Held, cx: &mut Context<Self>) {
+    fn restore_sound(&mut self, path: String, trashed: Option<TrashItem>, held: Held, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let from = PathBuf::from(&path);
             let restored = match trashed {
@@ -391,9 +392,9 @@ mod tests {
         let (dir, elsewhere) = (temp_dir("trash-own"), temp_dir("trash-other"));
         let theirs = elsewhere.join("a.mp3");
         std::fs::write(&theirs, b"a").unwrap();
-        assert_eq!(trash_file(&dir, &theirs.to_string_lossy()), Ok(None));
+        assert!(matches!(trash_file(&dir, &theirs.to_string_lossy()), Ok(None)));
         assert!(theirs.exists(), "a file outside the folder is left alone");
-        assert_eq!(trash_file(&dir, &dir.join("gone.mp3").to_string_lossy()), Ok(None));
+        assert!(matches!(trash_file(&dir, &dir.join("gone.mp3").to_string_lossy()), Ok(None)));
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&elsewhere).unwrap();
     }

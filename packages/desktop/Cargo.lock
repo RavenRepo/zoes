@@ -5818,6 +5818,7 @@ dependencies = [
  "qrcode",
  "resvg 0.46.0",
  "rquickjs",
+ "rustix",
  "search",
  "serde_json",
  "store",
