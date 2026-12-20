@@ -193,8 +193,9 @@ impl Settings {
                 let Ok(landed) = moved else { return cx.emit(SettingsEvent::Error(format!("Couldn\u{2019}t move {name} to the Trash"))) };
                 let gone = path.clone();
                 s.write(None, cx, move |s, _| s.sounds.remove(&gone));
+                let message = if landed.is_some() { format!("Moved {name} to the Trash") } else { format!("Removed {name} from custom audio") };
                 let undo = Undo::new(move |d, _, cx| d.restore_sound(path.clone(), landed.clone(), held, cx));
-                s.toast(Toast::undo(format!("Moved {name} to the Trash"), undo), cx);
+                s.toast(Toast::undo(message, undo), cx);
             })
             .ok();
         })
