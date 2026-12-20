@@ -62,12 +62,7 @@ pub fn restore(trashed: &TrashItem, to: &Path) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
-        use std::os::unix::fs::MetadataExt;
-        let original = trashed.original.as_ref().ok_or(ErrorKind::NotFound)?.metadata()?;
-        let current = trashed.path.symlink_metadata()?;
-        if (current.dev(), current.ino()) != (original.dev(), original.ino()) {
-            return Err(ErrorKind::NotFound.into());
-        }
+        trashed.check_original()?;
         renameat_with(CWD, &trashed.path, CWD, to, RenameFlags::NOREPLACE).map_err(Into::into)
     }
     #[cfg(not(target_os = "linux"))]

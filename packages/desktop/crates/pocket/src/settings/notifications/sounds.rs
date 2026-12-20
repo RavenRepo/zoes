@@ -224,7 +224,16 @@ fn bring_back(sounds: &mut Sounds, path: &str, held: Held) {
 /// or is already gone, `Err` when the Trash refused it.
 fn trash_file(dir: &Path, path: &str) -> Result<Option<TrashItem>, ()> {
     let path = Path::new(path);
-    if !path.starts_with(dir) {
+    if path.parent() != Some(dir) || dir.is_symlink() || !playable(path) || !path.is_file() {
+        return Ok(None);
+    }
+    // Older imports stored a lossy name even when the copy on disk kept its original bytes.
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|n| n.contains(char::REPLACEMENT_CHARACTER))
+        && std::fs::read_dir(dir).map_err(|_| ())?.flatten().any(|entry| {
+            let file = entry.file_name();
+            file != name && file.to_string_lossy() == name
+        })
+    {
         return Ok(None);
     }
     crate::util::trash_for_undo(path)
@@ -321,6 +330,7 @@ mod tests {
         assert_eq!(copy_into(&sounds, vec![dir.join(name)]), [Err("tone-�.wav".into())]);
         assert!(!sounds.join(name).exists());
         std::fs::write(sounds.join(name), "occupied").unwrap();
+        assert!(matches!(trash_file(&sounds, &other.to_string_lossy()), Ok(None)));
         assert_eq!(copy_into(&sounds, vec![dir.join(name)]), [Err("tone-�.wav".into())]);
         assert_eq!(std::fs::read_to_string(other).unwrap(), "old");
         std::fs::remove_dir_all(dir).unwrap();
@@ -393,6 +403,8 @@ mod tests {
         let theirs = elsewhere.join("a.mp3");
         std::fs::write(&theirs, b"a").unwrap();
         assert!(matches!(trash_file(&dir, &theirs.to_string_lossy()), Ok(None)));
+        let escaped = dir.join("..").join(elsewhere.file_name().unwrap()).join("a.mp3");
+        assert!(matches!(trash_file(&dir, &escaped.to_string_lossy()), Ok(None)));
         assert!(theirs.exists(), "a file outside the folder is left alone");
         assert!(matches!(trash_file(&dir, &dir.join("gone.mp3").to_string_lossy()), Ok(None)));
         std::fs::remove_dir_all(&dir).unwrap();

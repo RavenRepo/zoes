@@ -92,6 +92,20 @@ pub struct TrashItem {
     pub original: Option<std::sync::Arc<std::fs::File>>,
 }
 
+#[cfg(target_os = "linux")]
+impl TrashItem {
+    pub fn check_original(&self) -> std::io::Result<()> {
+        use std::io::ErrorKind;
+        use std::os::unix::fs::MetadataExt;
+        let original = self.original.as_ref().ok_or(ErrorKind::NotFound)?.metadata()?;
+        let current = self.path.symlink_metadata()?;
+        if (current.dev(), current.ino()) != (original.dev(), original.ino()) {
+            return Err(ErrorKind::NotFound.into());
+        }
+        Ok(())
+    }
+}
+
 /// Returns the Trash item for Undo, `None` if already gone, or `Err` if the move couldn't be confirmed.
 pub fn trash_for_undo(path: &Path) -> Result<Option<TrashItem>, ()> {
     if !path.exists() {
@@ -124,7 +138,9 @@ pub fn trash(path: &Path) -> Option<TrashItem> {
         // Keep the inode alive until Undo expires, even if the Trash is emptied and the name reused.
         let original = open(path, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).ok()?;
         let path = daemon::trash_at(&daemon::sock_path(), path)?;
-        Some(TrashItem { path, original: Some(std::sync::Arc::new(original.into())) })
+        let item = TrashItem { path, original: Some(std::sync::Arc::new(original.into())) };
+        item.check_original().ok()?;
+        Some(item)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
