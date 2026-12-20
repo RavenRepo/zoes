@@ -428,6 +428,21 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn a_failed_trash_never_purges_the_folder() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let holder = std::env::temp_dir().join(format!("pocket-failed-trash-{}", std::process::id()));
+        let folder = holder.join(std::ffi::OsStr::from_bytes(b"scratch-\xff"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("notes");
+        std::fs::write(&file, "keep").unwrap();
+        dispose(&folder, true);
+        assert!(file.exists());
+        std::fs::remove_dir_all(holder).unwrap();
+    }
+
+    #[test]
     fn a_disposed_folder_goes_with_the_folder_that_held_it() {
         let holder = std::env::temp_dir().join(format!("pocket-dispose-{}", std::process::id()));
         let aside = holder.join("feat");

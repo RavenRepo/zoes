@@ -305,6 +305,26 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn adding_a_sound_rejects_a_name_that_would_point_to_another_file() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = temp_dir("invalid-name");
+        let sounds = dir.join("sounds");
+        std::fs::create_dir_all(&sounds).unwrap();
+        let name = std::ffi::OsStr::from_bytes(b"tone-\xff.wav");
+        let other = sounds.join("tone-�.wav");
+        std::fs::write(&other, "old").unwrap();
+        std::fs::write(dir.join(name), "new").unwrap();
+        assert_eq!(copy_into(&sounds, vec![dir.join(name)]), [Err("tone-�.wav".into())]);
+        assert!(!sounds.join(name).exists());
+        std::fs::write(sounds.join(name), "occupied").unwrap();
+        assert_eq!(copy_into(&sounds, vec![dir.join(name)]), [Err("tone-�.wav".into())]);
+        assert_eq!(std::fs::read_to_string(other).unwrap(), "old");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn adding_a_second_file_of_the_same_name_keeps_both() {
         let (dir, from) = (temp_dir("same-name"), temp_dir("same-name-from"));
         std::fs::write(dir.join("a.mp3"), b"old").unwrap();
