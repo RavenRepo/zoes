@@ -54,16 +54,16 @@ fn playable(path: &Path) -> bool {
 }
 
 /// `from`'s name in `dir`, numbered past any other file already there.
-fn free_name(dir: &Path, from: &Path) -> PathBuf {
-    let stem = from.file_stem().unwrap_or_default().to_string_lossy();
-    let ext = from.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let mut to = dir.join(from.file_name().unwrap_or_default());
+fn free_name(dir: &Path, from: &Path) -> Option<String> {
+    let stem = from.file_stem()?.to_str()?;
+    let ext = from.extension()?.to_str()?;
+    let mut to = dir.join(from.file_name()?);
     let mut n = 1;
     while to != from && to.exists() {
         n += 1;
-        to = dir.join(format!("{stem} {n}{ext}"));
+        to = dir.join(format!("{stem} {n}.{ext}"));
     }
-    to
+    to.into_os_string().into_string().ok()
 }
 
 /// Copies each file into `dir`, returning the copies' paths or the names of files that failed.
@@ -72,12 +72,13 @@ fn copy_into(dir: &Path, files: Vec<PathBuf>) -> Vec<Result<String, String>> {
     files
         .into_iter()
         .map(|f| {
-            let to = free_name(dir, &f);
+            let name = || f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let to = free_name(dir, &f).ok_or_else(name)?;
             // Copying a file onto itself empties it.
-            if f != to {
-                std::fs::copy(&f, &to).map_err(|_| f.file_name().unwrap_or_default().to_string_lossy().into_owned())?;
+            if f != Path::new(&to) {
+                std::fs::copy(&f, &to).map_err(|_| name())?;
             }
-            Ok(to.to_string_lossy().into_owned())
+            Ok(to)
         })
         .collect()
 }

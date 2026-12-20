@@ -448,13 +448,8 @@ impl Client {
 
     /// Moves `path` to the host's trash folder; the key of where it went.
     pub fn trash(&self, path: &str) -> io::Result<String> {
-        Ok(self.key(&self.trash_raw(path)?))
-    }
-
-    /// Moves `path` to the host's trash folder; where it went, as the host names it, backslashes and all.
-    pub fn trash_raw(&self, path: &str) -> io::Result<String> {
         let reply = self.fs("fs.trash", json!({"path": self.host_path(path)}))?;
-        Ok(reply["trashed"].as_str().unwrap_or_default().to_string())
+        Ok(self.key(reply["trashed"].as_str().unwrap_or_default()))
     }
 }
 

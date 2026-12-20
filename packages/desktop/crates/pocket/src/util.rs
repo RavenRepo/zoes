@@ -85,7 +85,7 @@ pub fn list_dirs(dirs: Vec<PathBuf>, files: &store::prefs::files::Files) -> Hash
     dirs.into_iter().filter_map(|d| list_dir(&d, files).map(|l| (d, l))).collect()
 }
 
-/// Moves a file to the Trash for an Undo: where it landed, `None` when it was already gone, `Err` when the Trash refused it.
+/// Returns the Trash path for Undo, `None` if already gone, or `Err` if the move couldn't be confirmed.
 pub fn trash_for_undo(path: &Path) -> Result<Option<PathBuf>, ()> {
     if !path.exists() {
         return Ok(None);
@@ -93,7 +93,7 @@ pub fn trash_for_undo(path: &Path) -> Result<Option<PathBuf>, ()> {
     trash(path).map(Some).ok_or(())
 }
 
-/// Moves `path` to the Trash, returning where it landed; `None` when it couldn't.
+/// Moves `path` to the Trash. A missing destination doesn't rule out a successful move.
 pub fn trash(path: &Path) -> Option<PathBuf> {
     if let crate::fs::Fs::Remote(host) = fs_at(path) {
         return host.trash(&path.to_string_lossy()).ok().map(PathBuf::from);
@@ -107,24 +107,15 @@ pub fn trash(path: &Path) -> Option<PathBuf> {
         NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, Some(&mut landed)).ok()?;
         landed?.path().map(|p| PathBuf::from(p.to_string()))
     }
-    // This machine's pocketd already moves files into the freedesktop.org Trash, as it does for a host's.
     #[cfg(target_os = "linux")]
     {
-        trash_by(&hosts::remote::Client::new("local", daemon::sock_path()), path)
+        daemon::trash_at(&daemon::sock_path(), path)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = path;
         None
     }
-}
-
-/// Moves `path` to the Trash of the pocketd `client` reaches: where it landed, `None` when that pocketd isn't there,
-/// refused, didn't answer in time or answered without saying where it landed, or when `path` isn't UTF-8 and so can't
-/// be named to it.
-#[cfg(any(target_os = "linux", all(test, unix)))]
-fn trash_by(client: &hosts::remote::Client, path: &Path) -> Option<PathBuf> {
-    client.trash_raw(path.to_str()?).ok().filter(|p| !p.is_empty()).map(PathBuf::from)
 }
 
 /// How long a commit, push or `gh` call on a host gets.
@@ -188,13 +179,6 @@ pub fn drawn_cards(top: usize, viewport: f32, overdraw: f32, min_card: f32, len:
 #[cfg(test)]
 mod tests {
     use super::{ago, ago_long, drawn_cards, first_line, folder, initials, list_dir, mark, tilde, tilde_in, untilde_in};
-    #[cfg(unix)]
-    use std::{
-        ffi::OsStr,
-        io::{BufRead, BufReader, Write},
-        os::unix::ffi::OsStrExt,
-        path::Path,
-    };
     use store::ProjectIcon;
     use store::prefs::files::Files;
 
@@ -290,89 +274,6 @@ mod tests {
     fn first_line_skips_blank_lines() {
         assert_eq!(first_line("\n  Tagged, changelog updated\nmore"), "Tagged, changelog updated");
         assert_eq!(first_line(""), "");
-    }
-
-    /// A pocketd stand-in on a fresh socket that answers its first request with what `answer` makes of it, or hangs up
-    /// when that's `None`.
-    #[cfg(unix)]
-    fn pocketd(name: &str, answer: impl FnOnce(&serde_json::Value) -> Option<serde_json::Value> + Send + 'static) -> hosts::remote::Client {
-        let sock = std::env::temp_dir().join(format!("pocket-trash-{name}-{}.sock", std::process::id()));
-        let _ = std::fs::remove_file(&sock);
-        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-        let cleanup = sock.clone();
-        std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = std::fs::remove_file(cleanup);
-            let mut line = String::new();
-            BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap();
-            if let Some(reply) = answer(&serde_json::from_str(&line).unwrap()) {
-                writeln!(stream, "{reply}").unwrap();
-            }
-        });
-        hosts::remote::Client::new("local", sock)
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn a_local_file_lands_where_this_machines_pocketd_trashed_it() {
-        let client = pocketd("moved", |m| {
-            assert_eq!((m["op"].as_str(), m["path"].as_str()), (Some("fs.trash"), Some("/w/app/notes.md")));
-            Some(serde_json::json!({"ev": "fs.trash", "id": m["id"], "trashed": "/home/me/.local/share/Trash/files/notes.md"}))
-        });
-        assert_eq!(super::trash_by(&client, Path::new("/w/app/notes.md")), Some("/home/me/.local/share/Trash/files/notes.md".into()));
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn without_a_pocketd_nothing_is_trashed() {
-        let client = hosts::remote::Client::new("local", std::env::temp_dir().join(format!("pocket-trash-absent-{}.sock", std::process::id())));
-        assert_eq!(super::trash_by(&client, Path::new("/w/app/notes.md")), None);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn a_move_pocketd_refuses_or_a_file_already_gone_is_not_trashed() {
-        let client =
-            pocketd("refused", |m| Some(serde_json::json!({"ev": "error", "id": m["id"], "error": "lstat /w/app/notes.md: no such file or directory"})));
-        assert_eq!(super::trash_by(&client, Path::new("/w/app/notes.md")), None);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn a_pocketd_that_hangs_up_before_answering_trashes_nothing() {
-        let client = pocketd("hangup", |_| None);
-        assert_eq!(super::trash_by(&client, Path::new("/w/app/notes.md")), None);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn a_backslash_in_a_file_name_stays_in_where_it_landed() {
-        let client = pocketd("backslash", |m| {
-            assert_eq!(m["path"].as_str(), Some(r"/w/app/a\b.txt"));
-            Some(serde_json::json!({"ev": "fs.trash", "id": m["id"], "trashed": r"/home/me/.local/share/Trash/files/a\b.txt"}))
-        });
-        assert_eq!(super::trash_by(&client, Path::new(r"/w/app/a\b.txt")), Some(r"/home/me/.local/share/Trash/files/a\b.txt".into()));
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn a_name_that_isnt_utf8_is_never_sent_to_pocketd() {
-        let sock = std::env::temp_dir().join(format!("pocket-trash-non-utf8-{}.sock", std::process::id()));
-        let _ = std::fs::remove_file(&sock);
-        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let client = hosts::remote::Client::new("local", sock.clone());
-        assert_eq!(super::trash_by(&client, Path::new(OsStr::from_bytes(b"/w/app/note-\xFF"))), None);
-        let connected = listener.accept().map(|_| ()).map_err(|e| e.kind());
-        std::fs::remove_file(&sock).unwrap();
-        assert_eq!(connected, Err(std::io::ErrorKind::WouldBlock));
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn a_reply_that_doesnt_say_where_the_file_landed_gives_none() {
-        let client = pocketd("unnamed", |m| Some(serde_json::json!({"ev": "fs.trash", "id": m["id"]})));
-        assert_eq!(super::trash_by(&client, Path::new("/w/app/notes.md")), None);
     }
 
     #[test]

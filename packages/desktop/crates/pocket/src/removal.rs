@@ -155,7 +155,8 @@ pub(crate) fn branch_deletable(branch: &str) -> bool {
 
 /// Purges a set-aside folder, or moves it to the Trash, then drops the folder that held it.
 pub(crate) fn dispose(aside: &Path, trash: bool) {
-    if !(trash && crate::util::trash(aside).is_some()) {
+    // Linux pocketd may have moved the folder before losing its reply. The name could already be in use again.
+    if !trash || (crate::util::trash(aside).is_none() && !cfg!(target_os = "linux")) {
         std::fs::remove_dir_all(aside).ok();
     }
     if let Some(holder) = aside.parent() {
